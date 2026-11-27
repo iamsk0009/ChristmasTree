@@ -1,0 +1,545 @@
+import { memo, useEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { Html } from '@react-three/drei';
+import * as THREE from 'three';
+import { useAppDispatch, useAppSelector } from '../../app/hooks';
+import {
+  selectOrnamentItems,
+  selectSelectedOrnamentId,
+  selectOrnament,
+} from '../../features/ornaments/ornamentSlice';
+import {
+  createBellGeometry,
+  createCandyCaneGeometry,
+  createCandyCaneStripeTexture,
+  createStarGeometry,
+} from './ornamentGeometries';
+
+const _worldPos = new THREE.Vector3();
+
+const OrnamentMesh = memo(function OrnamentMesh({
+  item,
+  isSelected,
+  assets,
+  onSelect,
+  onStartDrag,
+  onSelectWish,
+  interactive = true,
+  widthScale = 1,
+  showContributorLabel = false,
+}) {
+  const groupRef = useRef(null);
+  const labelRef = useRef(null);
+  const lastOpacityRef = useRef(null);
+  const lastVisibleRef = useRef(null);
+  const id = item.id || item.decorationId;
+  const shape = item.shape || item.decorationType || 'bauble';
+  const color = item.color || '#D92626';
+  const metalness = item.metalness ?? (shape === 'gift' ? 0.15 : 0.45);
+  const roughness = item.roughness ?? (shape === 'gift' ? 0.45 : 0.25);
+  const scale = item.scale ?? 0.16;
+  const position = item.position || [0, 1, 0];
+  const rotation = item.rotation || [0, 0, 0];
+  const s = scale;
+  const invW = 1 / Math.max(widthScale, 0.5);
+  const contributorLabel = item.contributorLabel || item.contributorName || null;
+  const isWishOrnament = Boolean(item.wishId);
+  const showWishContributorLabel = Boolean(
+    isWishOrnament && showContributorLabel && contributorLabel
+  );
+  const canClickWish = Boolean(isWishOrnament && onSelectWish);
+
+  useFrame(({ camera }) => {
+    const labelEl = labelRef.current;
+    const grp = groupRef.current;
+    if (!labelEl || !grp || !showWishContributorLabel) return;
+
+    grp.getWorldPosition(_worldPos);
+    const radialLen = Math.hypot(_worldPos.x, _worldPos.z);
+    let opacity = 1;
+    if (radialLen >= 0.001) {
+      const toCamX = camera.position.x - _worldPos.x;
+      const toCamZ = camera.position.z - _worldPos.z;
+      const toCamLen = Math.hypot(toCamX, toCamZ) || 1;
+      const dot =
+        (_worldPos.x / radialLen) * (toCamX / toCamLen) +
+        (_worldPos.z / radialLen) * (toCamZ / toCamLen);
+
+      // Smoothly fade out labels on the back side of the tree to prevent foliage bleed-through & overlap
+      opacity = THREE.MathUtils.clamp((dot + 0.12) / 0.32, 0, 1);
+    }
+
+    const isVisible = opacity >= 0.02;
+    if (lastVisibleRef.current !== isVisible) {
+      lastVisibleRef.current = isVisible;
+      labelEl.style.visibility = isVisible ? 'visible' : 'hidden';
+    }
+
+    if (
+      lastOpacityRef.current === null ||
+      Math.abs(opacity - lastOpacityRef.current) >= 0.03 ||
+      (opacity === 0 && lastOpacityRef.current !== 0) ||
+      (opacity === 1 && lastOpacityRef.current !== 1)
+    ) {
+      lastOpacityRef.current = opacity;
+      labelEl.style.opacity = opacity.toFixed(2);
+    }
+  });
+
+  useEffect(() => {
+    return () => {
+      if (canClickWish) {
+        document.body.style.cursor = 'auto';
+      }
+    };
+  }, [canClickWish]);
+
+  const handleSelectClick = (e) => {
+    if (canClickWish) {
+      e.stopPropagation();
+      onSelectWish(item.wishId);
+      return;
+    }
+    if (!interactive) return;
+    e.stopPropagation();
+    onSelect(id);
+  };
+
+  const handlePointerDown = (e) => {
+    if (!interactive) return;
+    e.stopPropagation();
+    onSelect(id);
+    onStartDrag?.(item, e);
+  };
+
+  const handlePointerOver = (e) => {
+    if (!canClickWish || e.pointerType === 'touch') return;
+    e.stopPropagation();
+    document.body.style.cursor = 'pointer';
+  };
+
+  const handlePointerOut = (e) => {
+    if (!canClickWish) return;
+    e.stopPropagation();
+    document.body.style.cursor = 'auto';
+  };
+
+  return (
+    <group
+      ref={groupRef}
+      name={`ornament-${id}`}
+      position={position}
+      rotation={rotation}
+      scale={[s * invW, s, s * invW]}
+      onPointerDown={handlePointerDown}
+      onClick={handleSelectClick}
+      onPointerOver={handlePointerOver}
+      onPointerOut={handlePointerOut}
+    >
+      {/* Generous invisible hit volume so every ornament & gift shape is reliably clickable */}
+      {(interactive || canClickWish) && (
+        <mesh
+          geometry={assets.hitSphereGeo}
+          material={assets.hitMat}
+          position={[0, shape === 'gift' ? 0.36 : 0, 0]}
+          onPointerDown={handlePointerDown}
+          onClick={handleSelectClick}
+        />
+      )}
+      {isSelected && (
+        <mesh
+          geometry={assets.selectTorusGeo}
+          material={assets.selectRingMat}
+          position={[0, shape === 'gift' ? 0.04 : 0, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+        />
+      )}
+
+      {showWishContributorLabel && (
+        <Html
+          position={[0, shape === 'gift' ? -0.26 : -0.78, 0]}
+          center
+          distanceFactor={4.6}
+          zIndexRange={[15, 0]}
+        >
+          <div
+            ref={labelRef}
+            className="pointer-events-none max-w-[68px] select-none truncate rounded-full border border-[#FAF7F0]/14 bg-[#061E18]/86 px-[7px] py-[2.5px] text-[8.5px] font-normal leading-none tracking-wide text-[#FAF7F0]/95 shadow-sm transition-opacity duration-150 sm:max-w-[76px] sm:text-[9.5px]"
+          >
+            {contributorLabel}
+          </div>
+        </Html>
+      )}
+
+      {shape === 'bauble' && (
+        <group>
+          <mesh
+            geometry={assets.baubleSphereGeo}
+            material={assets.getMaterial({
+              color,
+              metalness,
+              roughness,
+              envMapIntensity: 1.25,
+            })}
+          />
+          <mesh
+            geometry={assets.baubleCapGeo}
+            material={assets.goldCapMat}
+            position={[0, 0.49, 0]}
+          />
+          <mesh
+            geometry={assets.baubleRingGeo}
+            material={assets.goldRingMat}
+            position={[0, 0.6, 0]}
+          />
+        </group>
+      )}
+
+      {shape === 'bell' && (
+        <group>
+          <mesh
+            geometry={assets.bellGeo}
+            material={assets.getMaterial({
+              color,
+              metalness,
+              roughness,
+              envMapIntensity: 1.2,
+            })}
+          />
+          <mesh
+            position={[0, 0.51, 0]}
+            geometry={assets.bellRingGeo}
+            material={assets.getMaterial({ color, metalness, roughness })}
+          />
+          <mesh
+            geometry={assets.bellClapperGeo}
+            material={assets.goldCapMat}
+            position={[0, -0.46, 0]}
+          />
+        </group>
+      )}
+
+      {shape === 'star' && (
+        <group>
+          <mesh
+            geometry={assets.starGeo}
+            material={assets.getMaterial({
+              color,
+              metalness,
+              roughness,
+              emissive: color,
+              emissiveIntensity: 0.28,
+              envMapIntensity: 1.3,
+            })}
+          />
+          <mesh
+            position={[0, 0.56, 0]}
+            geometry={assets.starRingGeo}
+            material={assets.getMaterial({ color, metalness, roughness })}
+          />
+        </group>
+      )}
+
+      {shape === 'snowman' && (
+        <group>
+          {/* Body & Head */}
+          <mesh
+            geometry={assets.snowmanBodyGeo}
+            material={assets.getMaterial({ color, roughness: 0.52, metalness: 0.04 })}
+            position={[0, -0.22, 0]}
+          />
+          <mesh
+            geometry={assets.snowmanHeadGeo}
+            material={assets.getMaterial({ color, roughness: 0.52, metalness: 0.04 })}
+            position={[0, 0.2, 0]}
+          />
+          {/* Red Scarf */}
+          <mesh
+            geometry={assets.snowmanScarfGeo}
+            material={assets.crimsonMat}
+            position={[0, 0.03, 0]}
+            rotation={[Math.PI / 2, 0, 0]}
+          />
+          {/* Top Hat Brim & Crown */}
+          <mesh
+            geometry={assets.snowmanHatBrimGeo}
+            material={assets.hatDarkMat}
+            position={[0, 0.42, 0]}
+          />
+          <mesh
+            geometry={assets.snowmanHatBandGeo}
+            material={assets.crimsonMat}
+            position={[0, 0.46, 0]}
+          />
+          <mesh
+            geometry={assets.snowmanHatCrownGeo}
+            material={assets.hatDarkMat}
+            position={[0, 0.56, 0]}
+          />
+          {/* Eyes & Carrot Nose */}
+          <mesh
+            geometry={assets.snowmanEyeGeo}
+            material={assets.coalMat}
+            position={[-0.08, 0.25, 0.215]}
+          />
+          <mesh
+            geometry={assets.snowmanEyeGeo}
+            material={assets.coalMat}
+            position={[0.08, 0.25, 0.215]}
+          />
+          <mesh
+            geometry={assets.snowmanNoseGeo}
+            material={assets.carrotMat}
+            position={[0, 0.19, 0.28]}
+            rotation={[Math.PI / 2, 0, 0]}
+          />
+          {/* Belly Buttons */}
+          <mesh
+            geometry={assets.snowmanButtonGeo}
+            material={assets.coalMat}
+            position={[0, -0.14, 0.33]}
+          />
+          <mesh
+            geometry={assets.snowmanButtonGeo}
+            material={assets.coalMat}
+            position={[0, -0.28, 0.32]}
+          />
+        </group>
+      )}
+
+      {shape === 'candycane' && (
+        <group>
+          <mesh
+            geometry={assets.caneGeo}
+            material={assets.caneBodyMat}
+          />
+          <mesh
+            geometry={assets.caneCapGeo}
+            material={assets.caneWhiteMat}
+            position={[-0.14, -0.5, 0]}
+          />
+          <mesh
+            geometry={assets.caneCapGeo}
+            material={assets.caneRedMat}
+            position={[0.26, 0.27, 0]}
+          />
+        </group>
+      )}
+
+      {shape === 'gift' && (
+        <group position={[0, 0.4, 0]}>
+          <mesh
+            geometry={assets.giftBoxGeo}
+            material={assets.getMaterial({ color, metalness, roughness })}
+            castShadow
+            receiveShadow
+          />
+          {/* Crossed ribbon */}
+          <mesh
+            geometry={assets.giftRibbonXGeo}
+            material={assets.giftRibbonMat}
+            position={[0, 0.01, 0]}
+          />
+          <mesh
+            geometry={assets.giftRibbonZGeo}
+            material={assets.giftRibbonMat}
+            position={[0, 0.01, 0]}
+          />
+          <mesh
+            geometry={assets.giftBowGeo}
+            material={assets.giftBowMat}
+            position={[0, 0.46, 0]}
+          />
+        </group>
+      )}
+
+      {shape === 'bow' && (
+        <group>
+          {/* Pinched Left & Right Ribbon Loops */}
+          <mesh
+            geometry={assets.bowLoopGeo}
+            material={assets.getMaterial({ color, metalness, roughness })}
+            position={[-0.25, 0.08, 0.02]}
+            rotation={[0.16, 0.18, 0.34]}
+            scale={[1.15, 0.86, 1.35]}
+          />
+          <mesh
+            geometry={assets.bowLoopGeo}
+            material={assets.getMaterial({ color, metalness, roughness })}
+            position={[0.25, 0.08, 0.02]}
+            rotation={[0.16, -0.18, -0.34]}
+            scale={[1.15, 0.86, 1.35]}
+          />
+          {/* Central Knot */}
+          <mesh
+            geometry={assets.bowKnotGeo}
+            material={assets.getMaterial({ color, metalness, roughness })}
+            position={[0, 0.06, 0.04]}
+            scale={[1.05, 0.95, 1.1]}
+          />
+          {/* Ribbon Tails */}
+          <mesh
+            geometry={assets.bowTailGeo}
+            material={assets.getMaterial({ color, metalness, roughness })}
+            position={[-0.14, -0.24, 0.01]}
+            rotation={[0.12, 0, 0.24]}
+          />
+          <mesh
+            geometry={assets.bowTailGeo}
+            material={assets.getMaterial({ color, metalness, roughness })}
+            position={[0.14, -0.24, 0.01]}
+            rotation={[0.12, 0, -0.24]}
+          />
+        </group>
+      )}
+    </group>
+  );
+});
+
+function TreeOrnaments({
+  itemsOverride = null,
+  selectedIdOverride = null,
+  onSelectOverride = null,
+  onStartDrag = null,
+  onSelectWish = null,
+  dragOverride = null,
+  widthScale = 1,
+  interactive = true,
+  showContributorLabels = false,
+}) {
+  const dispatch = useAppDispatch();
+  const reduxItems = useAppSelector(selectOrnamentItems);
+  const reduxSelectedId = useAppSelector(selectSelectedOrnamentId);
+
+  const items = itemsOverride ?? reduxItems;
+  const selectedId = itemsOverride ? selectedIdOverride : reduxSelectedId;
+  const handleSelect = onSelectOverride ?? ((id) => dispatch(selectOrnament(id)));
+
+  const assets = useMemo(() => {
+    const caneStripeMap = createCandyCaneStripeTexture();
+    const materialCache = new Map();
+    const getMaterial = ({
+      color,
+      metalness = 0.45,
+      roughness = 0.25,
+      emissive = null,
+      emissiveIntensity = 0,
+      envMapIntensity = 1,
+    }) => {
+      const key = `${color}|${metalness}|${roughness}|${emissive ?? ''}|${emissiveIntensity}|${envMapIntensity}`;
+      if (!materialCache.has(key)) {
+        const params = {
+          color,
+          metalness,
+          roughness,
+          envMapIntensity,
+        };
+        if (emissive) {
+          params.emissive = emissive;
+          params.emissiveIntensity = emissiveIntensity;
+        }
+        materialCache.set(key, new THREE.MeshStandardMaterial(params));
+      }
+      return materialCache.get(key);
+    };
+
+    return {
+      materialCache,
+      getMaterial,
+      // Custom procedural geometries
+      starGeo: createStarGeometry(5, 0.52, 0.23, 0.18),
+      bellGeo: createBellGeometry(),
+      caneGeo: createCandyCaneGeometry(),
+      caneStripeMap,
+      // Shared primitive geometries (eliminates per-instance geometry allocations)
+      hitSphereGeo: new THREE.SphereGeometry(0.78, 10, 10),
+      selectTorusGeo: new THREE.TorusGeometry(0.72, 0.04, 8, 28),
+      baubleSphereGeo: new THREE.SphereGeometry(0.48, 28, 28),
+      baubleCapGeo: new THREE.CylinderGeometry(0.11, 0.135, 0.12, 16),
+      baubleRingGeo: new THREE.TorusGeometry(0.075, 0.02, 8, 18),
+      bellRingGeo: new THREE.TorusGeometry(0.08, 0.022, 8, 18),
+      bellClapperGeo: new THREE.SphereGeometry(0.115, 14, 14),
+      starRingGeo: new THREE.TorusGeometry(0.065, 0.018, 8, 16),
+      snowmanBodyGeo: new THREE.SphereGeometry(0.35, 20, 20),
+      snowmanHeadGeo: new THREE.SphereGeometry(0.25, 20, 20),
+      snowmanScarfGeo: new THREE.TorusGeometry(0.215, 0.048, 10, 22),
+      snowmanHatBrimGeo: new THREE.CylinderGeometry(0.23, 0.23, 0.035, 18),
+      snowmanHatBandGeo: new THREE.CylinderGeometry(0.155, 0.155, 0.055, 18),
+      snowmanHatCrownGeo: new THREE.CylinderGeometry(0.145, 0.15, 0.17, 18),
+      snowmanEyeGeo: new THREE.SphereGeometry(0.03, 10, 10),
+      snowmanNoseGeo: new THREE.ConeGeometry(0.042, 0.18, 12),
+      snowmanButtonGeo: new THREE.SphereGeometry(0.032, 10, 10),
+      caneCapGeo: new THREE.SphereGeometry(0.125, 12, 12),
+      giftBoxGeo: new THREE.BoxGeometry(0.85, 0.8, 0.85),
+      giftRibbonXGeo: new THREE.BoxGeometry(0.88, 0.82, 0.14),
+      giftRibbonZGeo: new THREE.BoxGeometry(0.14, 0.82, 0.88),
+      giftBowGeo: new THREE.TorusGeometry(0.14, 0.045, 8, 18),
+      bowLoopGeo: new THREE.TorusGeometry(0.22, 0.08, 12, 24),
+      bowKnotGeo: new THREE.SphereGeometry(0.125, 16, 16),
+      bowTailGeo: new THREE.BoxGeometry(0.125, 0.46, 0.045),
+      // Shared static materials
+      hitMat: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+      selectRingMat: new THREE.MeshBasicMaterial({ color: '#D6AD43' }),
+      goldCapMat: new THREE.MeshStandardMaterial({ color: '#D6AD43', metalness: 0.85, roughness: 0.2 }),
+      goldRingMat: new THREE.MeshStandardMaterial({ color: '#E6C35C', metalness: 0.88, roughness: 0.18 }),
+      crimsonMat: new THREE.MeshStandardMaterial({ color: '#DC2626', roughness: 0.48 }),
+      hatDarkMat: new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.6 }),
+      coalMat: new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.4 }),
+      carrotMat: new THREE.MeshStandardMaterial({ color: '#F97316', roughness: 0.45 }),
+      caneBodyMat: new THREE.MeshStandardMaterial({
+        color: caneStripeMap ? '#FFFFFF' : '#EF4444',
+        map: caneStripeMap || null,
+        metalness: 0.12,
+        roughness: 0.28,
+      }),
+      caneWhiteMat: new THREE.MeshStandardMaterial({ color: '#FAF7F0', metalness: 0.12, roughness: 0.28 }),
+      caneRedMat: new THREE.MeshStandardMaterial({ color: '#DC2626', metalness: 0.12, roughness: 0.28 }),
+      giftRibbonMat: new THREE.MeshStandardMaterial({ color: '#D6AD43', metalness: 0.6, roughness: 0.3 }),
+      giftBowMat: new THREE.MeshStandardMaterial({ color: '#D6AD43', metalness: 0.7, roughness: 0.25 }),
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      assets.materialCache.forEach((mat) => mat.dispose());
+      assets.materialCache.clear();
+      Object.values(assets).forEach((val) => {
+        if (val && typeof val.dispose === 'function') {
+          val.dispose();
+        }
+      });
+    };
+  }, [assets]);
+
+  return (
+    <group name="tree-ornaments">
+      {items.map((item) => {
+        const key = item.id || item.decorationId;
+        const effectiveItem =
+          dragOverride && dragOverride.id === key
+            ? {
+                ...item,
+                position: dragOverride.position,
+                rotation: dragOverride.rotation,
+              }
+            : item;
+        return (
+          <OrnamentMesh
+            key={key}
+            item={effectiveItem}
+            isSelected={interactive && selectedId === key}
+            assets={assets}
+            onSelect={handleSelect}
+            onStartDrag={onStartDrag}
+            onSelectWish={onSelectWish}
+            interactive={interactive}
+            widthScale={widthScale}
+            showContributorLabel={showContributorLabels}
+          />
+        );
+      })}
+    </group>
+  );
+}
+
+export default memo(TreeOrnaments);

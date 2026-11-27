@@ -1,0 +1,1001 @@
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
+import * as THREE from 'three';
+import { useAppDispatch, useAppSelector } from '../../app/hooks';
+import {
+  selectColorModified,
+  selectFrostAmount,
+  selectShowTrunk,
+  selectTreeColor,
+  selectTreeRotation,
+  selectTreeScale,
+  selectTreeWidthScale,
+  selectTrunkColor,
+  selectTrunkColorModified,
+} from '../../features/tree/treeSlice';
+import {
+  addOrnament,
+  selectActiveCatalogId,
+  selectOrnament,
+  selectOrnamentItems,
+  selectSelectedOrnamentId,
+  updateOrnament,
+} from '../../features/ornaments/ornamentSlice';
+import { updateOwnContribution } from '../../features/savedTrees/savedTreesSlice';
+import { selectAllWishes } from '../../features/wishes/wishesSlice';
+import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
+import { selectActiveSection } from '../../features/configurator/configuratorSlice';
+import { DECORATION_ITEMS } from '../../data/decorationCatalog';
+import { computeSmartPlacement } from '../../utils/treePlacement';
+import { getPublicSenderLabel } from '../../utils/wishHelpers';
+import { useTreeAnimation } from '../../hooks/useTreeAnimation';
+import TreeTopper from './TreeTopper';
+import TreeFairyLights from './TreeFairyLights';
+import TreeOrnaments from './TreeOrnaments';
+
+const MODEL_PATH = '/models/christmas-tree/christmas-tree.glb';
+const TARGET_TREE_HEIGHT = 4.4;
+const AUTO_ROTATE_SPEED_RAD_PER_SEC = 0.15;
+const TWO_PI = Math.PI * 2;
+const DECORATE_SECTIONS = new Set(['decorate', 'gifts', 'ornaments']);
+
+function attachSnowFrostShader(material) {
+  if (material.userData?.snowShaderAttached) return;
+  material.userData.uFrost = { value: 0 };
+  material.userData.snowShaderAttached = true;
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uFrost = material.userData.uFrost;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vWorldNormalFrost;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vWorldNormalFrost = normalize(mat3(modelMatrix) * objectNormal);`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uFrost;
+        varying vec3 vWorldNormalFrost;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float upFacing = smoothstep(0.05, 0.72, vWorldNormalFrost.y);
+        float snowMask = clamp(upFacing * uFrost * 1.15, 0.0, 0.92);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.90, 0.95, 1.0), snowMask);`
+      );
+  };
+  material.customProgramCacheKey = () => 'christmas-tree-frost-v1';
+}
+
+function ChristmasTree({
+  onLoaded,
+  sharedTree = null,
+  selectedSharedDecorationId = null,
+  onSelectSharedDecoration = null,
+  onPlaceSharedDecoration = null,
+  onPlacementRejected = null,
+  onDraggingChange = null,
+  onSelectWish = null,
+  liveRotationRef = null,
+  autoRotate = false,
+  isDraggingTreeRef = null,
+  autoRotateResumeAtRef = null,
+  cameraAction = null,
+  readOnly = false,
+}) {
+  const dispatch = useAppDispatch();
+  const outerGroupRef = useRef(null);
+  const pivotRef = useRef(null);
+  const treeAssemblyRef = useRef(null);
+  const { scene } = useGLTF(MODEL_PATH);
+  const [draggingItem, setDraggingItem] = useState(null);
+  const [dragOverride, setDragOverride] = useState(null);
+  const dragOverrideRef = useRef(null);
+  const lastDragTsRef = useRef(0);
+  const lastOrnamentInteractRef = useRef(0);
+
+  useEffect(() => {
+    dragOverrideRef.current = dragOverride;
+  }, [dragOverride]);
+
+  const reduxScale = useAppSelector(selectTreeScale);
+  const reduxWidthScale = useAppSelector(selectTreeWidthScale);
+  const reduxColor = useAppSelector(selectTreeColor);
+  const reduxColorModified = useAppSelector(selectColorModified);
+  const reduxTrunkColor = useAppSelector(selectTrunkColor);
+  const reduxTrunkColorModified = useAppSelector(selectTrunkColorModified);
+  const reduxFrostAmount = useAppSelector(selectFrostAmount);
+  const reduxShowTrunk = useAppSelector(selectShowTrunk);
+  const reduxRotationY = useAppSelector(selectTreeRotation);
+
+  const scale = sharedTree ? (sharedTree.treeConfiguration?.scale ?? 1) : reduxScale;
+  const widthScale = sharedTree ? (sharedTree.treeConfiguration?.widthScale ?? 1) : reduxWidthScale;
+  const color = sharedTree ? (sharedTree.treeConfiguration?.foliageColor ?? '#176B38') : reduxColor;
+  const colorModified = sharedTree ? Boolean(sharedTree.treeConfiguration?.colorModified) : reduxColorModified;
+  const trunkColor = sharedTree ? (sharedTree.treeConfiguration?.trunkColor ?? '#4E3524') : reduxTrunkColor;
+  const trunkColorModified = sharedTree ? Boolean(sharedTree.treeConfiguration?.trunkColor) : reduxTrunkColorModified;
+  const frostAmount = sharedTree ? (sharedTree.treeConfiguration?.frostAmount ?? 0.04) : reduxFrostAmount;
+  const showTrunk = sharedTree ? (sharedTree.treeConfiguration?.showTrunk ?? true) : reduxShowTrunk;
+  const rotationY = sharedTree ? (sharedTree.treeConfiguration?.rotationY ?? 0) : reduxRotationY;
+
+  const activeCatalogId = useAppSelector(selectActiveCatalogId);
+  const activeSection = useAppSelector(selectActiveSection);
+  const personalItems = useAppSelector(selectOrnamentItems);
+  const personalSelectedId = useAppSelector(selectSelectedOrnamentId);
+  const allWishes = useAppSelector(selectAllWishes);
+  const existingItems = sharedTree ? (sharedTree.decorations || []) : personalItems;
+  const activeSelectedId = sharedTree ? selectedSharedDecorationId : personalSelectedId;
+  const handleSelectItem = sharedTree
+    ? onSelectSharedDecoration
+    : (id) => dispatch(selectOrnament(id));
+
+  const memberNameById = useMemo(() => {
+    const map = new Map();
+    if (!sharedTree) return map;
+    if (sharedTree.ownerId && sharedTree.ownerName) {
+      map.set(sharedTree.ownerId, sharedTree.ownerName);
+    }
+    (sharedTree.members || []).forEach((m) => {
+      if (m?.id && m?.name) map.set(m.id, m.name);
+    });
+    return map;
+  }, [sharedTree]);
+
+  const wishById = useMemo(() => {
+    const map = new Map();
+    (allWishes || []).forEach((w) => {
+      if (w?.id) map.set(w.id, w);
+    });
+    return map;
+  }, [allWishes]);
+
+  const resolveDecorationLabel = (item) => {
+    if (!sharedTree || !item) return null;
+    if (item.contributorName) return item.contributorName;
+    if (item.contributorId && memberNameById.has(item.contributorId)) {
+      return memberNameById.get(item.contributorId);
+    }
+    return null;
+  };
+
+  const treeDecorations = useMemo(
+    () =>
+      existingItems
+        .filter((i) => (i.shape || i.decorationType) !== 'gift' && i.category !== 'gifts')
+        .map((i) =>
+          sharedTree ? { ...i, contributorLabel: resolveDecorationLabel(i) } : i
+        ),
+    [existingItems, sharedTree, memberNameById]
+  );
+
+  const groundGifts = useMemo(
+    () =>
+      existingItems
+        .filter((i) => (i.shape || i.decorationType) === 'gift' || i.category === 'gifts')
+        .map((i) =>
+          sharedTree ? { ...i, contributorLabel: resolveDecorationLabel(i) } : i
+        ),
+    [existingItems, sharedTree, memberNameById]
+  );
+
+  const wishOrnaments = useMemo(
+    () =>
+      (sharedTree?.wishDecorations || []).map((wd) => {
+        const wish = wd.wishId ? wishById.get(wd.wishId) : null;
+        let contributorLabel = null;
+        if (wish) {
+          contributorLabel = getPublicSenderLabel(wish);
+        } else if (wd.contributorName) {
+          contributorLabel = wd.contributorName;
+        } else if (wd.contributorId && memberNameById.has(wd.contributorId)) {
+          contributorLabel = memberNameById.get(wd.contributorId);
+        }
+        return { ...wd, contributorLabel };
+      }),
+    [sharedTree, wishById, memberNameById]
+  );
+
+  const baseRotationRef = useRef(0);
+  const returnTargetRef = useRef(null);
+  const autoSpeedFactorRef = useRef(1);
+  const lastCameraSeqRef = useRef(0);
+
+  useEffect(() => {
+    baseRotationRef.current = sharedTree?.treeConfiguration?.rotationY ?? 0;
+  }, [sharedTree?.id]);
+
+  useEffect(() => {
+    if (!cameraAction?.seq || cameraAction.seq === lastCameraSeqRef.current) return;
+    lastCameraSeqRef.current = cameraAction.seq;
+    if (
+      autoRotate &&
+      (cameraAction.type === 'front' || cameraAction.type === 'reset')
+    ) {
+      returnTargetRef.current = baseRotationRef.current;
+      autoSpeedFactorRef.current = 0;
+    }
+  }, [cameraAction, autoRotate]);
+
+  useTreeAnimation(outerGroupRef, scale, widthScale);
+
+  useFrame((_, delta) => {
+    const pivot = pivotRef.current;
+    if (!pivot) return;
+    const dt = Math.min(delta, 0.1);
+
+    if (isDraggingTreeRef?.current) {
+      returnTargetRef.current = null;
+      autoSpeedFactorRef.current = 0;
+      if (liveRotationRef) pivot.rotation.y = liveRotationRef.current;
+      return;
+    }
+
+    if (returnTargetRef.current !== null && liveRotationRef) {
+      const target = returnTargetRef.current;
+      const curr = liveRotationRef.current;
+      const diff =
+        ((((target - curr + Math.PI) % TWO_PI) + TWO_PI) % TWO_PI) - Math.PI;
+      if (Math.abs(diff) < 0.005) {
+        liveRotationRef.current = target;
+        returnTargetRef.current = null;
+        if (autoRotateResumeAtRef) {
+          autoRotateResumeAtRef.current = performance.now() + 900;
+        }
+      } else {
+        const step = diff * Math.min(1, dt * 6.5);
+        liveRotationRef.current = (((curr + step) % TWO_PI) + TWO_PI) % TWO_PI;
+      }
+      pivot.rotation.y = liveRotationRef.current;
+      return;
+    }
+
+    if (autoRotate && liveRotationRef) {
+      const nowMs = performance.now();
+      const resumeAt = autoRotateResumeAtRef?.current ?? 0;
+      if (nowMs >= resumeAt) {
+        autoSpeedFactorRef.current = Math.min(1, autoSpeedFactorRef.current + dt * 1.4);
+        liveRotationRef.current =
+          (liveRotationRef.current +
+            dt * AUTO_ROTATE_SPEED_RAD_PER_SEC * autoSpeedFactorRef.current) %
+          TWO_PI;
+      }
+      pivot.rotation.y = liveRotationRef.current;
+      return;
+    }
+
+    if (liveRotationRef) {
+      pivot.rotation.y = liveRotationRef.current;
+    }
+  });
+
+  const prepared = useMemo(() => {
+    const cloned = scene.clone(true);
+    cloned.updateMatrixWorld(true);
+
+    const trunkMeshes = [];
+    const foliageMeshes = [];
+    const clonedMaterials = [];
+    const originalFoliageColors = new Map();
+    const originalTrunkColors = new Map();
+    const materialCloneCache = new Map();
+
+    cloned.traverse((obj) => {
+      if (!obj.isMesh) return;
+      obj.castShadow = true;
+      // Avoid 1.47M-triangle foliage self-shadowing fragment lookups while preserving ground shadow casting
+      obj.receiveShadow = false;
+
+      const sourceMats = Array.isArray(obj.material)
+        ? obj.material
+        : [obj.material];
+
+      const nextMats = sourceMats.map((srcMat) => {
+        if (!srcMat) return srcMat;
+        if (!materialCloneCache.has(srcMat.uuid)) {
+          const matClone = srcMat.clone();
+          materialCloneCache.set(srcMat.uuid, matClone);
+          clonedMaterials.push(matClone);
+
+          if (matClone.name === 'Material.001') {
+            if (matClone.color) {
+              originalFoliageColors.set(matClone.uuid, matClone.color.clone());
+            }
+            attachSnowFrostShader(matClone);
+          } else if (matClone.name === 'Material' && matClone.color) {
+            originalTrunkColors.set(matClone.uuid, matClone.color.clone());
+          }
+        }
+        return materialCloneCache.get(srcMat.uuid);
+      });
+
+      obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
+
+      const isTrunk =
+        obj.name === 'foglia 2.3462_Material_0' ||
+        nextMats.some((m) => m?.name === 'Material');
+
+      if (isTrunk) {
+        trunkMeshes.push(obj);
+      } else {
+        foliageMeshes.push(obj);
+      }
+    });
+
+    const box = new THREE.Box3().setFromObject(cloned);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const maxSpan = Math.max(size.x, size.y, size.z, 0.001);
+    const normalizeScale = TARGET_TREE_HEIGHT / maxSpan;
+
+    // Inspect actual transformed trunk vertices (accounting for all GLB parent transforms)
+    // so the lowest visible trunk vertex rests at exact Y = 0 without Box3 inflation gaps.
+    const vStemTmp = new THREE.Vector3();
+    const rawTrunkVerts = [];
+    let actualTrunkMinY = Infinity;
+    let trunkCenterX = center.x;
+    let trunkCenterZ = center.z;
+
+    for (const tMesh of trunkMeshes) {
+      const posAttr = tMesh.geometry?.attributes?.position;
+      if (!posAttr) continue;
+      tMesh.updateMatrixWorld(true);
+      for (let i = 0; i < posAttr.count; i += 1) {
+        vStemTmp.fromBufferAttribute(posAttr, i).applyMatrix4(tMesh.matrixWorld);
+        rawTrunkVerts.push({ x: vStemTmp.x, y: vStemTmp.y, z: vStemTmp.z });
+        if (vStemTmp.y < actualTrunkMinY) {
+          actualTrunkMinY = vStemTmp.y;
+        }
+      }
+    }
+
+    const groundMinY =
+      rawTrunkVerts.length > 0 && Number.isFinite(actualTrunkMinY)
+        ? actualTrunkMinY
+        : box.min.y;
+
+    const offset = [
+      -center.x * normalizeScale,
+      -groundMinY * normalizeScale,
+      -center.z * normalizeScale,
+    ];
+
+    const crownY = (box.max.y - groundMinY) * normalizeScale;
+    const maxRadius = Math.max(size.x, size.z) * 0.5 * normalizeScale;
+
+    // Map trunk vertices into normalized tree-group space and find exact base & crown centers
+    let stemTopY = -Infinity;
+    const stemVerts = [];
+    for (const rv of rawTrunkVerts) {
+      const nx = rv.x * normalizeScale + offset[0];
+      const ny = rv.y * normalizeScale + offset[1];
+      const nz = rv.z * normalizeScale + offset[2];
+      stemVerts.push({ x: nx, y: ny, z: nz });
+      if (ny > stemTopY) stemTopY = ny;
+    }
+
+    const trunkBaseCluster = stemVerts.filter((v) => v.y <= 0.08);
+    let trunkBaseX = 0;
+    let trunkBaseZ = 0;
+    if (trunkBaseCluster.length > 0) {
+      let sumBX = 0;
+      let sumBZ = 0;
+      for (const v of trunkBaseCluster) {
+        sumBX += v.x;
+        sumBZ += v.z;
+      }
+      trunkBaseX = sumBX / trunkBaseCluster.length;
+      trunkBaseZ = sumBZ / trunkBaseCluster.length;
+    } else if (trunkMeshes.length > 0) {
+      const trunkBox = new THREE.Box3();
+      const meshBox = new THREE.Box3();
+      for (const trunk of trunkMeshes) {
+        meshBox.setFromObject(trunk);
+        trunkBox.union(meshBox);
+      }
+      if (!trunkBox.isEmpty()) {
+        const trunkCenter = new THREE.Vector3();
+        trunkBox.getCenter(trunkCenter);
+        trunkCenterX = trunkCenter.x;
+        trunkCenterZ = trunkCenter.z;
+      }
+      trunkBaseX = trunkCenterX * normalizeScale + offset[0];
+      trunkBaseZ = trunkCenterZ * normalizeScale + offset[2];
+    }
+
+    const trunkBasePos = [trunkBaseX, 0.001, trunkBaseZ];
+
+    let crownX = trunkBaseX;
+    let crownZ = trunkBaseZ;
+    const resolvedCrownY = stemTopY > 0 ? stemTopY : crownY;
+
+    const stemTipCluster = stemVerts.filter((v) => v.y >= resolvedCrownY - 0.06);
+    if (stemTipCluster.length > 0) {
+      let sumX = 0;
+      let sumZ = 0;
+      for (const v of stemTipCluster) {
+        sumX += v.x;
+        sumZ += v.z;
+      }
+      crownX = sumX / stemTipCluster.length;
+      crownZ = sumZ / stemTipCluster.length;
+    }
+
+    const crownPos = [crownX, resolvedCrownY, crownZ];
+
+    // Sample actual foliage vertices in normalized tree-group space for fairy lights
+    const sampleBuckets = [];
+    const BUCKET_COUNT = 160;
+    const MIN_BULB_SPACING = 0.16;
+    const vTmp = new THREE.Vector3();
+    const minLightY = 0.78;
+    const maxLightY = Math.max(minLightY + 1, crownY - 0.25);
+
+    // Collect strided foliage vertices once
+    const sampledVerts = [];
+    for (const fMesh of foliageMeshes) {
+      const posAttr = fMesh.geometry?.attributes?.position;
+      if (!posAttr) continue;
+      fMesh.updateMatrixWorld(true);
+      const step = Math.max(1, Math.floor(posAttr.count / 220));
+      for (let i = 0; i < posAttr.count; i += step) {
+        vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(fMesh.matrixWorld);
+        const nx = vTmp.x * normalizeScale + offset[0];
+        const ny = vTmp.y * normalizeScale + offset[1];
+        const nz = vTmp.z * normalizeScale + offset[2];
+        const r = Math.hypot(nx, nz);
+        if (ny >= minLightY && ny <= maxLightY && r > 0.08) {
+          sampledVerts.push({
+            x: nx,
+            y: ny,
+            z: nz,
+            r,
+            angle: Math.atan2(nz, nx),
+          });
+        }
+      }
+    }
+
+    // Build actual per-height radial envelope from foliage vertices (no bounding-box cone)
+    const ENV_BINS = 24;
+    const envRadiusByBin = new Float32Array(ENV_BINS).fill(0.25);
+    for (let j = 0; j < sampledVerts.length; j += 1) {
+      const sv = sampledVerts[j];
+      const bin = Math.min(
+        ENV_BINS - 1,
+        Math.max(
+          0,
+          Math.floor(((sv.y - minLightY) / (maxLightY - minLightY)) * ENV_BINS)
+        )
+      );
+      if (sv.r > envRadiusByBin[bin]) envRadiusByBin[bin] = sv.r;
+    }
+
+    const isFarEnough = (cx, cy, cz, minDist) => {
+      const minSq = minDist * minDist;
+      for (let p = 0; p < sampleBuckets.length; p += 1) {
+        const b = sampleBuckets[p];
+        const dx = cx - b[0];
+        const dy = cy - b[1];
+        const dz = cz - b[2];
+        if (dx * dx + dy * dy + dz * dz < minSq) return false;
+      }
+      return true;
+    };
+
+    // Continuous spiral from tree top toward bottom, strictly using actual foliage vertices
+    let runningAngle = 0;
+    for (let i = 0; i < BUCKET_COUNT; i += 1) {
+      const frac = i / (BUCKET_COUNT - 1);
+      // Top-to-bottom progression weighted by local circumference
+      const tTopToBottom = Math.sqrt(frac);
+      const targetY = THREE.MathUtils.lerp(maxLightY, minLightY, tTopToBottom);
+      const bin = Math.min(
+        ENV_BINS - 1,
+        Math.max(
+          0,
+          Math.floor(
+            ((targetY - minLightY) / (maxLightY - minLightY)) * ENV_BINS
+          )
+        )
+      );
+      const localEnvR = envRadiusByBin[bin] * 0.85;
+      if (i > 0) {
+        runningAngle += 0.3 / Math.max(0.24, localEnvR);
+      }
+      const wrapped = runningAngle % (Math.PI * 2);
+      const targetAngle = wrapped > Math.PI ? wrapped - Math.PI * 2 : wrapped;
+
+      const findBestFoliagePoint = (maxDa, minSpacing) => {
+        let best = null;
+        let bestScore = Infinity;
+        const yWindow = 0.26;
+
+        for (let j = 0; j < sampledVerts.length; j += 1) {
+          const sv = sampledVerts[j];
+          const dy = Math.abs(sv.y - targetY);
+          if (dy > yWindow) continue;
+          let da = Math.abs(sv.angle - targetAngle);
+          if (da > Math.PI) da = Math.PI * 2 - da;
+          if (da > maxDa) continue;
+
+          // Keep bulbs tucked right on the branch surface (0.018 outward) inside silhouette
+          const len = Math.max(0.001, sv.r);
+          const cx = sv.x + (sv.x / len) * 0.018;
+          const cz = sv.z + (sv.z / len) * 0.018;
+          if (!isFarEnough(cx, sv.y, cz, minSpacing)) continue;
+
+          const score = dy * 2.4 + da * 1.8 - sv.r * 0.35;
+          if (score < bestScore) {
+            bestScore = score;
+            best = { x: cx, y: sv.y, z: cz };
+          }
+        }
+        return best;
+      };
+
+      const chosen =
+        findBestFoliagePoint(0.45, MIN_BULB_SPACING) ||
+        findBestFoliagePoint(0.95, MIN_BULB_SPACING * 0.8) ||
+        findBestFoliagePoint(1.5, MIN_BULB_SPACING * 0.72);
+
+      if (chosen) {
+        sampleBuckets.push([chosen.x, chosen.y, chosen.z]);
+      }
+    }
+
+    return {
+      cloned,
+      trunkMeshes,
+      trunkMeshSet: new Set(trunkMeshes),
+      foliageMeshes,
+      clonedMaterials,
+      originalFoliageColors,
+      originalTrunkColors,
+      normalizeScale,
+      offset,
+      crownY: resolvedCrownY,
+      crownPos,
+      trunkBasePos,
+      maxRadius,
+      fairyLightPoints: sampleBuckets,
+    };
+  }, [scene]);
+
+  useEffect(() => {
+    onLoaded?.();
+  }, [onLoaded, prepared]);
+
+  useEffect(() => {
+    return () => {
+      for (const mat of prepared.clonedMaterials) {
+        mat.dispose?.();
+      }
+    };
+  }, [prepared]);
+
+  useEffect(() => {
+    for (const trunkMesh of prepared.trunkMeshes) {
+      trunkMesh.visible = showTrunk;
+      const mats = Array.isArray(trunkMesh.material)
+        ? trunkMesh.material
+        : [trunkMesh.material];
+
+      for (const mat of mats) {
+        if (!mat || !mat.color) continue;
+        if (trunkColorModified) {
+          mat.color.set(trunkColor);
+        } else {
+          const orig = prepared.originalTrunkColors.get(mat.uuid);
+          if (orig) mat.color.copy(orig);
+        }
+      }
+    }
+  }, [prepared, showTrunk, trunkColor, trunkColorModified]);
+
+  useEffect(() => {
+    for (const foliageMesh of prepared.foliageMeshes) {
+      const mats = Array.isArray(foliageMesh.material)
+        ? foliageMesh.material
+        : [foliageMesh.material];
+
+      for (const mat of mats) {
+        if (!mat) continue;
+        if (mat.userData?.uFrost) {
+          mat.userData.uFrost.value = frostAmount;
+        }
+        if (!mat.color) continue;
+        if (colorModified) {
+          mat.color.set(color);
+        } else {
+          const orig = prepared.originalFoliageColors.get(mat.uuid);
+          if (orig) mat.color.copy(orig);
+        }
+      }
+    }
+  }, [prepared, color, colorModified, frostAmount]);
+
+  useEffect(() => {
+    if (!draggingItem) return undefined;
+
+    const handlePointerUp = () => {
+      const latest = dragOverrideRef.current;
+      const itemId = draggingItem.id || draggingItem.decorationId;
+      if (latest && latest.id === itemId) {
+        if (sharedTree) {
+          dispatch(
+            updateOwnContribution({
+              sharedTreeId: sharedTree.sharedTreeId,
+              decorationId: itemId,
+              contributorId: SIMULATED_CURRENT_USER.id,
+              updates: {
+                position: latest.position,
+                rotation: latest.rotation,
+              },
+            })
+          );
+        } else {
+          dispatch(
+            updateOrnament({
+              id: itemId,
+              changes: {
+                position: latest.position,
+                rotation: latest.rotation,
+              },
+            })
+          );
+        }
+      }
+      setDraggingItem(null);
+      setDragOverride(null);
+      onDraggingChange?.(false);
+    };
+
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => window.removeEventListener('pointerup', handlePointerUp);
+  }, [draggingItem, sharedTree, dispatch, onDraggingChange]);
+
+  const handleStartDrag = (item) => {
+    lastOrnamentInteractRef.current = performance.now();
+    if (readOnly) return;
+    if (sharedTree && item.contributorId !== SIMULATED_CURRENT_USER.id) {
+      onPlacementRejected?.(
+        `Only ${item.contributorName || 'the contributor'} can move this decoration.`
+      );
+      return;
+    }
+    setDraggingItem(item);
+    onDraggingChange?.(true);
+  };
+
+  const handleDragMove = (e, targetMode) => {
+    if (!draggingItem || !outerGroupRef.current) return;
+    const now = performance.now();
+    if (now - lastDragTsRef.current < 32) return;
+    lastDragTsRef.current = now;
+
+    const shape = draggingItem.shape || draggingItem.decorationType || 'bauble';
+    const mode = shape === 'gift' ? 'ground' : 'surface';
+    if (mode !== targetMode) return;
+
+    e.stopPropagation();
+
+    const dragId = draggingItem.id || draggingItem.decorationId;
+    const otherItems = existingItems.filter(
+      (i) => (i.id || i.decorationId) !== dragId
+    );
+    const pseudoCatalog = {
+      id: draggingItem.type || shape,
+      name: draggingItem.name || shape,
+      category: draggingItem.category || 'all',
+      shape,
+      defaultColor: draggingItem.color || '#D92626',
+      metalness: draggingItem.metalness ?? 0.45,
+      roughness: draggingItem.roughness ?? 0.25,
+      baseScale: draggingItem.scale ?? 0.16,
+      placementMode: mode,
+    };
+
+    const placementGroup =
+      mode === 'surface'
+        ? treeAssemblyRef.current || outerGroupRef.current
+        : outerGroupRef.current;
+
+    const result = computeSmartPlacement({
+      event: e,
+      catalogItem: pseudoCatalog,
+      outerGroup: placementGroup,
+      crownY: prepared.crownY,
+      widthScale,
+      existingItems: otherItems,
+      trunkMeshSet: prepared.trunkMeshSet,
+    });
+
+    if (result.ok) {
+      setDragOverride({
+        id: dragId,
+        position: result.ornament.position,
+        rotation: result.ornament.rotation,
+      });
+    }
+  };
+
+  const handleTreeClick = (e) => {
+    // Ignore clicks on/immediately after ornament interaction, orbit drags, or read-only trees
+    if (
+      readOnly ||
+      draggingItem ||
+      e.delta > 16 ||
+      performance.now() - lastOrnamentInteractRef.current < 300
+    ) {
+      return;
+    }
+    if (!DECORATE_SECTIONS.has(activeSection) || !activeCatalogId) return;
+
+    const catalogItem = DECORATION_ITEMS.find((d) => d.id === activeCatalogId);
+    if (!catalogItem || !outerGroupRef.current) return;
+    if (activeSection === 'decorate' && catalogItem.placementMode === 'ground') {
+      return;
+    }
+
+    e.stopPropagation();
+
+    const result = computeSmartPlacement({
+      event: e,
+      catalogItem,
+      outerGroup: treeAssemblyRef.current || outerGroupRef.current,
+      crownY: prepared.crownY,
+      widthScale,
+      existingItems,
+      trunkMeshSet: prepared.trunkMeshSet,
+    });
+
+    if (!result.ok) {
+      onPlacementRejected?.(result.reason);
+      return;
+    }
+
+    if (sharedTree) {
+      onPlaceSharedDecoration?.(result.ornament);
+    } else {
+      dispatch(addOrnament(result.ornament));
+    }
+  };
+
+  const handleGroundClick = (e) => {
+    if (
+      readOnly ||
+      draggingItem ||
+      e.delta > 16 ||
+      performance.now() - lastOrnamentInteractRef.current < 300
+    ) {
+      return;
+    }
+
+    // If an existing gift/ornament was hit in this ray, select it instead of placing a new gift
+    if (Array.isArray(e.intersections) && e.intersections.length > 0) {
+      for (const hit of e.intersections) {
+        let curr = hit.object;
+        while (curr) {
+          if (typeof curr.name === 'string' && curr.name.startsWith('ornament-')) {
+            const hitId = curr.name.slice('ornament-'.length);
+            e.stopPropagation();
+            if (sharedTree) {
+              onSelectSharedDecoration?.(hitId);
+            } else {
+              dispatch(selectOrnament(hitId));
+            }
+            onOrnamentSelected?.(hitId);
+            return;
+          }
+          curr = curr.parent;
+        }
+      }
+    }
+
+    if (!DECORATE_SECTIONS.has(activeSection) || !activeCatalogId) return;
+    const catalogItem = DECORATION_ITEMS.find((d) => d.id === activeCatalogId);
+    if (!catalogItem || catalogItem.placementMode !== 'ground' || !outerGroupRef.current) {
+      return;
+    }
+
+    e.stopPropagation();
+
+    const result = computeSmartPlacement({
+      event: e,
+      catalogItem,
+      outerGroup: treeAssemblyRef.current || outerGroupRef.current,
+      crownY: prepared.crownY,
+      widthScale,
+      existingItems,
+      trunkMeshSet: prepared.trunkMeshSet,
+    });
+
+    if (!result.ok) {
+      onPlacementRejected?.(result.reason);
+      return;
+    }
+
+    if (sharedTree) {
+      onPlaceSharedDecoration?.(result.ornament);
+    } else {
+      dispatch(addOrnament(result.ornament));
+    }
+  };
+
+  const { trunkAoMap, snowCollarMap } = useMemo(() => {
+    const aoCanvas = document.createElement('canvas');
+    aoCanvas.width = 128;
+    aoCanvas.height = 128;
+    const aoCtx = aoCanvas.getContext('2d');
+    const aoGrad = aoCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    aoGrad.addColorStop(0, 'rgba(26, 36, 52, 0.52)');
+    aoGrad.addColorStop(0.32, 'rgba(30, 42, 60, 0.26)');
+    aoGrad.addColorStop(0.68, 'rgba(34, 48, 68, 0.07)');
+    aoGrad.addColorStop(1, 'rgba(34, 48, 68, 0)');
+    aoCtx.fillStyle = aoGrad;
+    aoCtx.fillRect(0, 0, 128, 128);
+    const aoTex = new THREE.CanvasTexture(aoCanvas);
+    aoTex.colorSpace = THREE.SRGBColorSpace;
+
+    // Subtle snow accumulation collar right where the trunk meets the snow
+    const colCanvas = document.createElement('canvas');
+    colCanvas.width = 128;
+    colCanvas.height = 128;
+    const colCtx = colCanvas.getContext('2d');
+    const colGrad = colCtx.createRadialGradient(64, 64, 8, 64, 64, 60);
+    colGrad.addColorStop(0, 'rgba(226, 236, 248, 0.55)');
+    colGrad.addColorStop(0.45, 'rgba(218, 230, 244, 0.34)');
+    colGrad.addColorStop(0.8, 'rgba(208, 222, 240, 0.1)');
+    colGrad.addColorStop(1, 'rgba(208, 222, 240, 0)');
+    colCtx.fillStyle = colGrad;
+    colCtx.fillRect(0, 0, 128, 128);
+    const colTex = new THREE.CanvasTexture(colCanvas);
+    colTex.colorSpace = THREE.SRGBColorSpace;
+
+    return { trunkAoMap: aoTex, snowCollarMap: colTex };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      trunkAoMap.dispose();
+      snowCollarMap.dispose();
+    };
+  }, [trunkAoMap, snowCollarMap]);
+
+  return (
+    <group ref={outerGroupRef} name="christmas-tree" position={[0, 0, 0]}>
+      {/* Rotate the complete tree assembly around its central vertical trunk axis */}
+      <group
+        ref={pivotRef}
+        name="christmas-tree-pivot"
+        position={[prepared.trunkBasePos[0], 0, prepared.trunkBasePos[2]]}
+        rotation={[0, rotationY, 0]}
+      >
+        <group
+          ref={treeAssemblyRef}
+          position={[-prepared.trunkBasePos[0], 0, -prepared.trunkBasePos[2]]}
+        >
+          <group
+            position={prepared.offset}
+            scale={[
+              prepared.normalizeScale,
+              prepared.normalizeScale,
+              prepared.normalizeScale,
+            ]}
+          >
+            <primitive
+              object={prepared.cloned}
+              onClick={handleTreeClick}
+              onPointerMove={(e) => handleDragMove(e, 'surface')}
+            />
+          </group>
+
+          {/* Compact soft contact shadow & subtle snow-collar transition at exact trunk base */}
+          {showTrunk && (
+            <>
+              <mesh
+                rotation={[-Math.PI / 2, 0, 0]}
+                position={[
+                  prepared.trunkBasePos[0],
+                  0.0006,
+                  prepared.trunkBasePos[2],
+                ]}
+                raycast={() => null}
+              >
+                <planeGeometry args={[0.92, 0.92]} />
+                <meshBasicMaterial
+                  map={snowCollarMap}
+                  transparent
+                  depthWrite={false}
+                />
+              </mesh>
+              <mesh
+                rotation={[-Math.PI / 2, 0, 0]}
+                position={prepared.trunkBasePos}
+                raycast={() => null}
+              >
+                <planeGeometry args={[1.55, 1.55]} />
+                <meshBasicMaterial
+                  map={trunkAoMap}
+                  transparent
+                  depthWrite={false}
+                />
+              </mesh>
+            </>
+          )}
+
+          <TreeTopper
+            crownY={prepared.crownY}
+            crownPos={prepared.crownPos}
+            widthScale={widthScale}
+            topperOverride={sharedTree?.topper || null}
+          />
+          <TreeFairyLights
+            treeHeight={prepared.crownY}
+            maxRadius={prepared.maxRadius}
+            lightPoints={prepared.fairyLightPoints}
+            widthScale={widthScale}
+            lightsOverride={sharedTree?.lighting || null}
+          />
+          <TreeOrnaments
+            itemsOverride={treeDecorations}
+            selectedIdOverride={activeSelectedId}
+            onSelectOverride={handleSelectItem}
+            onStartDrag={readOnly ? null : handleStartDrag}
+            dragOverride={dragOverride}
+            widthScale={widthScale}
+            interactive={!readOnly}
+            showContributorLabels={false}
+          />
+          {wishOrnaments.length > 0 && (
+            <TreeOrnaments
+              itemsOverride={wishOrnaments}
+              widthScale={widthScale}
+              interactive={false}
+              showContributorLabels={Boolean(sharedTree)}
+              onSelectWish={onSelectWish}
+            />
+          )}
+        </group>
+      </group>
+
+      {/* Ground click target for placing gifts around the base of the tree (stationary) */}
+      <mesh
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, 0.003, 0]}
+        onClick={handleGroundClick}
+        onPointerMove={(e) => handleDragMove(e, 'ground')}
+      >
+        <circleGeometry args={[2.6, 32]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
+
+      {/* Holiday gifts remain stationary on the snowy ground */}
+      <TreeOrnaments
+        itemsOverride={groundGifts}
+        selectedIdOverride={activeSelectedId}
+        onSelectOverride={handleSelectItem}
+        onStartDrag={readOnly ? null : handleStartDrag}
+        dragOverride={dragOverride}
+        widthScale={widthScale}
+        interactive={!readOnly}
+        showContributorLabels={false}
+      />
+    </group>
+  );
+}
+
+export default memo(ChristmasTree);

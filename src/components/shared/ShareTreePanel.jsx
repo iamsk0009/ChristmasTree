@@ -1,0 +1,499 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Gift,
+  Globe,
+  Link2,
+  Lock,
+  Mail,
+  MessageCircle,
+  Plus,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
+import { useAppDispatch, useAppSelector } from '../../app/hooks';
+import {
+  addSharedTree,
+  selectSavedTrees,
+} from '../../features/savedTrees/savedTreesSlice';
+import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
+
+const SharedTreeCardPreview = lazy(() => import('./SharedTreeCardPreview'));
+
+export default function ShareTreePanel({
+  isOpen,
+  sharedTree,
+  unlinkedPreviewConfig,
+  onClose,
+  onCreateSharedTree,
+}) {
+  const dispatch = useAppDispatch();
+  const savedTrees = useAppSelector(selectSavedTrees);
+
+  const [treeNameInput, setTreeNameInput] = useState('My Christmas Tree');
+  const [isCreating, setIsCreating] = useState(false);
+  const createLockRef = useRef(false);
+  const [copyStatus, setCopyStatus] = useState('idle'); // 'idle' | 'copied' | 'error'
+  const [showToast, setShowToast] = useState(false);
+  const [showAllMembers, setShowAllMembers] = useState(false);
+  const toastTimerRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Reset transient form state when switching trees or opening
+  useEffect(() => {
+    setCopyStatus('idle');
+    setShowToast(false);
+    setShowAllMembers(false);
+    setIsCreating(false);
+    createLockRef.current = false;
+    if (!sharedTree) {
+      setTreeNameInput('My Christmas Tree');
+    }
+  }, [sharedTree?.id, isOpen]);
+
+  const members = useMemo(() => {
+    if (!sharedTree) return [];
+    const list = [
+      {
+        id: sharedTree.ownerId || 'owner',
+        name: `${sharedTree.ownerName || 'You'} (Owner)`,
+        contributed: (sharedTree.decorations || []).some(
+          (d) =>
+            d.contributorId === sharedTree.ownerId ||
+            d.contributorName?.toLowerCase() ===
+              (sharedTree.ownerName || '').split(' ')[0].toLowerCase()
+        ),
+      },
+    ];
+    for (const dec of sharedTree.decorations || []) {
+      if (dec.contributorId === sharedTree.ownerId) continue;
+      list.push({
+        id: dec.contributorId,
+        name: dec.contributorName || 'Friend',
+        contributed: true,
+      });
+    }
+    return list;
+  }, [sharedTree]);
+
+  if (!isOpen) return null;
+
+  const shareUrl = sharedTree
+    ? `${window.location.origin}/tree/${sharedTree.shareId || sharedTree.id}`
+    : '';
+
+  const triggerToast = () => {
+    setShowToast(true);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setShowToast(false), 2600);
+  };
+
+  const handleCopyLink = async () => {
+    if (!shareUrl) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = shareUrl;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        if (!ok) throw new Error('Copy failed');
+      }
+      setCopyStatus('copied');
+      triggerToast();
+      setTimeout(() => setCopyStatus('idle'), 2500);
+    } catch {
+      setCopyStatus('error');
+      setTimeout(() => setCopyStatus('idle'), 3500);
+    }
+  };
+
+  const handleCreateSharedTree = (e) => {
+    e?.preventDefault();
+    if (createLockRef.current || isCreating || sharedTree) return;
+
+    const existingLinked = savedTrees.find(
+      (t) => t.linkedFromPersonal && t.ownerId === SIMULATED_CURRENT_USER.id
+    );
+    if (existingLinked) return;
+
+    if (onCreateSharedTree) {
+      onCreateSharedTree();
+      return;
+    }
+
+    createLockRef.current = true;
+    setIsCreating(true);
+
+    const trimmedName = treeNameInput.trim() || 'My Christmas Tree';
+    dispatch(
+      addSharedTree({
+        groupName: trimmedName,
+        themeId: 'classic-red',
+        themeLabel: 'Classic Red & Gold',
+        visibility: 'private',
+        treeConfiguration: unlinkedPreviewConfig?.treeConfiguration,
+        decorations: unlinkedPreviewConfig?.decorations,
+        topper: unlinkedPreviewConfig?.topper,
+        lighting: unlinkedPreviewConfig?.lighting,
+        linkedFromPersonal: true,
+      })
+    );
+  };
+
+  const whatsappUrl = shareUrl
+    ? `https://wa.me/?text=${encodeURIComponent(
+        `Let's decorate a Christmas tree together! Join my Christmas tree here: ${shareUrl}`
+      )}`
+    : '';
+
+  const emailHref = shareUrl
+    ? `mailto:?subject=${encodeURIComponent(
+        `Join my Christmas tree: ${sharedTree?.groupName || 'My Christmas Tree'}`
+      )}&body=${encodeURIComponent(
+        `Let's decorate a Christmas tree together!\n\nOpen my shared Christmas tree here: ${shareUrl}`
+      )}`
+    : '';
+
+  const previewConfig = sharedTree
+    ? {
+        treeConfiguration: sharedTree.treeConfiguration,
+        decorations: sharedTree.decorations,
+        topper: sharedTree.topper,
+        lighting: sharedTree.lighting,
+      }
+    : unlinkedPreviewConfig;
+
+  const visibleMembers = showAllMembers ? members : members.slice(0, 4);
+  const privacyLabel =
+    sharedTree?.visibility === 'public'
+      ? 'Public · Friends Group'
+      : 'Private · Friends Only';
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="share-panel-title"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+    >
+      {/* Copy Success Toast */}
+      {showToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-6 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#D6AD43]/50 bg-[#07261F] px-4 py-2 text-xs font-medium text-[#FAF7F0] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+        >
+          <Check className="h-3.5 w-3.5 text-emerald-400" />
+          <span>Invitation link copied to clipboard!</span>
+        </div>
+      )}
+
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="ct-scroll flex max-h-[92vh] w-full max-w-3xl flex-col overflow-y-auto rounded-t-3xl border border-[#D6AD43]/40 bg-[#041815] text-[#F7F3E9] shadow-[0_28px_80px_rgba(0,0,0,0.75)] sm:rounded-3xl"
+      >
+        {/* Header */}
+        <div className="flex items-start justify-between gap-4 border-b border-[#F7F3E9]/10 px-5 py-4 sm:px-6">
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2
+                id="share-panel-title"
+                className="font-editorial text-2xl font-semibold text-[#F7F3E9] sm:text-3xl"
+              >
+                Share Your Christmas Tree
+              </h2>
+              {sharedTree && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#D6AD43]/40 bg-[#0B291F] px-2.5 py-0.5 text-[10px] font-medium text-[#D6AD43]">
+                  {sharedTree.visibility === 'public' ? (
+                    <Globe className="h-3 w-3" />
+                  ) : (
+                    <Lock className="h-3 w-3" />
+                  )}
+                  {privacyLabel}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-[#8BA399]">
+              Invite your friends to decorate and leave Christmas wishes together.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close share panel"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#F7F3E9]/15 bg-[#061812] text-[#8BA399] hover:border-[#D6AD43]/50 hover:text-[#F7F3E9]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="grid grid-cols-1 gap-5 p-5 sm:p-6 md:grid-cols-12">
+          {/* Left: 3D Preview & Tree Metadata */}
+          <div className="flex flex-col gap-3 md:col-span-5">
+            <div className="overflow-hidden rounded-2xl border border-[#D6AD43]/25 bg-[#061812]">
+              <Suspense
+                fallback={<div className="h-56 w-full bg-[#04120E]" />}
+              >
+                {previewConfig && (
+                  <SharedTreeCardPreview
+                    treeConfiguration={previewConfig.treeConfiguration}
+                    decorations={previewConfig.decorations}
+                    topper={previewConfig.topper}
+                    lighting={previewConfig.lighting}
+                  />
+                )}
+              </Suspense>
+            </div>
+
+            {sharedTree ? (
+              <div className="rounded-2xl border border-[#F7F3E9]/10 bg-[#061812]/80 p-3.5 text-xs">
+                <dl className="grid grid-cols-2 gap-y-1.5 text-[11px]">
+                  <dt className="text-[#8BA399]">Tree Name</dt>
+                  <dd className="truncate text-right font-semibold text-[#F7F3E9]">
+                    {sharedTree.groupName}
+                  </dd>
+                  <dt className="text-[#8BA399]">Owner</dt>
+                  <dd className="text-right text-[#F7F3E9]/90">
+                    {sharedTree.ownerName || 'You'}
+                  </dd>
+                  <dt className="text-[#8BA399]">Privacy</dt>
+                  <dd className="text-right text-[#D6AD43]">
+                    {privacyLabel}
+                  </dd>
+                  <dt className="text-[#8BA399]">Decorations</dt>
+                  <dd className="text-right font-mono text-[#F7F3E9]">
+                    {sharedTree.decorations?.length || 0}
+                  </dd>
+                </dl>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/90 p-3.5 text-center">
+                <p className="text-xs font-medium text-[#F7F3E9]">
+                  Personal Workspace Tree
+                </p>
+                <p className="mt-1 text-[11px] text-[#8BA399]">
+                  Your current tree style, ornaments, lights, and topper will be preserved.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Right: Sharing Actions or Create Shared Tree */}
+          <div className="flex flex-col gap-4 md:col-span-7">
+            {sharedTree ? (
+              <>
+                {/* Invitation URL & Copy Link */}
+                <div className="rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/85 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F7F3E9]">
+                      <Link2 className="h-3.5 w-3.5 text-[#D6AD43]" />
+                      Invitation Link
+                    </span>
+                    <a
+                      href={shareUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D6AD43] hover:underline"
+                    >
+                      Open Tree
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#8BA399]">
+                    Anyone with this private link can view your tree and join to leave a wish.
+                  </p>
+
+                  <div className="mt-3 flex items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={shareUrl}
+                      aria-label="Share invitation URL"
+                      onFocus={(e) => e.target.select()}
+                      className="min-w-0 flex-1 rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3 py-2.5 font-mono text-[11px] text-[#F7F3E9]/90 outline-none focus:border-[#D6AD43]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCopyLink}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-4 py-2.5 text-xs font-semibold text-[#071C16] shadow-md transition-all hover:brightness-105"
+                    >
+                      {copyStatus === 'copied' ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          Copy Link
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {copyStatus === 'error' && (
+                    <p className="mt-2 text-[11px] text-rose-400">
+                      Unable to access clipboard automatically. Please select and copy the link above.
+                    </p>
+                  )}
+
+                  {/* Social & Email Share Buttons */}
+                  <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <a
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-600/20 px-4 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-600/30"
+                    >
+                      <MessageCircle className="h-4 w-4 text-emerald-300" />
+                      Share on WhatsApp
+                    </a>
+
+                    <a
+                      href={emailHref}
+                      className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#0B291F] px-4 py-2 text-xs font-semibold text-[#F7F3E9] transition-colors hover:border-[#D6AD43]/60 hover:bg-[#D6AD43]/15"
+                    >
+                      <Mail className="h-4 w-4 text-[#D6AD43]" />
+                      Invite by Email
+                    </a>
+                  </div>
+                </div>
+
+                {/* Group Members */}
+                <div className="rounded-2xl border border-[#F7F3E9]/10 bg-[#061812]/80 p-4">
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-[#F7F3E9]">
+                      <Users className="h-3.5 w-3.5 text-[#D6AD43]" />
+                      Group Members ({members.length})
+                    </span>
+                    {members.length > 4 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllMembers((v) => !v)}
+                        className="text-[11px] font-medium text-[#D6AD43] hover:underline"
+                      >
+                        {showAllMembers ? 'Show Less' : 'View All'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
+                    {visibleMembers.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between rounded-lg bg-[#031214]/80 px-3 py-1.5 text-[11px]"
+                      >
+                        <span className="font-medium text-[#F7F3E9]/90">
+                          {m.name}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            m.contributed ? 'text-[#D6AD43]' : 'text-[#8BA399]'
+                          }`}
+                        >
+                          {m.contributed ? (
+                            <>
+                              <Gift className="h-3 w-3" />
+                              Decoration added
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="h-3 w-3" />
+                              Owner
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <form
+                onSubmit={handleCreateSharedTree}
+                className="flex flex-1 flex-col justify-center rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/85 p-6"
+              >
+                <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-[#D6AD43]/35 bg-[#D6AD43]/12">
+                  <Users className="h-5 w-5 text-[#D6AD43]" />
+                </div>
+                <h3 className="text-center font-editorial text-2xl font-semibold text-[#F7F3E9]">
+                  Create a Shared Tree to Invite Friends
+                </h3>
+                <p className="mx-auto mt-2 max-w-sm text-center text-xs leading-relaxed text-[#8BA399]">
+                  Generate a private invitation link for your current tree so friends
+                  can admire it, hang ornaments, and leave sealed Christmas wishes.
+                </p>
+
+                <div className="mt-5">
+                  <label
+                    htmlFor="shared-tree-name-input"
+                    className="mb-1.5 block text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#D6AD43]"
+                  >
+                    Shared Tree Name
+                  </label>
+                  <input
+                    id="shared-tree-name-input"
+                    type="text"
+                    maxLength={48}
+                    value={treeNameInput}
+                    onChange={(e) => setTreeNameInput(e.target.value)}
+                    placeholder="My Christmas Tree"
+                    className="w-full rounded-xl border border-[#D6AD43]/30 bg-[#031214] px-3.5 py-2.5 text-xs text-[#F7F3E9] placeholder-[#8BA399]/60 outline-none focus:border-[#D6AD43]"
+                  />
+                </div>
+
+                <div className="mt-3 flex items-center gap-2 rounded-xl border border-[#F7F3E9]/10 bg-[#031214]/70 px-3 py-2 text-[11px] text-[#8BA399]">
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
+                  <span>Private · Friends Only by default</span>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isCreating}
+                  className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-6 py-2.5 text-xs font-semibold text-[#071C16] shadow-lg transition-all hover:brightness-105 disabled:opacity-60"
+                >
+                  <Plus className="h-4 w-4" />
+                  Create a Shared Tree
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

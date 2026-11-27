@@ -1,0 +1,546 @@
+import { Component, Suspense, useEffect, useRef, useState } from 'react';
+import { Canvas, useThree } from '@react-three/fiber';
+import { OrbitControls, Sparkles } from '@react-three/drei';
+import ChristmasTree from './ChristmasTree';
+import SnowContactGround from './SnowContactGround';
+import christmasVillageBg from '../../assets/backgrounds/christmas-village.png';
+import { useAppDispatch, useAppSelector } from '../../app/hooks';
+import { selectEnvironmentPreset } from '../../features/environment/environmentSlice';
+import {
+  selectTreeRotation,
+  setTreeRotation,
+} from '../../features/tree/treeSlice';
+import {
+  beginHistoryTransaction,
+  commitHistoryTransaction,
+} from '../../features/history/personalHistory';
+import { updateSharedTreeConfig } from '../../features/savedTrees/savedTreesSlice';
+import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
+
+const TWO_PI = Math.PI * 2;
+const TREE_DRAG_SENSITIVITY = 0.0075;
+const TREE_DRAG_DEADZONE_PX = 4;
+const DEFAULT_CAMERA_POSITION = [0, 2.15, 6.45];
+const DEFAULT_CAMERA_TARGET = [0, 1.68, 0];
+
+const THEME_LIGHTING = {
+  'classic-red': {
+    ambientColor: '#ffd4c2',
+    ambientIntensity: 0.64,
+    hemiSky: '#ffa888',
+    hemiGround: '#b8c8d8',
+    hemiIntensity: 0.8,
+    keyColor: '#ffe0b0',
+    keyIntensity: 2.4,
+    fillColor: '#e07a68',
+    fillIntensity: 0.85,
+    rimColor: '#ffccb8',
+    rimIntensity: 1.55,
+    imgFilter: 'brightness(0.96) contrast(1.06) saturate(1.18)',
+    bgGlow:
+      'radial-gradient(circle at 75% 55%, rgba(210, 48, 38, 0.30), transparent 55%), radial-gradient(circle at 20% 60%, rgba(214, 158, 46, 0.24), transparent 50%)',
+    overlayClass: 'from-[#280808]/45 via-transparent to-[#1a0707]/55',
+    snowParticles: false,
+  },
+  'winter-snow': {
+    ambientColor: '#bfe0ff',
+    ambientIntensity: 0.82,
+    hemiSky: '#b5dcff',
+    hemiGround: '#e2eef8',
+    hemiIntensity: 0.95,
+    keyColor: '#eef6ff',
+    keyIntensity: 2.45,
+    fillColor: '#7ebcf2',
+    fillIntensity: 1.2,
+    rimColor: '#d8f0ff',
+    rimIntensity: 1.8,
+    imgFilter: 'brightness(1.06) contrast(1.05) saturate(0.72) hue-rotate(12deg)',
+    bgGlow:
+      'radial-gradient(circle at 50% 22%, rgba(147, 197, 253, 0.34), transparent 60%)',
+    overlayClass: 'from-[#0c2642]/50 via-[#123659]/22 to-[#07182b]/55',
+    snowParticles: true,
+  },
+  'golden-glow': {
+    ambientColor: '#f5d8a8',
+    ambientIntensity: 0.7,
+    hemiSky: '#ffd996',
+    hemiGround: '#c4a87c',
+    hemiIntensity: 0.85,
+    keyColor: '#ffd47e',
+    keyIntensity: 2.75,
+    fillColor: '#e8b878',
+    fillIntensity: 0.9,
+    rimColor: '#ffe8b0',
+    rimIntensity: 1.7,
+    imgFilter:
+      'brightness(1.05) contrast(1.06) sepia(0.38) saturate(1.42) hue-rotate(-8deg)',
+    bgGlow:
+      'radial-gradient(circle at 55% 45%, rgba(251, 191, 36, 0.32), transparent 60%)',
+    overlayClass: 'from-[#2a1c06]/45 via-[#3d2808]/18 to-[#140e04]/50',
+    snowParticles: false,
+  },
+  'candy-land': {
+    ambientColor: '#d8c8ff',
+    ambientIntensity: 0.72,
+    hemiSky: '#ffb8df',
+    hemiGround: '#9ed8ff',
+    hemiIntensity: 0.88,
+    keyColor: '#fff0e6',
+    keyIntensity: 2.4,
+    fillColor: '#98d2ff',
+    fillIntensity: 1.1,
+    rimColor: '#ffa8d8',
+    rimIntensity: 1.65,
+    imgFilter: 'brightness(1.06) contrast(1.1) saturate(1.48) hue-rotate(-26deg)',
+    bgGlow:
+      'radial-gradient(circle at 25% 35%, rgba(236, 72, 153, 0.34), transparent 52%), radial-gradient(circle at 80% 40%, rgba(56, 189, 248, 0.30), transparent 52%)',
+    overlayClass: 'from-[#36103e]/42 via-[#151b3d]/22 to-[#180a24]/52',
+    snowParticles: false,
+  },
+};
+
+class ModelErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error) {
+    this.props.onError?.(
+      error?.message || 'Failed to load the 3D Christmas tree model.'
+    );
+  }
+
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
+
+function StudioInspectionLighting() {
+  return (
+    <>
+      <ambientLight intensity={0.95} color="#fffdf9" />
+      <hemisphereLight args={['#ffffff', '#b8b2a6', 0.95]} position={[0, 12, 0]} />
+      <directionalLight
+        position={[5, 8.5, 6.5]}
+        intensity={1.55}
+        color="#fffaf0"
+        castShadow
+        shadow-mapSize={[1024, 1024]}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.02}
+        shadow-camera-near={1}
+        shadow-camera-far={24}
+        shadow-camera-left={-6}
+        shadow-camera-right={6}
+        shadow-camera-top={7.5}
+        shadow-camera-bottom={-4}
+      />
+      <directionalLight position={[-6, 4.5, 4]} intensity={0.85} color="#f5f3ee" />
+      <directionalLight position={[0, 3.5, -6]} intensity={0.7} color="#f2efe9" />
+    </>
+  );
+}
+
+function ThemeLighting({ preset }) {
+  const cfg = THEME_LIGHTING[preset] || THEME_LIGHTING['classic-red'];
+
+  return (
+    <>
+      <ambientLight intensity={cfg.ambientIntensity} color={cfg.ambientColor} />
+      <hemisphereLight
+        args={[cfg.hemiSky, cfg.hemiGround, cfg.hemiIntensity]}
+        position={[0, 12, 0]}
+      />
+      <directionalLight
+        position={[5.5, 9, 6.5]}
+        intensity={cfg.keyIntensity}
+        color={cfg.keyColor}
+        castShadow
+        shadow-mapSize={[1024, 1024]}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.02}
+        shadow-camera-near={1}
+        shadow-camera-far={24}
+        shadow-camera-left={-6}
+        shadow-camera-right={6}
+        shadow-camera-top={7.5}
+        shadow-camera-bottom={-4}
+      />
+      <directionalLight
+        position={[-6, 5.5, 3]}
+        intensity={cfg.fillIntensity}
+        color={cfg.fillColor}
+      />
+      <spotLight
+        position={[-1.5, 8.5, -7]}
+        intensity={cfg.rimIntensity}
+        color={cfg.rimColor}
+        angle={0.6}
+        penumbra={0.9}
+        decay={1.5}
+      />
+    </>
+  );
+}
+
+function CameraController({ controlsRef, cameraAction }) {
+  const { camera } = useThree();
+
+  useEffect(() => {
+    if (!cameraAction || !cameraAction.seq) return;
+    if (cameraAction.type === 'reset' || cameraAction.type === 'front') {
+      camera.position.set(...DEFAULT_CAMERA_POSITION);
+      camera.updateProjectionMatrix();
+      if (controlsRef.current) {
+        controlsRef.current.target.set(...DEFAULT_CAMERA_TARGET);
+        controlsRef.current.update();
+      }
+    }
+  }, [camera, controlsRef, cameraAction]);
+
+  return null;
+}
+
+function ViewportCenterController({ rightPanelRef, rightPanelOpen }) {
+  const { camera, gl, size } = useThree();
+
+  useEffect(() => {
+    const updateViewOffset = () => {
+      const canvasRect = gl.domElement.getBoundingClientRect();
+      const panelEl = rightPanelRef?.current;
+      const panelRect = panelEl?.getBoundingClientRect();
+
+      if (
+        rightPanelOpen &&
+        panelRect &&
+        panelRect.width > 0 &&
+        panelRect.height > 0 &&
+        canvasRect.width > 0
+      ) {
+        const rightOccupied = Math.max(
+          0,
+          Math.min(canvasRect.width * 0.48, canvasRect.right - panelRect.left)
+        );
+        if (rightOccupied > 1) {
+          camera.setViewOffset(
+            size.width,
+            size.height,
+            rightOccupied / 2,
+            0,
+            size.width,
+            size.height
+          );
+          camera.updateProjectionMatrix();
+          return;
+        }
+      }
+
+      camera.clearViewOffset();
+      camera.updateProjectionMatrix();
+    };
+
+    updateViewOffset();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        camera.clearViewOffset();
+        camera.updateProjectionMatrix();
+      };
+    }
+
+    const observer = new ResizeObserver(updateViewOffset);
+    observer.observe(gl.domElement);
+    if (rightPanelRef?.current) {
+      observer.observe(rightPanelRef.current);
+    }
+
+    return () => {
+      observer.disconnect();
+      camera.clearViewOffset();
+      camera.updateProjectionMatrix();
+    };
+  }, [camera, gl, size.width, size.height, rightPanelRef, rightPanelOpen]);
+
+  return null;
+}
+
+export default function ChristmasScene({
+  onReady,
+  onError,
+  cameraAction,
+  sharedTree = null,
+  selectedSharedDecorationId = null,
+  onSelectSharedDecoration = null,
+  onPlaceSharedDecoration = null,
+  onPlacementRejected = null,
+  rightPanelRef = null,
+  rightPanelOpen = false,
+  studioInspection = false,
+  readOnly = false,
+  onReadOnlyRotate = null,
+  onSelectWish = null,
+  autoRotate = false,
+}) {
+  const dispatch = useAppDispatch();
+  const controlsRef = useRef(null);
+  const [isDraggingOrnament, setIsDraggingOrnament] = useState(false);
+  const isDraggingOrnamentRef = useRef(false);
+  const isDraggingTreeRef = useRef(false);
+  const autoRotateResumeAtRef = useRef(0);
+  const treeDragRef = useRef(null);
+  const activePointersRef = useRef(new Set());
+  const reduxPreset = useAppSelector(selectEnvironmentPreset);
+  const reduxRotationY = useAppSelector(selectTreeRotation);
+  const preset = sharedTree?.themeId || reduxPreset;
+  const activeRotationY = sharedTree
+    ? (sharedTree.treeConfiguration?.rotationY ?? 0)
+    : reduxRotationY;
+  const rotationRef = useRef(activeRotationY);
+  const canRotateShared =
+    !sharedTree ||
+    sharedTree.ownerId === SIMULATED_CURRENT_USER.id ||
+    Boolean(onReadOnlyRotate);
+  const onReadOnlyRotateRef = useRef(onReadOnlyRotate);
+  useEffect(() => {
+    onReadOnlyRotateRef.current = onReadOnlyRotate;
+  }, [onReadOnlyRotate]);
+  const themeCfg = THEME_LIGHTING[preset] || THEME_LIGHTING['classic-red'];
+
+  useEffect(() => {
+    isDraggingOrnamentRef.current = isDraggingOrnament;
+  }, [isDraggingOrnament]);
+
+  useEffect(() => {
+    rotationRef.current = activeRotationY;
+  }, [activeRotationY]);
+
+  useEffect(() => {
+    const commitRotation = (drag) => {
+      if (!drag || !drag.hasMoved) return;
+      const nextRot = drag.currentRotation;
+      if (drag.isReadOnlyVisitor) {
+        onReadOnlyRotateRef.current?.(nextRot);
+      } else if (drag.isShared) {
+        if (drag.sharedTreeId) {
+          dispatch(
+            updateSharedTreeConfig({
+              sharedTreeId: drag.sharedTreeId,
+              treeConfiguration: {
+                ...(drag.sharedTreeConfig || {}),
+                rotationY: nextRot,
+              },
+            })
+          );
+        }
+      } else {
+        dispatch(setTreeRotation(nextRot));
+        dispatch(commitHistoryTransaction());
+      }
+    };
+
+    const handlePointerMove = (e) => {
+      const drag = treeDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+
+      if (isDraggingOrnamentRef.current) {
+        if (drag.hasMoved && !drag.isShared) {
+          dispatch(commitHistoryTransaction());
+        }
+        treeDragRef.current = null;
+        return;
+      }
+
+      const totalDx = e.clientX - drag.startX;
+      if (!drag.hasMoved) {
+        if (Math.abs(totalDx) < TREE_DRAG_DEADZONE_PX) return;
+        drag.hasMoved = true;
+        isDraggingTreeRef.current = true;
+        drag.lastX = e.clientX;
+        if (!drag.isShared) {
+          dispatch(beginHistoryTransaction());
+        }
+        return;
+      }
+
+      const dx = e.clientX - drag.lastX;
+      if (dx === 0) return;
+      drag.lastX = e.clientX;
+
+      const nextRot =
+        (((drag.currentRotation + dx * TREE_DRAG_SENSITIVITY) % TWO_PI) +
+          TWO_PI) %
+        TWO_PI;
+      drag.currentRotation = nextRot;
+      // Update ref directly during drag so 3D pivot rotates at 60fps with zero React re-renders
+      rotationRef.current = nextRot;
+    };
+
+    const handlePointerEnd = (e) => {
+      activePointersRef.current.delete(e.pointerId);
+      const drag = treeDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      isDraggingTreeRef.current = false;
+      if (drag.hasMoved) {
+        autoRotateResumeAtRef.current = performance.now() + 1500;
+      }
+      commitRotation(drag);
+      treeDragRef.current = null;
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerEnd);
+    window.addEventListener('pointercancel', handlePointerEnd);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerEnd);
+      window.removeEventListener('pointercancel', handlePointerEnd);
+      if (treeDragRef.current?.hasMoved && !treeDragRef.current.isShared) {
+        dispatch(commitHistoryTransaction());
+      }
+      treeDragRef.current = null;
+      activePointersRef.current.clear();
+    };
+  }, [dispatch]);
+
+  const handleCanvasPointerDown = (e) => {
+    activePointersRef.current.add(e.pointerId);
+    if (activePointersRef.current.size > 1) {
+      if (treeDragRef.current?.hasMoved && !treeDragRef.current.isShared) {
+        dispatch(commitHistoryTransaction());
+      }
+      treeDragRef.current = null;
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const isVisitorRotate = readOnly && Boolean(onReadOnlyRotateRef.current);
+    if ((readOnly && !isVisitorRotate) || isDraggingOrnamentRef.current || !canRotateShared) return;
+
+    treeDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      lastX: e.clientX,
+      currentRotation: rotationRef.current,
+      hasMoved: false,
+      isReadOnlyVisitor: isVisitorRotate,
+      isShared: Boolean(sharedTree),
+      sharedTreeId: sharedTree?.id || null,
+      sharedTreeConfig: sharedTree?.treeConfiguration || null,
+    };
+  };
+
+  return (
+    <div
+      className={`relative h-full w-full overflow-hidden ${
+        studioInspection ? 'bg-[#D9D5CC]' : 'bg-[#061522]'
+      }`}
+    >
+      {studioInspection ? (
+        <div className="pointer-events-none absolute inset-0 bg-[#D9D5CC]" />
+      ) : (
+        <>
+          {/* Stationary snowy Alpine village background with theme color grading */}
+          <img
+            src={christmasVillageBg}
+            alt="Snowy Alpine Christmas village"
+            style={{ filter: themeCfg.imgFilter }}
+            className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-center transition-all duration-700"
+            draggable={false}
+          />
+
+          {/* Theme atmosphere radial glow & gradient */}
+          <div
+            style={{ backgroundImage: themeCfg.bgGlow }}
+            className="pointer-events-none absolute inset-0 transition-opacity duration-700"
+          />
+          <div
+            className={`pointer-events-none absolute inset-0 bg-gradient-to-b transition-colors duration-700 ${themeCfg.overlayClass}`}
+          />
+        </>
+      )}
+
+      {/* Interactive 3D tree layer */}
+      <Canvas
+        shadows="soft"
+        dpr={[1, 1.5]}
+        camera={{ position: DEFAULT_CAMERA_POSITION, fov: 40, near: 0.1, far: 100 }}
+        gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+        onPointerDown={handleCanvasPointerDown}
+        style={{ touchAction: 'none' }}
+        className="relative z-10"
+      >
+        {studioInspection ? (
+          <StudioInspectionLighting />
+        ) : (
+          <ThemeLighting preset={preset} />
+        )}
+        <CameraController
+          controlsRef={controlsRef}
+          cameraAction={cameraAction}
+        />
+        <ViewportCenterController
+          rightPanelRef={rightPanelRef}
+          rightPanelOpen={rightPanelOpen}
+        />
+
+        <ModelErrorBoundary onError={onError}>
+          <Suspense fallback={null}>
+            <ChristmasTree
+              onLoaded={onReady}
+              sharedTree={sharedTree}
+              selectedSharedDecorationId={selectedSharedDecorationId}
+              onSelectSharedDecoration={onSelectSharedDecoration}
+              onPlaceSharedDecoration={onPlaceSharedDecoration}
+              onPlacementRejected={onPlacementRejected}
+              onDraggingChange={setIsDraggingOrnament}
+              onSelectWish={onSelectWish}
+              liveRotationRef={rotationRef}
+              autoRotate={autoRotate}
+              isDraggingTreeRef={isDraggingTreeRef}
+              autoRotateResumeAtRef={autoRotateResumeAtRef}
+              cameraAction={cameraAction}
+              readOnly={readOnly}
+            />
+          </Suspense>
+        </ModelErrorBoundary>
+
+        {!studioInspection && themeCfg.snowParticles && (
+          <Sparkles
+            count={45}
+            scale={[9, 6, 9]}
+            position={[0, 2.6, 0]}
+            size={1.6}
+            speed={0.25}
+            opacity={0.45}
+            color="#e0f2fe"
+            raycast={() => null}
+          />
+        )}
+
+        <SnowContactGround studioInspection={studioInspection} />
+
+        <OrbitControls
+          ref={controlsRef}
+          makeDefault
+          enabled={!isDraggingOrnament}
+          enableRotate={false}
+          enablePan={false}
+          enableZoom={!isDraggingOrnament}
+          zoomSpeed={0.85}
+          enableDamping
+          dampingFactor={0.06}
+          target={DEFAULT_CAMERA_TARGET}
+          minDistance={3.0}
+          maxDistance={10.5}
+          minPolarAngle={0.22}
+          maxPolarAngle={Math.PI / 2 - 0.05}
+        />
+      </Canvas>
+    </div>
+  );
+}
