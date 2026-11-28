@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { getAdaptiveGraphicsProfile } from '../../../utils/mobileGraphicsSettings.js';
 import { AR_ERROR_CODES } from '../constants/arConstants.js';
 import { loadBaseARScene } from '../services/arAssetService.js';
 import {
@@ -26,11 +25,18 @@ function XRSceneContent({
   onTrackingChange,
   onSessionError,
   onExposeRenderer,
-  graphics,
+  onDiagnosticsUpdate,
+  modelLoadMs,
 }) {
   const { gl, scene, camera } = useThree();
   const lastValidRef = useRef(null);
   const placedGroupRef = useRef(null);
+  const diagRef = useRef({
+    frames: 0,
+    lastReportTs: performance.now(),
+    xrMsSum: 0,
+    hitMsSum: 0,
+  });
 
   useEffect(() => {
     onExposeRenderer?.({ gl, scene, camera });
@@ -43,8 +49,7 @@ function XRSceneContent({
     const setupSession = async () => {
       try {
         gl.xr.enabled = true;
-        // setReferenceSpaceType exists in Three.js r134+; guard for older builds
-        gl.xr.setReferenceSpaceType?.('local');
+        gl.xr.setReferenceSpaceType('local');
         await gl.xr.setSession(xrSession);
         if (cancelled) return;
         await initHitTest(xrSession);
@@ -60,12 +65,17 @@ function XRSceneContent({
     return () => {
       cancelled = true;
       cancelHitTest();
-      // Three.js WebXRManager handles its own teardown when the XRSession fires 'end'.
-      // Calling setSession(null) is not part of the documented API and can throw.
+      try {
+        gl.xr.setSession(null);
+      } catch {
+        // Ignore cleanup errors if session already ended
+      }
     };
   }, [xrSession, gl, initHitTest, cancelHitTest, onSessionError]);
 
   useFrame((_, __, xrFrame) => {
+    const frameStart = performance.now();
+
     const live = liveTransformRef?.current;
     if (placedGroupRef.current && live) {
       placedGroupRef.current.position.set(
@@ -78,12 +88,41 @@ function XRSceneContent({
       placedGroupRef.current.scale.set(s, s, s);
     }
 
-    if (!xrSession || !xrFrame) return;
-    const pose = updateHitTest(xrFrame);
-    const isValid = Boolean(pose?.valid);
-    if (lastValidRef.current !== isValid) {
-      lastValidRef.current = isValid;
-      onTrackingChange?.(isValid);
+    let hitMs = 0;
+    if (xrSession && xrFrame) {
+      const hitStart = performance.now();
+      const pose = updateHitTest(xrFrame);
+      hitMs = performance.now() - hitStart;
+
+      const isValid = Boolean(pose?.valid);
+      if (lastValidRef.current !== isValid) {
+        lastValidRef.current = isValid;
+        onTrackingChange?.(isValid);
+      }
+    }
+
+    const frameMs = performance.now() - frameStart;
+    const d = diagRef.current;
+    d.frames += 1;
+    d.xrMsSum += frameMs;
+    d.hitMsSum += hitMs;
+
+    const now = performance.now();
+    const elapsed = now - d.lastReportTs;
+    if (elapsed >= 1000) {
+      onDiagnosticsUpdate?.({
+        fps: Math.round((d.frames * 1000) / elapsed),
+        xrFrameMs: Number((d.xrMsSum / d.frames).toFixed(2)),
+        hitTestMs: Number((d.hitMsSum / d.frames).toFixed(2)),
+        modelLoadMs: Math.round(modelLoadMs || 0),
+        triangles: gl.info?.render?.triangles || 0,
+        drawCalls: gl.info?.render?.calls || 0,
+        profile: 'AR Safe (DPR 1 · No AA · No Shadows)',
+      });
+      d.frames = 0;
+      d.xrMsSum = 0;
+      d.hitMsSum = 0;
+      d.lastReportTs = now;
     }
   });
 
@@ -94,15 +133,8 @@ function XRSceneContent({
 
   return (
     <>
-      <ambientLight intensity={0.85} color="#fff7eb" />
-      <hemisphereLight args={['#ffffff', '#4a5568', 0.75]} position={[0, 6, 0]} />
-      <directionalLight
-        position={[2.5, 5, 3]}
-        intensity={1.7}
-        color="#fffaf0"
-        castShadow={Boolean(graphics?.shadows)}
-        shadow-mapSize={graphics?.shadowMapSize || [512, 512]}
-      />
+      <ambientLight intensity={1.05} color="#fff9f0" />
+      <directionalLight position={[2.5, 5, 3]} intensity={1.5} color="#fffaf0" />
 
       <ARPlacementReticle hitPoseRef={hitPoseRef} visible={!placedTree} />
 
@@ -114,40 +146,34 @@ function XRSceneContent({
           scale={[placedScale, placedScale, placedScale]}
         >
           <primitive object={customTreeGroup} />
-          {graphics?.shadows && (
-            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.002, 0]} receiveShadow>
-              <circleGeometry args={[0.95, 24]} />
-              <shadowMaterial transparent opacity={0.28} />
-            </mesh>
-          )}
         </group>
       )}
     </>
   );
 }
 
-export default function AndroidWebXR({ serializedConfig, graphicsTier = null, onExit }) {
+export default function AndroidWebXR({ serializedConfig, onExit }) {
   const overlayRef = useRef(null);
   const xrSessionRef = useRef(null);
   const sessionStartingRef = useRef(false);
   const rendererRef = useRef(null);
   const onExitRef = useRef(onExit);
-  const graphics = useMemo(() => getAdaptiveGraphicsProfile(graphicsTier), [graphicsTier]);
 
-  // Keep ref in sync without adding onExit to heavy effect dependency arrays
   useEffect(() => {
     onExitRef.current = onExit;
-  });
+  }, [onExit]);
 
   const [xrSession, setXrSession] = useState(null);
   const [customTreeGroup, setCustomTreeGroup] = useState(null);
   const [isLoadingTree, setIsLoadingTree] = useState(true);
+  const [modelLoadMs, setModelLoadMs] = useState(0);
   const [baseHeightMeters, setBaseHeightMeters] = useState(
     serializedConfig?.targetHeightMeters || 1.8
   );
-  const [statusState, setStatusState] = useState('initializing'); // 'initializing' | 'scanning' | 'ready' | 'tracking_lost' | 'interrupted' | 'error'
+  const [statusState, setStatusState] = useState('initializing');
   const [errorMessage, setErrorMessage] = useState(null);
   const [snapshotNotice, setSnapshotNotice] = useState(null);
+  const [diagnostics, setDiagnostics] = useState(null);
 
   const { hitPoseRef, initHitTest, updateHitTest, cancelHitTest } = useARHitTest();
   const {
@@ -182,17 +208,19 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
     }
   }, [cancelHitTest]);
 
-  // Build customized export-compatible AR tree group
+  // Load optimized AR GLB (~2.01 MiB, 146k tris) and assemble customized tree once
   useEffect(() => {
     let cancelled = false;
     let builtGroup = null;
 
     const loadTree = async () => {
       setIsLoadingTree(true);
+      const t0 = performance.now();
       try {
         const baseScene = await loadBaseARScene();
         if (cancelled) return;
         builtGroup = buildExportableARTreeGroup(baseScene, serializedConfig);
+        setModelLoadMs(performance.now() - t0);
         setBaseHeightMeters(
           serializedConfig?.targetHeightMeters * (serializedConfig?.tree?.scale || 1) ||
             1.8
@@ -216,7 +244,7 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
     };
   }, [serializedConfig]);
 
-  // Start WebXR immersive-ar session once on mount
+  // Start WebXR immersive-ar session once on mount (stable deps so re-renders never restart session)
   useEffect(() => {
     let mounted = true;
 
@@ -266,9 +294,9 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
 
         session.addEventListener('visibilitychange', () => {
           if (session.visibilityState === 'visible-blurred') {
-            setStatusState((prev) => (prev === 'error' ? prev : 'interrupted'));
+            setStatusState('interrupted');
           } else if (session.visibilityState === 'visible') {
-            setStatusState((prev) => (prev === 'error' ? prev : 'scanning'));
+            setStatusState('scanning');
           }
         });
       } catch (err) {
@@ -287,31 +315,24 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
       mounted = false;
       endSessionSafely();
     };
-  // onExit intentionally excluded: handled via onExitRef to avoid restarting the
-  // WebXR session when the parent re-renders and creates a new onExit identity.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cancelHitTest, endSessionSafely]);
 
-  // Listen to WebXR 'select' (screen tap) for initial floor placement
+  // Single unified tap-to-place handler via WebXR 'select'
   useEffect(() => {
     if (!xrSession) return undefined;
     const onSelect = () => {
-      if (!placedTree && hitPoseRef.current?.valid) {
+      if (!placedTree && !isLoadingTree && customTreeGroup && hitPoseRef.current?.valid) {
         placeAtPose(hitPoseRef.current);
       }
     };
     xrSession.addEventListener('select', onSelect);
     return () => xrSession.removeEventListener('select', onSelect);
-  }, [xrSession, placedTree, hitPoseRef, placeAtPose]);
+  }, [xrSession, placedTree, isLoadingTree, customTreeGroup, hitPoseRef, placeAtPose]);
 
   const handleTrackingChange = useCallback((isValid) => {
     setStatusState((prev) => {
       if (prev === 'error' || prev === 'interrupted') return prev;
-      if (isValid) return 'ready';
-      // Stay in 'scanning' until a surface has been found at least once.
-      // 'tracking_lost' only triggers from 'ready' (surface found then lost).
-      if (prev === 'ready' || prev === 'tracking_lost') return 'tracking_lost';
-      return prev;
+      return isValid ? 'ready' : 'tracking_lost';
     });
   }, []);
 
@@ -335,7 +356,7 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
       link.download = 'christmas-tree-ar-3d.png';
       link.click();
       setSnapshotNotice(
-        'Saved 3D tree PNG. Note: Browser WebXR does not include the camera passthrough in canvas.toDataURL() — use Power + Volume Down for a full room photo.'
+        'Saved 3D tree PNG. Browser WebXR does not include the camera passthrough in canvas.toDataURL() — use Power + Volume Down for a full room photo.'
       );
       window.setTimeout(() => setSnapshotNotice(null), 5500);
     } catch {
@@ -345,8 +366,6 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
 
   const handleExit = async () => {
     await endSessionSafely();
-    // onExitRef is called by the session 'end' event; call here as a fallback
-    // for the case where the session was already ended before handleExit ran.
     onExitRef.current?.();
   };
 
@@ -373,22 +392,18 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
     <div
       ref={overlayRef}
       className="fixed inset-0 z-[100] touch-none select-none bg-transparent"
-      onClick={() => {
-        if (!placedTree && !isLoadingTree && customTreeGroup && hitPoseRef.current?.valid) {
-          placeAtPose(hitPoseRef.current);
-        }
-      }}
       onTouchStart={handleTouchStart}
       onTouchMove={(e) => handleTouchMove(e, hitPoseRef.current)}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
     >
+      {/* Dedicated performance-safe Android AR renderer profile: DPR 1, no AA, no shadows */}
       <Canvas
-        shadows={graphics.shadows}
-        dpr={graphics.dpr}
+        shadows={false}
+        dpr={1}
         gl={{
           alpha: true,
-          antialias: graphics.antialias,
+          antialias: false,
           powerPreference: 'high-performance',
         }}
         className="h-full w-full"
@@ -405,7 +420,8 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
           cancelHitTest={cancelHitTest}
           onTrackingChange={handleTrackingChange}
           onSessionError={handleSessionError}
-          graphics={graphics}
+          onDiagnosticsUpdate={setDiagnostics}
+          modelLoadMs={modelLoadMs}
           onExposeRenderer={(r) => {
             rendererRef.current = r;
           }}
@@ -426,6 +442,7 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
         errorMessage={errorMessage}
         snapshotNotice={snapshotNotice}
         heightMeters={placedTree?.heightMeters || baseHeightMeters}
+        diagnostics={diagnostics}
       />
     </div>
   );

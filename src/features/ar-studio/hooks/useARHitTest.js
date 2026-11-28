@@ -1,36 +1,55 @@
 import { useCallback, useEffect, useRef } from 'react';
 
 /**
- * Extracts a floor-aligned pose from an XRFrame using an active XRHitTestSource.
- * Pure helper so hit-test pose extraction can be unit-tested with mock XR objects.
+ * Extracts a floor-aligned pose from an XRFrame into an existing target object
+ * to avoid per-frame allocations inside the WebXR render loop.
  */
-export function extractXRHitTestPose(xrFrame, hitTestSource, referenceSpace) {
+export function extractXRHitTestPose(
+  xrFrame,
+  hitTestSource,
+  referenceSpace,
+  target = null
+) {
+  const out = target || {
+    valid: false,
+    position: [0, 0, 0],
+    orientation: [0, 0, 0, 1],
+  };
+
   if (!xrFrame || !hitTestSource || !referenceSpace) {
-    return { valid: false, position: null, orientation: null };
+    out.valid = false;
+    return out;
   }
 
   let results;
   try {
     results = xrFrame.getHitTestResults(hitTestSource);
   } catch {
-    return { valid: false, position: null, orientation: null };
+    out.valid = false;
+    return out;
   }
 
   if (!results || results.length === 0) {
-    return { valid: false, position: null, orientation: null };
+    out.valid = false;
+    return out;
   }
 
   const pose = results[0].getPose(referenceSpace);
   if (!pose?.transform) {
-    return { valid: false, position: null, orientation: null };
+    out.valid = false;
+    return out;
   }
 
   const { position, orientation } = pose.transform;
-  return {
-    valid: true,
-    position: [position.x, position.y, position.z],
-    orientation: [orientation.x, orientation.y, orientation.z, orientation.w],
-  };
+  out.valid = true;
+  out.position[0] = position.x;
+  out.position[1] = position.y;
+  out.position[2] = position.z;
+  out.orientation[0] = orientation.x;
+  out.orientation[1] = orientation.y;
+  out.orientation[2] = orientation.z;
+  out.orientation[3] = orientation.w;
+  return out;
 }
 
 /**
@@ -39,7 +58,11 @@ export function extractXRHitTestPose(xrFrame, hitTestSource, referenceSpace) {
 export function useARHitTest() {
   const hitTestSourceRef = useRef(null);
   const referenceSpaceRef = useRef(null);
-  const hitPoseRef = useRef({ valid: false, position: null, orientation: null });
+  const hitPoseRef = useRef({
+    valid: false,
+    position: [0, 0, 0],
+    orientation: [0, 0, 0, 1],
+  });
 
   const cancelHitTest = useCallback(() => {
     if (hitTestSourceRef.current) {
@@ -51,7 +74,7 @@ export function useARHitTest() {
       hitTestSourceRef.current = null;
     }
     referenceSpaceRef.current = null;
-    hitPoseRef.current = { valid: false, position: null, orientation: null };
+    hitPoseRef.current.valid = false;
   }, []);
 
   const initHitTest = useCallback(
@@ -73,18 +96,12 @@ export function useARHitTest() {
   );
 
   const updateHitTest = useCallback((xrFrame) => {
-    if (!xrFrame || !hitTestSourceRef.current || !referenceSpaceRef.current) {
-      hitPoseRef.current = { valid: false, position: null, orientation: null };
-      return hitPoseRef.current;
-    }
-
-    const next = extractXRHitTestPose(
+    return extractXRHitTestPose(
       xrFrame,
       hitTestSourceRef.current,
-      referenceSpaceRef.current
+      referenceSpaceRef.current,
+      hitPoseRef.current
     );
-    hitPoseRef.current = next;
-    return next;
   }, []);
 
   useEffect(() => cancelHitTest, [cancelHitTest]);

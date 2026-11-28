@@ -21,6 +21,7 @@ export default function ARControls({
   errorMessage,
   snapshotNotice,
   heightMeters,
+  diagnostics = null,
 }) {
   const modes = [
     { id: 'move', label: 'Move', Icon: Move },
@@ -30,39 +31,60 @@ export default function ARControls({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-50 flex flex-col justify-between p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-[calc(0.75rem+env(safe-area-inset-top))]">
-      {/* Top Status & Exit Bar */}
-      <div className="flex items-start justify-between gap-2">
-        <div className="pointer-events-auto max-w-[75%] rounded-2xl border border-[#D6AD43]/40 bg-[#041512]/82 px-3.5 py-2 text-xs text-[#FAF7F0] shadow-lg backdrop-blur-md">
-          <p className="font-semibold text-[#F5D78E]">
-            {statusMessage || 'Move phone slowly to detect floor'}
-          </p>
-          {isPlaced && (
-            <p className="mt-0.5 text-[10.5px] text-[#B7CBC3]">
-              Height: {heightMeters.toFixed(2)}m · Pinch to resize, twist to rotate
+      {/* Top Status & Exit Bar (no backdrop-blur inside WebXR dom-overlay to avoid GPU stalls) */}
+      <div className="flex flex-col gap-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="pointer-events-auto max-w-[75%] rounded-2xl border border-[#D6AD43]/40 bg-[#041512]/92 px-3.5 py-2 text-xs text-[#FAF7F0] shadow-lg">
+            <p className="font-semibold text-[#F5D78E]">
+              {statusMessage || 'Move phone slowly to detect floor'}
             </p>
-          )}
+            {isPlaced && (
+              <p className="mt-0.5 text-[10.5px] text-[#B7CBC3]">
+                Height: {heightMeters.toFixed(2)}m · Pinch to resize, twist to rotate
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onExitAR}
+            aria-label="Exit AR"
+            className="pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-full border border-[#FAF7F0]/25 bg-[#041512]/92 px-3.5 text-xs font-semibold text-[#FAF7F0] shadow-lg hover:border-[#D6AD43]"
+          >
+            <X className="h-4 w-4 text-[#D6AD43]" />
+            <span>Exit AR</span>
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onExitAR}
-          aria-label="Exit AR"
-          className="pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-full border border-[#FAF7F0]/20 bg-[#041512]/85 px-3.5 text-xs font-semibold text-[#FAF7F0] shadow-lg backdrop-blur-md hover:border-[#D6AD43]"
-        >
-          <X className="h-4 w-4 text-[#D6AD43]" />
-          <span>Exit AR</span>
-        </button>
+        {/* Throttled WebXR Diagnostics Strip */}
+        {diagnostics && (
+          <div className="pointer-events-none self-start rounded-xl border border-[#D6AD43]/25 bg-[#031012]/88 px-2.5 py-1 font-mono text-[9.5px] leading-relaxed text-[#B7CBC3]">
+            <span>{diagnostics.fps} FPS</span>
+            {' · '}
+            <span>XR {diagnostics.xrFrameMs}ms</span>
+            {' · '}
+            <span>Hit {diagnostics.hitTestMs}ms</span>
+            {' · '}
+            <span>Load {diagnostics.modelLoadMs}ms</span>
+            {' · '}
+            <span>{diagnostics.triangles.toLocaleString()} tris</span>
+            {' · '}
+            <span>{diagnostics.drawCalls} calls</span>
+            {' · '}
+            <span className="text-[#F5D78E]">{diagnostics.profile}</span>
+          </div>
+        )}
       </div>
 
       {/* Feedback Alerts */}
       <div className="mx-auto flex max-w-sm flex-col gap-2 text-center">
         {errorMessage && (
-          <div className="pointer-events-auto rounded-xl border border-rose-400/40 bg-rose-950/80 px-3.5 py-2 text-xs text-rose-100 shadow-lg backdrop-blur-md">
+          <div className="pointer-events-auto rounded-xl border border-rose-400/45 bg-rose-950/92 px-3.5 py-2 text-xs text-rose-100 shadow-lg">
             {errorMessage}
           </div>
         )}
         {snapshotNotice && (
-          <div className="pointer-events-auto rounded-xl border border-[#D6AD43]/40 bg-[#041512]/90 px-3.5 py-2 text-[11px] text-[#F5D78E] shadow-lg backdrop-blur-md">
+          <div className="pointer-events-auto rounded-xl border border-[#D6AD43]/40 bg-[#041512]/95 px-3.5 py-2 text-[11px] text-[#F5D78E] shadow-lg">
             {snapshotNotice}
           </div>
         )}
@@ -70,7 +92,7 @@ export default function ARControls({
 
       {/* Bottom Controls */}
       {isPlaced && (
-        <div className="pointer-events-auto mx-auto flex w-full max-w-md flex-col gap-2 rounded-3xl border border-[#D6AD43]/35 bg-[#041512]/88 p-3 shadow-2xl backdrop-blur-xl">
+        <div className="pointer-events-auto mx-auto flex w-full max-w-md flex-col gap-2 rounded-3xl border border-[#D6AD43]/35 bg-[#041512]/94 p-3 shadow-2xl">
           {/* Primary Transform Modes */}
           <div className="grid grid-cols-4 gap-1.5">
             {modes.map(({ id, label, Icon }) => {

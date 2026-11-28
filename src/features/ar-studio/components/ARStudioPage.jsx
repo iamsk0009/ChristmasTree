@@ -245,11 +245,15 @@ export default function ARStudioPage() {
     }
   };
 
-  const handleStartAndroidWebXR = () => {
+  const handleStartAndroidWebXR = useCallback(() => {
     setActionError(null);
     setActionNotice(null);
     setIsWebXRActive(true);
-  };
+  }, []);
+
+  const handleExitAndroidWebXR = useCallback(() => {
+    setIsWebXRActive(false);
+  }, []);
 
   // Graceful invalid :shareId handling
   if (shareId && configError) {
@@ -611,8 +615,7 @@ export default function ARStudioPage() {
         >
           <AndroidWebXR
             serializedConfig={serializedConfig}
-            graphicsTier={graphicsTier}
-            onExit={() => setIsWebXRActive(false)}
+            onExit={handleExitAndroidWebXR}
           />
         </Suspense>
       )}
