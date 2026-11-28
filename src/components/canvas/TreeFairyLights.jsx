@@ -3,8 +3,9 @@ import * as THREE from 'three';
 import { useAppSelector } from '../../app/hooks';
 import { selectLightsConfig } from '../../features/ornaments/ornamentSlice';
 import { LIGHT_STYLES } from '../../data/decorationCatalog';
+import { getAdaptiveGraphicsProfile } from '../../utils/mobileGraphicsSettings';
 
-const MAX_BULBS = 160;
+const MAX_BULBS = getAdaptiveGraphicsProfile().maxFairyLights ?? 160;
 
 function seededRand(seed) {
   let s = seed >>> 0;

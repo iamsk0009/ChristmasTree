@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -41,8 +41,13 @@ import {
 } from '../services/AndroidSceneViewer';
 import { launchIOSQuickLook } from '../services/IOSQuickLook';
 import { normalizeARError } from '../utils/arErrors';
-import DesktopPreview from './DesktopPreview';
-import AndroidWebXR from './AndroidWebXR';
+import {
+  GRAPHICS_PRESETS,
+  detectRecommendedGraphicsTier,
+} from '../../../utils/mobileGraphicsSettings';
+
+const DesktopPreview = lazy(() => import('./DesktopPreview'));
+const AndroidWebXR = lazy(() => import('./AndroidWebXR'));
 
 const DEVICE_LABELS = {
   webxr: 'Android · WebXR AR Ready',
@@ -59,6 +64,9 @@ export default function ARStudioPage() {
   const savedTrees = useAppSelector(selectSavedTrees);
 
   const [heightMeters, setHeightMeters] = useState(AR_DEFAULT_HEIGHT_METERS);
+  const [graphicsTier, setGraphicsTier] = useState(() =>
+    detectRecommendedGraphicsTier()
+  );
   const [capabilities, setCapabilities] = useState(null);
   const [assetStatus, setAssetStatus] = useState('checking'); // 'checking' | 'ready' | 'error'
   const [assetError, setAssetError] = useState(null);
@@ -378,13 +386,21 @@ export default function ARStudioPage() {
 
         {/* Preview Area (Desktop QR vs Mobile 3D + Launcher) */}
         {mode === 'desktop_qr' ? (
-          <DesktopPreview
-            sharedTree={matchedSharedTree}
-            serializedConfig={serializedConfig}
-            cameraAction={cameraAction}
-            arShareUrl={arShareUrl}
-            heightMeters={heightMeters}
-          />
+          <Suspense
+            fallback={
+              <div className="flex min-h-[360px] items-center justify-center rounded-3xl border border-[#D6AD43]/25 bg-[#041418] text-xs text-[#F5D78E]">
+                Loading 3D Preview &amp; QR Handoff...
+              </div>
+            }
+          >
+            <DesktopPreview
+              sharedTree={matchedSharedTree}
+              serializedConfig={serializedConfig}
+              cameraAction={cameraAction}
+              arShareUrl={arShareUrl}
+              heightMeters={heightMeters}
+            />
+          </Suspense>
         ) : (
           <div className="relative h-[48vh] min-h-[320px] overflow-hidden rounded-3xl border border-[#D6AD43]/30 bg-[#041418] shadow-[0_24px_64px_rgba(0,0,0,0.55)]">
             <ChristmasScene
@@ -444,7 +460,7 @@ export default function ARStudioPage() {
               </div>
             </div>
 
-            {/* Real-World Indoor Height Presets */}
+            {/* Real-World Indoor Height Presets & Graphics Quality */}
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9EB5AC]">
                 <Ruler className="h-3.5 w-3.5 text-[#D6AD43]" />
@@ -464,6 +480,29 @@ export default function ARStudioPage() {
                     }`}
                   >
                     {preset.label} ({preset.meters}m)
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span className="text-[11px] font-medium text-[#9EB5AC]">
+                Graphics Quality:
+              </span>
+              {Object.values(GRAPHICS_PRESETS).map((preset) => {
+                const active = graphicsTier === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setGraphicsTier(preset.id)}
+                    className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      active
+                        ? 'border border-[#D6AD43] bg-[#D6AD43]/20 text-[#F5D78E]'
+                        : 'border border-[#FAF7F0]/12 bg-white/5 text-[#FAF7F0]/75 hover:border-[#D6AD43]/40'
+                    }`}
+                  >
+                    {preset.label}
                   </button>
                 );
               })}
@@ -563,10 +602,19 @@ export default function ARStudioPage() {
       </main>
 
       {isWebXRActive && serializedConfig && (
-        <AndroidWebXR
-          serializedConfig={serializedConfig}
-          onExit={() => setIsWebXRActive(false)}
-        />
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#041418]/90 text-xs text-[#F5D78E]">
+              Starting WebXR AR Studio...
+            </div>
+          }
+        >
+          <AndroidWebXR
+            serializedConfig={serializedConfig}
+            graphicsTier={graphicsTier}
+            onExit={() => setIsWebXRActive(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

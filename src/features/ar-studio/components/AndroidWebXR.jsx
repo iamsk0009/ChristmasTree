@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { getAdaptiveGraphicsProfile } from '../../../utils/mobileGraphicsSettings.js';
 import { AR_ERROR_CODES } from '../constants/arConstants.js';
 import { loadBaseARScene } from '../services/arAssetService.js';
 import {
@@ -17,6 +18,7 @@ function XRSceneContent({
   customTreeGroup,
   baseHeightMeters,
   placedTree,
+  liveTransformRef,
   hitPoseRef,
   initHitTest,
   updateHitTest,
@@ -24,9 +26,11 @@ function XRSceneContent({
   onTrackingChange,
   onSessionError,
   onExposeRenderer,
+  graphics,
 }) {
   const { gl, scene, camera } = useThree();
   const lastValidRef = useRef(null);
+  const placedGroupRef = useRef(null);
 
   useEffect(() => {
     onExposeRenderer?.({ gl, scene, camera });
@@ -64,6 +68,18 @@ function XRSceneContent({
   }, [xrSession, gl, initHitTest, cancelHitTest, onSessionError]);
 
   useFrame((_, __, xrFrame) => {
+    const live = liveTransformRef?.current;
+    if (placedGroupRef.current && live) {
+      placedGroupRef.current.position.set(
+        live.position[0],
+        live.position[1],
+        live.position[2]
+      );
+      placedGroupRef.current.rotation.y = live.rotationY;
+      const s = baseHeightMeters ? live.heightMeters / baseHeightMeters : 1;
+      placedGroupRef.current.scale.set(s, s, s);
+    }
+
     if (!xrSession || !xrFrame) return;
     const pose = updateHitTest(xrFrame);
     const isValid = Boolean(pose?.valid);
@@ -86,37 +102,42 @@ function XRSceneContent({
         position={[2.5, 5, 3]}
         intensity={1.7}
         color="#fffaf0"
-        castShadow
-        shadow-mapSize={[512, 512]}
+        castShadow={Boolean(graphics?.shadows)}
+        shadow-mapSize={graphics?.shadowMapSize || [512, 512]}
       />
 
       <ARPlacementReticle hitPoseRef={hitPoseRef} visible={!placedTree} />
 
       {placedTree && customTreeGroup && (
         <group
+          ref={placedGroupRef}
           position={placedTree.position}
           rotation={[0, placedTree.rotationY, 0]}
           scale={[placedScale, placedScale, placedScale]}
         >
           <primitive object={customTreeGroup} />
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.002, 0]} receiveShadow>
-            <circleGeometry args={[0.95, 24]} />
-            <shadowMaterial transparent opacity={0.28} />
-          </mesh>
+          {graphics?.shadows && (
+            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.002, 0]} receiveShadow>
+              <circleGeometry args={[0.95, 24]} />
+              <shadowMaterial transparent opacity={0.28} />
+            </mesh>
+          )}
         </group>
       )}
     </>
   );
 }
 
-export default function AndroidWebXR({ serializedConfig, onExit }) {
+export default function AndroidWebXR({ serializedConfig, graphicsTier = null, onExit }) {
   const overlayRef = useRef(null);
   const xrSessionRef = useRef(null);
   const sessionStartingRef = useRef(false);
   const rendererRef = useRef(null);
+  const graphics = useMemo(() => getAdaptiveGraphicsProfile(graphicsTier), [graphicsTier]);
 
   const [xrSession, setXrSession] = useState(null);
   const [customTreeGroup, setCustomTreeGroup] = useState(null);
+  const [isLoadingTree, setIsLoadingTree] = useState(true);
   const [baseHeightMeters, setBaseHeightMeters] = useState(
     serializedConfig?.targetHeightMeters || 1.8
   );
@@ -127,6 +148,7 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
   const { hitPoseRef, initHitTest, updateHitTest, cancelHitTest } = useARHitTest();
   const {
     placedTree,
+    liveTransformRef,
     transformMode,
     setTransformMode,
     placeAtPose,
@@ -162,6 +184,7 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
     let builtGroup = null;
 
     const loadTree = async () => {
+      setIsLoadingTree(true);
       try {
         const baseScene = await loadBaseARScene();
         if (cancelled) return;
@@ -176,6 +199,8 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
           setStatusState('error');
           setErrorMessage(normalizeARError(err).message);
         }
+      } finally {
+        if (!cancelled) setIsLoadingTree(false);
       }
     };
 
@@ -312,20 +337,31 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
     onExit?.();
   };
 
-  let statusLabel = 'Initializing AR session...';
-  if (statusState === 'scanning') statusLabel = 'Move phone slowly to detect floor';
-  else if (statusState === 'ready' && !placedTree) statusLabel = 'Floor detected — tap to place tree';
-  else if (placedTree) statusLabel = 'Christmas tree placed in your room';
-  else if (statusState === 'tracking_lost') statusLabel = 'Tracking paused — point at a well-lit floor';
-  else if (statusState === 'interrupted') statusLabel = 'AR session paused';
-  else if (statusState === 'error') statusLabel = 'AR unavailable';
+  let statusLabel = isLoadingTree
+    ? 'Loading AR tree model...'
+    : 'Requesting camera & AR session...';
+  if (!isLoadingTree && statusState === 'scanning') {
+    statusLabel = 'Move phone slowly to detect floor';
+  } else if (statusState === 'ready' && !placedTree) {
+    statusLabel = isLoadingTree
+      ? 'Preparing customized tree...'
+      : 'Floor detected — tap to place tree';
+  } else if (placedTree) {
+    statusLabel = 'Christmas tree placed in your room';
+  } else if (statusState === 'tracking_lost') {
+    statusLabel = 'Tracking paused — point at a well-lit floor';
+  } else if (statusState === 'interrupted') {
+    statusLabel = 'AR session paused';
+  } else if (statusState === 'error') {
+    statusLabel = 'AR unavailable';
+  }
 
   return (
     <div
       ref={overlayRef}
       className="fixed inset-0 z-[100] touch-none select-none bg-transparent"
       onClick={() => {
-        if (!placedTree && hitPoseRef.current?.valid) {
+        if (!placedTree && !isLoadingTree && customTreeGroup && hitPoseRef.current?.valid) {
           placeAtPose(hitPoseRef.current);
         }
       }}
@@ -335,9 +371,13 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
       onTouchCancel={handleTouchEnd}
     >
       <Canvas
-        shadows
-        dpr={[1, 1.5]}
-        gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+        shadows={graphics.shadows}
+        dpr={graphics.dpr}
+        gl={{
+          alpha: true,
+          antialias: graphics.antialias,
+          powerPreference: 'high-performance',
+        }}
         className="h-full w-full"
       >
         <XRSceneContent
@@ -345,12 +385,14 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
           customTreeGroup={customTreeGroup}
           baseHeightMeters={baseHeightMeters}
           placedTree={placedTree}
+          liveTransformRef={liveTransformRef}
           hitPoseRef={hitPoseRef}
           initHitTest={initHitTest}
           updateHitTest={updateHitTest}
           cancelHitTest={cancelHitTest}
           onTrackingChange={handleTrackingChange}
           onSessionError={handleSessionError}
+          graphics={graphics}
           onExposeRenderer={(r) => {
             rendererRef.current = r;
           }}

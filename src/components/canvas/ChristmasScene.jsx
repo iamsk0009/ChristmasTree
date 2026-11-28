@@ -1,9 +1,10 @@
-import { Component, Suspense, useEffect, useRef, useState } from 'react';
+import { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Sparkles } from '@react-three/drei';
 import ChristmasTree from './ChristmasTree';
 import SnowContactGround from './SnowContactGround';
 import christmasVillageBg from '../../assets/backgrounds/christmas-village.png';
+import { getAdaptiveGraphicsProfile } from '../../utils/mobileGraphicsSettings';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { selectEnvironmentPreset } from '../../features/environment/environmentSlice';
 import {
@@ -147,7 +148,7 @@ function StudioInspectionLighting() {
   );
 }
 
-function ThemeLighting({ preset }) {
+function ThemeLighting({ preset, shadowMapSize = [1024, 1024], shadowsEnabled = true }) {
   const cfg = THEME_LIGHTING[preset] || THEME_LIGHTING['classic-red'];
 
   return (
@@ -161,8 +162,8 @@ function ThemeLighting({ preset }) {
         position={[5.5, 9, 6.5]}
         intensity={cfg.keyIntensity}
         color={cfg.keyColor}
-        castShadow
-        shadow-mapSize={[1024, 1024]}
+        castShadow={shadowsEnabled}
+        shadow-mapSize={shadowMapSize}
         shadow-bias={-0.0004}
         shadow-normalBias={0.02}
         shadow-camera-near={1}
@@ -289,6 +290,7 @@ export default function ChristmasScene({
 }) {
   const dispatch = useAppDispatch();
   const controlsRef = useRef(null);
+  const graphics = useMemo(() => getAdaptiveGraphicsProfile(), []);
   const [isDraggingOrnament, setIsDraggingOrnament] = useState(false);
   const isDraggingOrnamentRef = useRef(false);
   const isDraggingTreeRef = useRef(false);
@@ -448,6 +450,8 @@ export default function ChristmasScene({
           <img
             src={christmasVillageBg}
             alt="Snowy Alpine Christmas village"
+            decoding="async"
+            fetchPriority="low"
             style={{ filter: themeCfg.imgFilter }}
             className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-center transition-all duration-700"
             draggable={false}
@@ -466,10 +470,10 @@ export default function ChristmasScene({
 
       {/* Interactive 3D tree layer */}
       <Canvas
-        shadows="soft"
-        dpr={[1, 1.5]}
+        shadows={graphics.shadows}
+        dpr={graphics.dpr}
         camera={{ position: DEFAULT_CAMERA_POSITION, fov: 40, near: 0.1, far: 100 }}
-        gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+        gl={{ alpha: true, antialias: graphics.antialias, powerPreference: 'high-performance' }}
         onPointerDown={handleCanvasPointerDown}
         style={{ touchAction: 'none' }}
         className="relative z-10"
@@ -477,7 +481,11 @@ export default function ChristmasScene({
         {studioInspection ? (
           <StudioInspectionLighting />
         ) : (
-          <ThemeLighting preset={preset} />
+          <ThemeLighting
+            preset={preset}
+            shadowMapSize={graphics.shadowMapSize}
+            shadowsEnabled={Boolean(graphics.shadows)}
+          />
         )}
         <CameraController
           controlsRef={controlsRef}
@@ -511,7 +519,7 @@ export default function ChristmasScene({
 
         {!studioInspection && themeCfg.snowParticles && (
           <Sparkles
-            count={45}
+            count={graphics.sparklesCount}
             scale={[9, 6, 9]}
             position={[0, 2.6, 0]}
             size={1.6}

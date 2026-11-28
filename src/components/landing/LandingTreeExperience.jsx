@@ -16,6 +16,7 @@ import {
 } from '@react-three/drei';
 import * as THREE from 'three';
 import { AlertTriangle, TreePine } from 'lucide-react';
+import { getAdaptiveGraphicsProfile } from '../../utils/mobileGraphicsSettings';
 
 const LANDING_MODEL_PATH = '/models/christmas-tree/landing-christmas-tree.glb';
 const TARGET_TREE_HEIGHT = 4.6;
@@ -42,7 +43,7 @@ class TreeErrorBoundary extends Component {
   }
 }
 
-function LandingTreeModel({ onReady }) {
+function LandingTreeModel({ onReady, shadowsEnabled = true }) {
   const { scene } = useGLTF(LANDING_MODEL_PATH);
 
   const prepared = useMemo(() => {
@@ -51,8 +52,8 @@ function LandingTreeModel({ onReady }) {
 
     cloned.traverse((obj) => {
       if (!obj.isMesh) return;
-      obj.castShadow = true;
-      obj.receiveShadow = true;
+      obj.castShadow = shadowsEnabled;
+      obj.receiveShadow = shadowsEnabled;
     });
 
     const box = new THREE.Box3().setFromObject(cloned);
@@ -92,7 +93,7 @@ function LandingTreeModel({ onReady }) {
   );
 }
 
-function LandingLighting() {
+function LandingLighting({ shadowMapSize = [1024, 1024], shadowsEnabled = true }) {
   return (
     <>
       {/* Cool nighttime ambient fill */}
@@ -109,8 +110,8 @@ function LandingLighting() {
         position={[5.5, 9, 6.5]}
         intensity={2.35}
         color="#ffe2ad"
-        castShadow
-        shadow-mapSize={[1024, 1024]}
+        castShadow={shadowsEnabled}
+        shadow-mapSize={shadowMapSize}
         shadow-bias={-0.0004}
         shadow-normalBias={0.02}
       />
@@ -186,10 +187,12 @@ function LoadingOverlay({ isReady, error }) {
 }
 
 export default function LandingTreeExperience() {
+  const graphics = useMemo(() => getAdaptiveGraphicsProfile(), []);
   const [isReady, setIsReady] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [isInteracting, setIsInteracting] = useState(false);
   const resumeTimerRef = useRef(null);
+  const shadowsEnabled = Boolean(graphics.shadows);
 
   useEffect(() => {
     return () => {
@@ -221,47 +224,59 @@ export default function LandingTreeExperience() {
       <LoadingOverlay isReady={isReady} error={loadError} />
 
       <Canvas
-        shadows="soft"
-        dpr={[1, 2]}
+        shadows={graphics.shadows}
+        dpr={graphics.dpr}
         camera={{ position: [0, 3.45, 7.95], fov: 40, near: 0.1, far: 60 }}
-        gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+        gl={{ alpha: true, antialias: graphics.antialias, powerPreference: 'high-performance' }}
       >
-        <LandingLighting />
+        <LandingLighting
+          shadowMapSize={graphics.shadowMapSize}
+          shadowsEnabled={shadowsEnabled}
+        />
 
         <TreeErrorBoundary onError={(msg) => setLoadError(msg)}>
           <Suspense fallback={null}>
-            <LandingTreeModel onReady={() => setIsReady(true)} />
+            <LandingTreeModel
+              onReady={() => setIsReady(true)}
+              shadowsEnabled={shadowsEnabled}
+            />
           </Suspense>
         </TreeErrorBoundary>
 
-        <Sparkles
-          count={26}
-          scale={[6, 4.8, 6]}
-          position={[0, 2.3, 0]}
-          size={1.4}
-          speed={0.2}
-          opacity={0.32}
-          color="#e6f2ff"
-        />
+        {graphics.sparklesCount > 0 && (
+          <Sparkles
+            count={graphics.sparklesCount}
+            scale={[6, 4.8, 6]}
+            position={[0, 2.3, 0]}
+            size={1.4}
+            speed={0.2}
+            opacity={0.32}
+            color="#e6f2ff"
+          />
+        )}
 
-        {/* Soft ground contact shadow blending into snowy foreground */}
-        <mesh
-          rotation={[-Math.PI / 2, 0, 0]}
-          position={[0, -0.002, 0]}
-          receiveShadow
-        >
-          <planeGeometry args={[14, 14]} />
-          <shadowMaterial transparent opacity={0.2} color="#0c1d30" />
-        </mesh>
-        <ContactShadows
-          position={[0, 0.002, 0]}
-          opacity={0.58}
-          scale={9.5}
-          blur={2.0}
-          far={5.0}
-          resolution={512}
-          color="#0a1929"
-        />
+        {shadowsEnabled && (
+          <>
+            {/* Soft ground contact shadow blending into snowy foreground */}
+            <mesh
+              rotation={[-Math.PI / 2, 0, 0]}
+              position={[0, -0.002, 0]}
+              receiveShadow
+            >
+              <planeGeometry args={[14, 14]} />
+              <shadowMaterial transparent opacity={0.2} color="#0c1d30" />
+            </mesh>
+            <ContactShadows
+              position={[0, 0.002, 0]}
+              opacity={0.58}
+              scale={9.5}
+              blur={2.0}
+              far={5.0}
+              resolution={512}
+              color="#0a1929"
+            />
+          </>
+        )}
 
         <OrbitControls
           makeDefault
