@@ -6,6 +6,7 @@ import MySharedTreesPage from './pages/MySharedTreesPage';
 import JoinSharedTreePage from './pages/JoinSharedTreePage';
 import SharedTreePage from './pages/SharedTreePage';
 import ExplorePage from './pages/ExplorePage';
+import ARStudioPage from './features/ar-studio/components/ARStudioPage';
 
 export default function App() {
   return (
@@ -18,6 +19,8 @@ export default function App() {
         <Route path="/join/:shareId" element={<JoinSharedTreePage />} />
         <Route path="/tree/:shareId" element={<SharedTreePage />} />
         <Route path="/explore" element={<ExplorePage />} />
+        <Route path="/ar" element={<ARStudioPage />} />
+        <Route path="/ar/:shareId" element={<ARStudioPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

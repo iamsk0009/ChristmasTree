@@ -56,6 +56,7 @@ import LeftSidebar from '../components/ui/LeftSidebar';
 import CustomizationPanel from '../components/ui/CustomizationPanel';
 import BottomDecorBar from '../components/ui/BottomDecorBar';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
+import ARLaunchButton from '../features/ar-studio/components/ARLaunchButton';
 
 const DECOR_SECTIONS = new Set(['decorate', 'gifts', 'ornaments', 'lights']);
 
@@ -382,6 +383,10 @@ export default function CreatorPage() {
               >
                 <span>{studioInspection ? 'Studio' : 'Village'}</span>
               </button>
+            </div>
+
+            <div className="pointer-events-auto flex items-center gap-2">
+              <ARLaunchButton sharedTree={activeSharedTree} />
             </div>
 
             {/* Shared Tree Context Banner */}

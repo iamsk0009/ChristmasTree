@@ -1,0 +1,191 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, user-scalable=no"
+    />
+    <title>3D Skirt Viewer</title>
+
+    <script
+      crossorigin="anonymous"
+      src="./external/scripts/8frame-1.4.1.min.js"
+    ></script>
+    <script
+      crossorigin="anonymous"
+      src="./external/xrextras/xrextras.js"
+    ></script>
+    <script
+      crossorigin="anonymous"
+      src="./external/landing-page/landing-page.js"
+    ></script>
+    <script
+      crossorigin="anonymous"
+      src="./external/xr/xr.js"
+      async="true"
+      data-preload-chunks="slam"
+    ></script>
+
+    <meta name="8thwall:renderer" content="aframe:1.4.1" />
+    <meta name="8thwall:package" content="@8thwall.xrextras" />
+    <meta name="8thwall:package" content="@8thwall.landing-page" />
+  </head>
+
+  <body>
+    <script src="bundle.js"></script>
+
+    <!-- Close button for AR scene -->
+    <button
+      id="closeAR"
+      class="close-btn"
+      style="display: none"
+      aria-label="Close AR"
+    >
+      ✕
+    </button>
+
+    <!-- Watch Video button (shown after model placement) -->
+    <button id="watchVideoBtn" class="action-btn" style="display: none">
+      ▶ Watch Video
+    </button>
+
+    <!-- Video Player overlay -->
+    <div id="videoOverlay" class="overlay" style="display: none">
+      <button id="closeVideo" class="close-btn" aria-label="Close video">
+        ✕
+      </button>
+      <video id="videoPlayer" class="video-player" controls playsinline>
+        <source
+          src="assets/video/Skirt 11 - Three fourth Circle Skirt Video.mp4"
+          type="video/mp4"
+        />
+      </video>
+      <button id="viewImageBtn" class="action-btn action-btn--secondary">
+        🖼 View Image
+      </button>
+    </div>
+
+    <!-- Image Viewer overlay -->
+    <div id="imageOverlay" class="overlay" style="display: none">
+      <button id="closeImage" class="close-btn" aria-label="Close image">
+        ✕
+      </button>
+      <div id="imageContainer" class="image-container">
+        <img
+          id="zoomImage"
+          src="assets/images/newImage.png"
+          alt="Product image"
+          draggable="false"
+        />
+      </div>
+      <div class="zoom-hint">Pinch or scroll to zoom · Drag to pan</div>
+    </div>
+
+    <a-scene
+      xrextras-gesture-detector
+      landing-page
+      xrextras-loading
+      xrextras-runtime-error
+      xrweb="allowedDevices: any; disableWorldTracking: false"
+      renderer="colorManagement: true; physicallyCorrectLights: true;"
+    >
+      <a-assets>
+        <a-asset-item
+          src="./assets/3dModels/11.glb"
+          id="garmentModel"
+        ></a-asset-item>
+      </a-assets>
+      <a-camera
+        id="camera"
+        position="0 5 10"
+        raycaster="objects: .cantap"
+        cursor="fuse: false; rayOrigin: mouse;"
+      ></a-camera>
+
+      <a-light id="ambientLight" type="ambient" intensity="0.5"></a-light>
+
+      <a-entity
+        id="directionalLight"
+        light="type: directional; color: #FFF; intensity: 2.5; castShadow: true; shadowMapHeight: 512; shadowMapWidth: 512; shadowCameraTop: 20; shadowCameraBottom: -20; shadowCameraRight: 20; shadowCameraLeft: -20; target: #elliot"
+        xrextras-attach="target: elliot; offset: 5 5 5"
+        shadow=""
+      ></a-entity>
+
+      <!-- Animated cursor -->
+      <a-entity tap-place-cursor id="cursorGroup" scale="3 3 3">
+        <!-- Outer glow ring — slow breathe -->
+        <a-ring
+          rotation="-90 0 0"
+          radius-inner="0.72"
+          radius-outer="0.85"
+          material="color: #00bfff; opacity: 0.25; transparent: true; side: double"
+          animation="property: scale; from: 1 1 1; to: 1.35 1.35 1.35; dur: 1500; easing: easeInOutQuad; dir: alternate; loop: true"
+          animation__fade="property: material.opacity; from: 0.3; to: 0.08; dur: 1500; easing: easeInOutQuad; dir: alternate; loop: true"
+        ></a-ring>
+        <!-- Main ring -->
+        <a-ring
+          rotation="-90 0 0"
+          radius-inner="0.52"
+          radius-outer="0.62"
+          material="color: #00d4ff; opacity: 0.8; transparent: true; side: double"
+          animation="property: scale; from: 1 1 1; to: 1.12 1.12 1.12; dur: 1200; easing: easeInOutSine; dir: alternate; loop: true"
+          animation__fade="property: material.opacity; from: 0.85; to: 0.45; dur: 1200; easing: easeInOutSine; dir: alternate; loop: true"
+        ></a-ring>
+        <!-- Inner accent ring -->
+        <a-ring
+          rotation="-90 0 0"
+          radius-inner="0.38"
+          radius-outer="0.44"
+          material="color: #ffffff; opacity: 0.5; transparent: true; side: double"
+          animation="property: scale; from: 1 1 1; to: 0.92 0.92 0.92; dur: 1200; easing: easeInOutSine; dir: alternate; loop: true"
+        ></a-ring>
+        <!-- Center dot -->
+        <a-circle
+          rotation="-90 0 0"
+          radius="0.12"
+          material="color: #ffffff; opacity: 0.9; transparent: true; side: double"
+          animation="property: scale; from: 1 1 1; to: 0.7 0.7 0.7; dur: 1200; easing: easeInOutSine; dir: alternate; loop: true"
+        ></a-circle>
+        <!-- Crosshair lines -->
+        <a-plane
+          rotation="-90 0 0"
+          width="0.06"
+          height="0.7"
+          position="0 0.01 0"
+          material="color: #00d4ff; opacity: 0.35; transparent: true; side: double"
+        ></a-plane>
+        <a-plane
+          rotation="-90 0 0"
+          width="0.7"
+          height="0.06"
+          position="0 0.01 0"
+          material="color: #00d4ff; opacity: 0.35; transparent: true; side: double"
+        ></a-plane>
+      </a-entity>
+
+      <a-entity
+        id="elliot"
+        cube-env-map="path: ./map/; extension: png; reflectivity:0.05;"
+        gltf-model="#garmentModel"
+        scale="7 7 7"
+        position="0 0 0"
+        rotation="0 0 0"
+        visible="false"
+        xrextras-pinch-scale
+        xrextras-two-finger-rotate
+        xrextras-hold-drag
+        shadow="cast: true; receive: false"
+      ></a-entity>
+
+      <a-box
+        id="ground"
+        class="cantap"
+        scale="1000 2 1000"
+        position="0 0 0"
+        material="shader: shadow; transparent: true; opacity: 0.5"
+        shadow
+      ></a-box>
+    </a-scene>
+  </body>
+</html>

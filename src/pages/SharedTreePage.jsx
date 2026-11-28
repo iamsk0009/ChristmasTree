@@ -28,6 +28,7 @@ import LoadingScreen from '../components/ui/LoadingScreen';
 import WishCard from '../components/wishes/WishCard';
 import WishDetailModal from '../components/wishes/WishDetailModal';
 import WishEditor from '../components/wishes/WishEditor';
+import ARLaunchButton from '../features/ar-studio/components/ARLaunchButton';
 
 export default function SharedTreePage() {
   const { shareId } = useParams();
@@ -260,6 +261,9 @@ export default function SharedTreePage() {
                   <TreePine className="h-4 w-4 text-[#D6AD43]" />
                   Create My Tree
                 </Link>
+              </div>
+              <div className="mt-2.5">
+                <ARLaunchButton sharedTree={tree} className="w-full min-h-[40px]" />
               </div>
             </div>
 
