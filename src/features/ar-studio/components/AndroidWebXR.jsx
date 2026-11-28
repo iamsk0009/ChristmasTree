@@ -43,7 +43,8 @@ function XRSceneContent({
     const setupSession = async () => {
       try {
         gl.xr.enabled = true;
-        gl.xr.setReferenceSpaceType('local');
+        // setReferenceSpaceType exists in Three.js r134+; guard for older builds
+        gl.xr.setReferenceSpaceType?.('local');
         await gl.xr.setSession(xrSession);
         if (cancelled) return;
         await initHitTest(xrSession);
@@ -59,11 +60,8 @@ function XRSceneContent({
     return () => {
       cancelled = true;
       cancelHitTest();
-      try {
-        gl.xr.setSession(null);
-      } catch {
-        // Ignore cleanup errors if session already ended
-      }
+      // Three.js WebXRManager handles its own teardown when the XRSession fires 'end'.
+      // Calling setSession(null) is not part of the documented API and can throw.
     };
   }, [xrSession, gl, initHitTest, cancelHitTest, onSessionError]);
 
@@ -133,7 +131,13 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
   const xrSessionRef = useRef(null);
   const sessionStartingRef = useRef(false);
   const rendererRef = useRef(null);
+  const onExitRef = useRef(onExit);
   const graphics = useMemo(() => getAdaptiveGraphicsProfile(graphicsTier), [graphicsTier]);
+
+  // Keep ref in sync without adding onExit to heavy effect dependency arrays
+  useEffect(() => {
+    onExitRef.current = onExit;
+  });
 
   const [xrSession, setXrSession] = useState(null);
   const [customTreeGroup, setCustomTreeGroup] = useState(null);
@@ -256,15 +260,15 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
           xrSessionRef.current = null;
           if (mounted) {
             setXrSession(null);
-            onExit?.();
+            onExitRef.current?.();
           }
         });
 
         session.addEventListener('visibilitychange', () => {
           if (session.visibilityState === 'visible-blurred') {
-            setStatusState('interrupted');
+            setStatusState((prev) => (prev === 'error' ? prev : 'interrupted'));
           } else if (session.visibilityState === 'visible') {
-            setStatusState('scanning');
+            setStatusState((prev) => (prev === 'error' ? prev : 'scanning'));
           }
         });
       } catch (err) {
@@ -283,7 +287,10 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
       mounted = false;
       endSessionSafely();
     };
-  }, [cancelHitTest, endSessionSafely, onExit]);
+  // onExit intentionally excluded: handled via onExitRef to avoid restarting the
+  // WebXR session when the parent re-renders and creates a new onExit identity.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cancelHitTest, endSessionSafely]);
 
   // Listen to WebXR 'select' (screen tap) for initial floor placement
   useEffect(() => {
@@ -300,7 +307,11 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
   const handleTrackingChange = useCallback((isValid) => {
     setStatusState((prev) => {
       if (prev === 'error' || prev === 'interrupted') return prev;
-      return isValid ? 'ready' : 'tracking_lost';
+      if (isValid) return 'ready';
+      // Stay in 'scanning' until a surface has been found at least once.
+      // 'tracking_lost' only triggers from 'ready' (surface found then lost).
+      if (prev === 'ready' || prev === 'tracking_lost') return 'tracking_lost';
+      return prev;
     });
   }, []);
 
@@ -334,7 +345,9 @@ export default function AndroidWebXR({ serializedConfig, graphicsTier = null, on
 
   const handleExit = async () => {
     await endSessionSafely();
-    onExit?.();
+    // onExitRef is called by the session 'end' event; call here as a fallback
+    // for the case where the session was already ended before handleExit ran.
+    onExitRef.current?.();
   };
 
   let statusLabel = isLoadingTree
