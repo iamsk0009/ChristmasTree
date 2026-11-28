@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { AR_ERROR_CODES } from '../constants/arConstants.js';
 import { loadBaseARScene } from '../services/arAssetService.js';
@@ -49,7 +50,7 @@ function XRSceneContent({
     const setupSession = async () => {
       try {
         gl.xr.enabled = true;
-        gl.xr.setReferenceSpaceType('local');
+        gl.xr.setReferenceSpaceType?.('local');
         await gl.xr.setSession(xrSession);
         if (cancelled) return;
         await initHitTest(xrSession);
@@ -65,11 +66,6 @@ function XRSceneContent({
     return () => {
       cancelled = true;
       cancelHitTest();
-      try {
-        gl.xr.setSession(null);
-      } catch {
-        // Ignore cleanup errors if session already ended
-      }
     };
   }, [xrSession, gl, initHitTest, cancelHitTest, onSessionError]);
 
@@ -152,25 +148,39 @@ function XRSceneContent({
   );
 }
 
-export default function AndroidWebXR({ serializedConfig, onExit }) {
-  const overlayRef = useRef(null);
-  const xrSessionRef = useRef(null);
-  const sessionStartingRef = useRef(false);
+export default function AndroidWebXR({
+  serializedConfig,
+  xrSession: initialSession = null,
+  overlayContainer = null,
+  onExit,
+}) {
+  const xrSessionRef = useRef(initialSession);
   const rendererRef = useRef(null);
+  const noticeTimerRef = useRef(null);
   const onExitRef = useRef(onExit);
 
   useEffect(() => {
     onExitRef.current = onExit;
   }, [onExit]);
 
-  const [xrSession, setXrSession] = useState(null);
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const [xrSession, setXrSession] = useState(initialSession);
   const [customTreeGroup, setCustomTreeGroup] = useState(null);
   const [isLoadingTree, setIsLoadingTree] = useState(true);
   const [modelLoadMs, setModelLoadMs] = useState(0);
   const [baseHeightMeters, setBaseHeightMeters] = useState(
     serializedConfig?.targetHeightMeters || 1.8
   );
-  const [statusState, setStatusState] = useState('initializing');
+  const [statusState, setStatusState] = useState(
+    initialSession ? 'scanning' : 'initializing'
+  );
   const [errorMessage, setErrorMessage] = useState(null);
   const [snapshotNotice, setSnapshotNotice] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
@@ -244,96 +254,99 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
     };
   }, [serializedConfig]);
 
-  // Start WebXR immersive-ar session once on mount (stable deps so re-renders never restart session)
+  // Attach lifecycle listeners to the user-activated XRSession and clean up on unmount
   useEffect(() => {
+    const session = initialSession;
+    if (!session) {
+      setStatusState('error');
+      setErrorMessage(createARError(AR_ERROR_CODES.UNSUPPORTED_DEVICE).message);
+      return undefined;
+    }
+
     let mounted = true;
+    xrSessionRef.current = session;
+    setXrSession(session);
+    setStatusState('scanning');
 
-    const startWebXR = async () => {
-      if (sessionStartingRef.current || xrSessionRef.current) return;
-      if (typeof navigator === 'undefined' || !navigator.xr) {
-        setStatusState('error');
-        setErrorMessage(
-          createARError(AR_ERROR_CODES.UNSUPPORTED_DEVICE).message
-        );
-        return;
-      }
-
-      sessionStartingRef.current = true;
-      try {
-        const supported = await navigator.xr.isSessionSupported('immersive-ar');
-        if (!supported) {
-          throw createARError(AR_ERROR_CODES.UNSUPPORTED_DEVICE);
-        }
-
-        const sessionInit = {
-          requiredFeatures: ['hit-test'],
-          optionalFeatures: ['dom-overlay', 'local-floor'],
-        };
-        if (overlayRef.current) {
-          sessionInit.domOverlay = { root: overlayRef.current };
-        }
-
-        const session = await navigator.xr.requestSession('immersive-ar', sessionInit);
-        if (!mounted) {
-          await session.end();
-          return;
-        }
-
-        xrSessionRef.current = session;
-        setXrSession(session);
-        setStatusState('scanning');
-
-        session.addEventListener('end', () => {
-          cancelHitTest();
-          xrSessionRef.current = null;
-          if (mounted) {
-            setXrSession(null);
-            onExitRef.current?.();
-          }
-        });
-
-        session.addEventListener('visibilitychange', () => {
-          if (session.visibilityState === 'visible-blurred') {
-            setStatusState('interrupted');
-          } else if (session.visibilityState === 'visible') {
-            setStatusState('scanning');
-          }
-        });
-      } catch (err) {
-        if (mounted) {
-          setStatusState('error');
-          setErrorMessage(normalizeARError(err).message);
-        }
-      } finally {
-        sessionStartingRef.current = false;
+    const handleSessionEnd = () => {
+      cancelHitTest();
+      xrSessionRef.current = null;
+      if (mounted) {
+        setXrSession(null);
+        onExitRef.current?.();
       }
     };
 
-    startWebXR();
+    const handleVisibilityChange = () => {
+      setStatusState((prev) => {
+        if (prev === 'error') return prev;
+        if (session.visibilityState === 'visible-blurred') return 'interrupted';
+        if (session.visibilityState === 'visible') return 'scanning';
+        return prev;
+      });
+    };
+
+    session.addEventListener('end', handleSessionEnd);
+    session.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       mounted = false;
+      session.removeEventListener('end', handleSessionEnd);
+      session.removeEventListener('visibilitychange', handleVisibilityChange);
       endSessionSafely();
     };
-  }, [cancelHitTest, endSessionSafely]);
+  }, [initialSession, cancelHitTest, endSessionSafely]);
+
+  const showTransientNotice = useCallback((msg, durationMs = 2800) => {
+    setSnapshotNotice(msg);
+    if (noticeTimerRef.current) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setSnapshotNotice(null);
+    }, durationMs);
+  }, []);
 
   // Single unified tap-to-place handler via WebXR 'select'
   useEffect(() => {
     if (!xrSession) return undefined;
     const onSelect = () => {
-      if (!placedTree && !isLoadingTree && customTreeGroup && hitPoseRef.current?.valid) {
-        placeAtPose(hitPoseRef.current);
+      if (placedTree) return;
+      if (isLoadingTree || !customTreeGroup) {
+        showTransientNotice('Preparing your Christmas tree — please wait a moment...');
+        return;
       }
+      if (!hitPoseRef.current?.valid) {
+        showTransientNotice(
+          'No floor surface detected yet — move your phone slowly toward a well-lit floor.'
+        );
+        return;
+      }
+      setSnapshotNotice(null);
+      placeAtPose(hitPoseRef.current);
     };
     xrSession.addEventListener('select', onSelect);
     return () => xrSession.removeEventListener('select', onSelect);
-  }, [xrSession, placedTree, isLoadingTree, customTreeGroup, hitPoseRef, placeAtPose]);
+  }, [
+    xrSession,
+    placedTree,
+    isLoadingTree,
+    customTreeGroup,
+    hitPoseRef,
+    placeAtPose,
+    showTransientNotice,
+  ]);
 
   const handleTrackingChange = useCallback((isValid) => {
     setStatusState((prev) => {
       if (prev === 'error' || prev === 'interrupted') return prev;
-      return isValid ? 'ready' : 'tracking_lost';
+      if (isValid) return 'ready';
+      return prev === 'ready' ? 'tracking_lost' : prev;
     });
+  }, []);
+
+  const handleExposeRenderer = useCallback((r) => {
+    rendererRef.current = r;
   }, []);
 
   const handleSessionError = useCallback((err) => {
@@ -388,15 +401,38 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
     statusLabel = 'AR unavailable';
   }
 
+  const overlayUI = (
+    <>
+      {placedTree && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-10 touch-none"
+          onTouchStart={handleTouchStart}
+          onTouchMove={(e) => handleTouchMove(e, hitPoseRef.current)}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
+        />
+      )}
+      <ARControls
+        isPlaced={Boolean(placedTree)}
+        transformMode={transformMode}
+        onChangeMode={setTransformMode}
+        onResetPosition={() => resetPosition(hitPoseRef.current)}
+        onResetRotation={resetRotation}
+        onResetScale={resetScale}
+        onRemoveTree={removeTree}
+        onCaptureSnapshot={handleCaptureSnapshot}
+        onExitAR={handleExit}
+        statusMessage={statusLabel}
+        errorMessage={errorMessage}
+        snapshotNotice={snapshotNotice}
+        heightMeters={placedTree?.heightMeters || baseHeightMeters}
+        diagnostics={diagnostics}
+      />
+    </>
+  );
+
   return (
-    <div
-      ref={overlayRef}
-      className="fixed inset-0 z-[100] touch-none select-none bg-transparent"
-      onTouchStart={handleTouchStart}
-      onTouchMove={(e) => handleTouchMove(e, hitPoseRef.current)}
-      onTouchEnd={handleTouchEnd}
-      onTouchCancel={handleTouchEnd}
-    >
+    <div className="fixed inset-0 z-[100] touch-none select-none bg-transparent">
       {/* Dedicated performance-safe Android AR renderer profile: DPR 1, no AA, no shadows */}
       <Canvas
         shadows={false}
@@ -422,28 +458,11 @@ export default function AndroidWebXR({ serializedConfig, onExit }) {
           onSessionError={handleSessionError}
           onDiagnosticsUpdate={setDiagnostics}
           modelLoadMs={modelLoadMs}
-          onExposeRenderer={(r) => {
-            rendererRef.current = r;
-          }}
+          onExposeRenderer={handleExposeRenderer}
         />
       </Canvas>
 
-      <ARControls
-        isPlaced={Boolean(placedTree)}
-        transformMode={transformMode}
-        onChangeMode={setTransformMode}
-        onResetPosition={() => resetPosition(hitPoseRef.current)}
-        onResetRotation={resetRotation}
-        onResetScale={resetScale}
-        onRemoveTree={removeTree}
-        onCaptureSnapshot={handleCaptureSnapshot}
-        onExitAR={handleExit}
-        statusMessage={statusLabel}
-        errorMessage={errorMessage}
-        snapshotNotice={snapshotNotice}
-        heightMeters={placedTree?.heightMeters || baseHeightMeters}
-        diagnostics={diagnostics}
-      />
+      {overlayContainer ? createPortal(overlayUI, overlayContainer) : overlayUI}
     </div>
   );
 }

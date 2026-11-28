@@ -40,7 +40,8 @@ import {
   toPublicHttpsUrl,
 } from '../services/AndroidSceneViewer';
 import { launchIOSQuickLook } from '../services/IOSQuickLook';
-import { normalizeARError } from '../utils/arErrors';
+import { createARError, normalizeARError } from '../utils/arErrors';
+import { AR_ERROR_CODES } from '../constants/arConstants';
 import {
   GRAPHICS_PRESETS,
   detectRecommendedGraphicsTier,
@@ -74,9 +75,19 @@ export default function ARStudioPage() {
   const [actionNotice, setActionNotice] = useState(null);
   const [isLaunchingAR, setIsLaunchingAR] = useState(false);
   const [isWebXRActive, setIsWebXRActive] = useState(false);
+  const [activeXRSession, setActiveXRSession] = useState(null);
   const [cameraAction, setCameraAction] = useState({ type: 'reset', seq: 0 });
   const [copiedLink, setCopiedLink] = useState(false);
   const blobUrlRef = useRef(null);
+  const xrOverlayRef = useRef(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const matchedSharedTree = useMemo(() => {
     if (!shareId) return null;
@@ -245,13 +256,49 @@ export default function ARStudioPage() {
     }
   };
 
-  const handleStartAndroidWebXR = useCallback(() => {
+  const handleStartAndroidWebXR = useCallback(async () => {
     setActionError(null);
     setActionNotice(null);
-    setIsWebXRActive(true);
+
+    if (typeof navigator === 'undefined' || !navigator.xr) {
+      setActionError(createARError(AR_ERROR_CODES.UNSUPPORTED_DEVICE).message);
+      return;
+    }
+
+    try {
+      const sessionInit = {
+        requiredFeatures: ['hit-test'],
+        optionalFeatures: ['dom-overlay', 'local-floor'],
+      };
+      if (xrOverlayRef.current) {
+        sessionInit.domOverlay = { root: xrOverlayRef.current };
+      }
+
+      // Request WebXR session directly inside the user click handler to preserve transient user activation
+      const sessionPromise = navigator.xr.requestSession('immersive-ar', sessionInit);
+
+      // Unmount ChristmasScene immediately so no dual WebGL canvas competes with WebXR
+      setIsWebXRActive(true);
+
+      const session = await sessionPromise;
+      if (!isMountedRef.current) {
+        await session.end().catch(() => {});
+        return;
+      }
+      setActiveXRSession(session);
+    } catch (err) {
+      if (isMountedRef.current) {
+        setIsWebXRActive(false);
+        setActiveXRSession(null);
+        setActionError(
+          normalizeARError(err, AR_ERROR_CODES.UNSUPPORTED_DEVICE).message
+        );
+      }
+    }
   }, []);
 
   const handleExitAndroidWebXR = useCallback(() => {
+    setActiveXRSession(null);
     setIsWebXRActive(false);
   }, []);
 
@@ -388,8 +435,12 @@ export default function ARStudioPage() {
           </div>
         )}
 
-        {/* Preview Area (Desktop QR vs Mobile 3D + Launcher) */}
-        {mode === 'desktop_qr' ? (
+        {/* Preview Area (Desktop QR vs Mobile 3D + Launcher) — unmounted during WebXR to prevent dual WebGL canvases */}
+        {isWebXRActive ? (
+          <div className="flex h-[48vh] min-h-[320px] items-center justify-center rounded-3xl border border-[#D6AD43]/30 bg-[#041418] text-xs text-[#F5D78E]">
+            AR camera session active...
+          </div>
+        ) : mode === 'desktop_qr' ? (
           <Suspense
             fallback={
               <div className="flex min-h-[360px] items-center justify-center rounded-3xl border border-[#D6AD43]/25 bg-[#041418] text-xs text-[#F5D78E]">
@@ -605,7 +656,17 @@ export default function ARStudioPage() {
         </section>
       </main>
 
-      {isWebXRActive && serializedConfig && (
+      {/* Dedicated WebXR DOM overlay root containing only AR controls (never wraps WebGL Canvas) */}
+      <div
+        ref={xrOverlayRef}
+        className={
+          isWebXRActive
+            ? 'pointer-events-none fixed inset-0 z-[110] touch-none select-none'
+            : 'pointer-events-none fixed inset-0 -z-50 opacity-0'
+        }
+      />
+
+      {isWebXRActive && activeXRSession && serializedConfig && (
         <Suspense
           fallback={
             <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#041418]/90 text-xs text-[#F5D78E]">
@@ -615,6 +676,8 @@ export default function ARStudioPage() {
         >
           <AndroidWebXR
             serializedConfig={serializedConfig}
+            xrSession={activeXRSession}
+            overlayContainer={xrOverlayRef.current}
             onExit={handleExitAndroidWebXR}
           />
         </Suspense>
