@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import * as THREE from 'three';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { AR_ERROR_CODES } from '../constants/arConstants.js';
 import { loadBaseARScene } from '../services/arAssetService.js';
@@ -13,16 +14,21 @@ import { useARPlacement } from '../hooks/useARPlacement.js';
 import ARPlacementReticle from './ARPlacementReticle.jsx';
 import ARControls from './ARControls.jsx';
 
+const _camPos = new THREE.Vector3();
+const _camForward = new THREE.Vector3();
+
 function XRSceneContent({
   xrSession,
   customTreeGroup,
   baseHeightMeters,
   placedTree,
+  placementMode,
   liveTransformRef,
   hitPoseRef,
   initHitTest,
   updateHitTest,
   cancelHitTest,
+  onInitCameraPreview,
   onTrackingChange,
   onSessionError,
   onExposeRenderer,
@@ -32,6 +38,7 @@ function XRSceneContent({
   const { gl, scene, camera } = useThree();
   const lastValidRef = useRef(null);
   const placedGroupRef = useRef(null);
+  const previewInitRef = useRef(false);
   const diagRef = useRef({
     frames: 0,
     lastReportTs: performance.now(),
@@ -71,6 +78,22 @@ function XRSceneContent({
 
   useFrame((_, __, xrFrame) => {
     const frameStart = performance.now();
+
+    // Initialize instant camera-relative preview once when model is ready
+    if (customTreeGroup && !previewInitRef.current && placementMode === 'none') {
+      previewInitRef.current = true;
+      camera.getWorldPosition(_camPos);
+      camera.getWorldDirection(_camForward);
+      _camForward.y = 0;
+      if (_camForward.lengthSq() < 1e-4) _camForward.set(0, 0, -1);
+      _camForward.normalize();
+
+      onInitCameraPreview?.([
+        _camPos.x + _camForward.x * 2.5,
+        _camPos.y - 0.95,
+        _camPos.z + _camForward.z * 2.5,
+      ]);
+    }
 
     const live = liveTransformRef?.current;
     if (placedGroupRef.current && live) {
@@ -132,7 +155,10 @@ function XRSceneContent({
       <ambientLight intensity={1.05} color="#fff9f0" />
       <directionalLight position={[2.5, 5, 3]} intensity={1.5} color="#fffaf0" />
 
-      <ARPlacementReticle hitPoseRef={hitPoseRef} visible={!placedTree} />
+      <ARPlacementReticle
+        hitPoseRef={hitPoseRef}
+        visible={placementMode !== 'surface_placed'}
+      />
 
       {placedTree && customTreeGroup && (
         <group
@@ -156,20 +182,14 @@ export default function AndroidWebXR({
 }) {
   const xrSessionRef = useRef(initialSession);
   const rendererRef = useRef(null);
-  const noticeTimerRef = useRef(null);
   const onExitRef = useRef(onExit);
+  const lastNotifiedKeyRef = useRef(null);
+  const hasHadSurfaceRef = useRef(false);
+  const notifSeqRef = useRef(0);
 
   useEffect(() => {
     onExitRef.current = onExit;
   }, [onExit]);
-
-  useEffect(() => {
-    return () => {
-      if (noticeTimerRef.current) {
-        window.clearTimeout(noticeTimerRef.current);
-      }
-    };
-  }, []);
 
   const [xrSession, setXrSession] = useState(initialSession);
   const [customTreeGroup, setCustomTreeGroup] = useState(null);
@@ -181,17 +201,40 @@ export default function AndroidWebXR({
   const [statusState, setStatusState] = useState(
     initialSession ? 'scanning' : 'initializing'
   );
+  const [isSurfaceDetected, setIsSurfaceDetected] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
-  const [snapshotNotice, setSnapshotNotice] = useState(null);
+  const [notification, setNotification] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
+
+  const notify = useCallback((key, message, options = {}) => {
+    if (!options.force && lastNotifiedKeyRef.current === key) return;
+    lastNotifiedKeyRef.current = key;
+    notifSeqRef.current += 1;
+    setNotification({
+      id: `${key}-${notifSeqRef.current}`,
+      key,
+      message,
+      variant: options.variant || 'info',
+      persistent: Boolean(options.persistent),
+      durationMs: options.durationMs || 3500,
+    });
+  }, []);
+
+  const dismissNotification = useCallback((id) => {
+    setNotification((prev) => (prev?.id === id ? null : prev));
+  }, []);
 
   const { hitPoseRef, initHitTest, updateHitTest, cancelHitTest } = useARHitTest();
   const {
     placedTree,
+    placementMode,
     liveTransformRef,
     transformMode,
     setTransformMode,
+    initCameraPreview,
     placeAtPose,
+    enterManualPlacement,
+    confirmManualPlacement,
     resetPosition,
     resetRotation,
     resetScale,
@@ -225,6 +268,10 @@ export default function AndroidWebXR({
 
     const loadTree = async () => {
       setIsLoadingTree(true);
+      notify('model_loading', 'Preparing your Christmas tree...', {
+        variant: 'loading',
+        durationMs: 4000,
+      });
       const t0 = performance.now();
       try {
         const baseScene = await loadBaseARScene();
@@ -236,10 +283,19 @@ export default function AndroidWebXR({
             1.8
         );
         setCustomTreeGroup(builtGroup);
+        notify('session_ready', 'Your Christmas tree is ready! 🎄', {
+          variant: 'ready',
+          durationMs: 3200,
+        });
       } catch (err) {
         if (!cancelled) {
           setStatusState('error');
           setErrorMessage(normalizeARError(err).message);
+          notify(
+            'model_failed',
+            'Could not load your Christmas tree. Please try again.',
+            { variant: 'error', persistent: true, force: true }
+          );
         }
       } finally {
         if (!cancelled) setIsLoadingTree(false);
@@ -252,7 +308,35 @@ export default function AndroidWebXR({
       cancelled = true;
       if (builtGroup) disposeObject3DResources(builtGroup);
     };
-  }, [serializedConfig]);
+  }, [serializedConfig, notify]);
+
+  // Timed scanning & no-surface-found guidance while waiting for first surface
+  useEffect(() => {
+    if (isLoadingTree || !xrSession || isSurfaceDetected || placementMode !== 'preview') {
+      return undefined;
+    }
+    const scanTimer = window.setTimeout(() => {
+      notify('scanning', 'Move your phone slowly to find a floor or table.', {
+        variant: 'scanning',
+        durationMs: 3600,
+      });
+    }, 3400);
+
+    const noSurfaceTimer = window.setTimeout(() => {
+      if (!hasHadSurfaceRef.current) {
+        notify(
+          'no_surface',
+          'No surface found yet. You can still place your tree manually.',
+          { variant: 'info', durationMs: 4500 }
+        );
+      }
+    }, 8500);
+
+    return () => {
+      window.clearTimeout(scanTimer);
+      window.clearTimeout(noSurfaceTimer);
+    };
+  }, [isLoadingTree, xrSession, isSurfaceDetected, placementMode, notify]);
 
   // Attach lifecycle listeners to the user-activated XRSession and clean up on unmount
   useEffect(() => {
@@ -297,67 +381,124 @@ export default function AndroidWebXR({
     };
   }, [initialSession, cancelHitTest, endSessionSafely]);
 
-  const showTransientNotice = useCallback((msg, durationMs = 2800) => {
-    setSnapshotNotice(msg);
-    if (noticeTimerRef.current) {
-      window.clearTimeout(noticeTimerRef.current);
+  const handleAnchorToSurface = useCallback(() => {
+    if (!hitPoseRef.current?.valid) {
+      notify(
+        'no_surface_tap',
+        'No surface found yet. You can still place your tree manually.',
+        { variant: 'warning', force: true }
+      );
+      return false;
     }
-    noticeTimerRef.current = window.setTimeout(() => {
-      setSnapshotNotice(null);
-    }, durationMs);
-  }, []);
+    const ok = placeAtPose(hitPoseRef.current);
+    if (ok) {
+      notify('surface_placed', 'Your tree is placed! 🎄', {
+        variant: 'success',
+        force: true,
+      });
+    }
+    return ok;
+  }, [hitPoseRef, placeAtPose, notify]);
 
-  // Single unified tap-to-place handler via WebXR 'select'
+  // Unified tap-to-place handler via WebXR 'select' during preview
   useEffect(() => {
     if (!xrSession) return undefined;
     const onSelect = () => {
-      if (placedTree) return;
+      if (placementMode !== 'preview' && placementMode !== 'removed') return;
       if (isLoadingTree || !customTreeGroup) {
-        showTransientNotice('Preparing your Christmas tree — please wait a moment...');
+        notify('model_loading', 'Preparing your Christmas tree...', {
+          variant: 'loading',
+          force: true,
+        });
         return;
       }
-      if (!hitPoseRef.current?.valid) {
-        showTransientNotice(
-          'No floor surface detected yet — move your phone slowly toward a well-lit floor.'
-        );
-        return;
-      }
-      setSnapshotNotice(null);
-      placeAtPose(hitPoseRef.current);
+      handleAnchorToSurface();
     };
     xrSession.addEventListener('select', onSelect);
     return () => xrSession.removeEventListener('select', onSelect);
   }, [
     xrSession,
-    placedTree,
+    placementMode,
     isLoadingTree,
     customTreeGroup,
-    hitPoseRef,
-    placeAtPose,
-    showTransientNotice,
+    handleAnchorToSurface,
+    notify,
   ]);
 
-  const handleTrackingChange = useCallback((isValid) => {
-    setStatusState((prev) => {
-      if (prev === 'error' || prev === 'interrupted') return prev;
-      if (isValid) return 'ready';
-      return prev === 'ready' ? 'tracking_lost' : prev;
-    });
-  }, []);
+  const handleEnterManual = useCallback(() => {
+    enterManualPlacement();
+    notify(
+      'manual_selected',
+      'Manual placement enabled. Position your tree in front of you.',
+      { variant: 'manual', force: true }
+    );
+  }, [enterManualPlacement, notify]);
+
+  const handleConfirmManual = useCallback(() => {
+    confirmManualPlacement();
+    notify(
+      'manual_confirmed',
+      'Tree preview placed. Surface anchoring is not active.',
+      { variant: 'info', force: true }
+    );
+  }, [confirmManualPlacement, notify]);
+
+  const handleTrackingChange = useCallback(
+    (isValid) => {
+      setIsSurfaceDetected(isValid);
+      if (isValid) {
+        const firstSurface = !hasHadSurfaceRef.current;
+        hasHadSurfaceRef.current = true;
+        setStatusState((prev) => {
+          if (prev === 'error' || prev === 'interrupted') return prev;
+          if (prev === 'tracking_lost') {
+            notify('tracking_restored', 'Tracking restored!', {
+              variant: 'success',
+            });
+          } else if (firstSurface && placementMode !== 'surface_placed') {
+            notify(
+              'surface_detected',
+              'Surface found! Tap to place your tree.',
+              { variant: 'ready' }
+            );
+          }
+          return 'ready';
+        });
+      } else {
+        setStatusState((prev) => {
+          if (prev === 'error' || prev === 'interrupted') return prev;
+          if (prev === 'ready') {
+            notify('tracking_lost', 'Tracking paused. Move your phone slowly.', {
+              variant: 'warning',
+            });
+            return 'tracking_lost';
+          }
+          return prev;
+        });
+      }
+    },
+    [notify, placementMode]
+  );
+
+  const handleSessionError = useCallback(
+    (err) => {
+      setStatusState('error');
+      setErrorMessage(normalizeARError(err).message);
+    },
+    []
+  );
 
   const handleExposeRenderer = useCallback((r) => {
     rendererRef.current = r;
   }, []);
 
-  const handleSessionError = useCallback((err) => {
-    setStatusState('error');
-    setErrorMessage(normalizeARError(err).message);
-  }, []);
-
   const handleCaptureSnapshot = useCallback(() => {
     const ctx = rendererRef.current;
     if (!ctx?.gl?.domElement) {
-      setSnapshotNotice('3D renderer not ready for snapshot.');
+      notify('snapshot_err', '3D renderer not ready for snapshot.', {
+        variant: 'warning',
+        force: true,
+      });
       return;
     }
 
@@ -368,14 +509,18 @@ export default function AndroidWebXR({
       link.href = dataUrl;
       link.download = 'christmas-tree-ar-3d.png';
       link.click();
-      setSnapshotNotice(
-        'Saved 3D tree PNG. Browser WebXR does not include the camera passthrough in canvas.toDataURL() — use Power + Volume Down for a full room photo.'
+      notify(
+        'snapshot_ok',
+        'Saved 3D tree PNG (browser WebXR excludes camera feed).',
+        { variant: 'info', durationMs: 4500, force: true }
       );
-      window.setTimeout(() => setSnapshotNotice(null), 5500);
     } catch {
-      setSnapshotNotice('Unable to capture snapshot on this device.');
+      notify('snapshot_err', 'Unable to capture snapshot on this device.', {
+        variant: 'warning',
+        force: true,
+      });
     }
-  }, []);
+  }, [notify]);
 
   const handleExit = async () => {
     await endSessionSafely();
@@ -383,39 +528,80 @@ export default function AndroidWebXR({
   };
 
   let statusLabel = isLoadingTree
-    ? 'Loading AR tree model...'
-    : 'Requesting camera & AR session...';
-  if (!isLoadingTree && statusState === 'scanning') {
-    statusLabel = 'Move phone slowly to detect floor';
-  } else if (statusState === 'ready' && !placedTree) {
-    statusLabel = isLoadingTree
-      ? 'Preparing customized tree...'
-      : 'Floor detected — tap to place tree';
-  } else if (placedTree) {
-    statusLabel = 'Christmas tree placed in your room';
+    ? 'Preparing your Christmas tree...'
+    : 'Tree preview active · Scanning for surface';
+  if (placementMode === 'surface_placed') {
+    statusLabel = 'Your tree is placed! 🎄';
+  } else if (placementMode === 'manual_editing') {
+    statusLabel = 'Manual placement · Drag to position tree';
+  } else if (placementMode === 'manual_placed') {
+    statusLabel = 'Manual preview placed';
+  } else if (statusState === 'ready' && isSurfaceDetected) {
+    statusLabel = 'Surface found — tap to place tree';
   } else if (statusState === 'tracking_lost') {
-    statusLabel = 'Tracking paused — point at a well-lit floor';
+    statusLabel = 'Tracking paused — move phone slowly';
   } else if (statusState === 'interrupted') {
     statusLabel = 'AR session paused';
   } else if (statusState === 'error') {
     statusLabel = 'AR unavailable';
   }
 
+  // Enable touch gesture backdrop whenever the tree is visible (preview, manual, or surface-anchored)
+  const enableTouchGestures = Boolean(placedTree);
+
+  const touchTapRef = useRef({ x: 0, y: 0, moved: false, multi: false });
+
+  const onGestureTouchStart = (e) => {
+    if (e.touches?.length === 1) {
+      touchTapRef.current = {
+        x: e.touches[0].clientX,
+        y: e.touches[0].clientY,
+        moved: false,
+        multi: false,
+      };
+    } else {
+      touchTapRef.current.multi = true;
+    }
+    handleTouchStart(e);
+  };
+
+  const onGestureTouchMove = (e) => {
+    if (e.touches?.length === 1 && !touchTapRef.current.moved) {
+      const dx = e.touches[0].clientX - touchTapRef.current.x;
+      const dy = e.touches[0].clientY - touchTapRef.current.y;
+      if (Math.hypot(dx, dy) >= 6) touchTapRef.current.moved = true;
+    }
+    handleTouchMove(e, hitPoseRef.current);
+  };
+
+  const onGestureTouchEnd = () => {
+    const wasTap = !touchTapRef.current.moved && !touchTapRef.current.multi;
+    handleTouchEnd();
+    if (wasTap && placementMode === 'preview') {
+      handleAnchorToSurface();
+    }
+  };
+
   const overlayUI = (
     <>
-      {placedTree && (
+      {enableTouchGestures && (
         <div
           className="pointer-events-auto fixed inset-0 z-10 touch-none"
-          onTouchStart={handleTouchStart}
-          onTouchMove={(e) => handleTouchMove(e, hitPoseRef.current)}
-          onTouchEnd={handleTouchEnd}
+          onTouchStart={onGestureTouchStart}
+          onTouchMove={onGestureTouchMove}
+          onTouchEnd={onGestureTouchEnd}
           onTouchCancel={handleTouchEnd}
         />
       )}
       <ARControls
         isPlaced={Boolean(placedTree)}
+        placementMode={placementMode}
+        isSurfaceDetected={isSurfaceDetected}
         transformMode={transformMode}
         onChangeMode={setTransformMode}
+        onEnterManualPlacement={handleEnterManual}
+        onConfirmManualPlacement={handleConfirmManual}
+        onAnchorToSurface={handleAnchorToSurface}
         onResetPosition={() => resetPosition(hitPoseRef.current)}
         onResetRotation={resetRotation}
         onResetScale={resetScale}
@@ -423,8 +609,9 @@ export default function AndroidWebXR({
         onCaptureSnapshot={handleCaptureSnapshot}
         onExitAR={handleExit}
         statusMessage={statusLabel}
+        notification={notification}
+        onDismissNotification={dismissNotification}
         errorMessage={errorMessage}
-        snapshotNotice={snapshotNotice}
         heightMeters={placedTree?.heightMeters || baseHeightMeters}
         diagnostics={diagnostics}
       />
@@ -449,11 +636,13 @@ export default function AndroidWebXR({
           customTreeGroup={customTreeGroup}
           baseHeightMeters={baseHeightMeters}
           placedTree={placedTree}
+          placementMode={placementMode}
           liveTransformRef={liveTransformRef}
           hitPoseRef={hitPoseRef}
           initHitTest={initHitTest}
           updateHitTest={updateHitTest}
           cancelHitTest={cancelHitTest}
+          onInitCameraPreview={initCameraPreview}
           onTrackingChange={handleTrackingChange}
           onSessionError={handleSessionError}
           onDiagnosticsUpdate={setDiagnostics}

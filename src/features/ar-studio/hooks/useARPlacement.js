@@ -36,24 +36,29 @@ export function computePinchHeight(
 }
 
 /**
- * Manages placed AR tree transform (position, rotationY, heightMeters) and
- * touch gestures (one-finger move, two-finger pinch scale & twist rotate).
+ * Manages placed AR tree transform (position, rotationY, heightMeters),
+ * placement modes ('none' | 'preview' | 'manual_editing' | 'manual_placed' | 'surface_placed' | 'removed'),
+ * and touch gestures (one-finger move/rotate/scale, two-finger pinch scale & twist rotate).
  */
 export function useARPlacement({
   defaultHeightMeters = AR_DEFAULT_HEIGHT_METERS,
   initialRotationY = 0,
 } = {}) {
   const [placedTree, setPlacedTree] = useState(null); // { position, rotationY, heightMeters }
+  const [placementMode, setPlacementMode] = useState('none');
   const [transformMode, setTransformMode] = useState('move'); // 'move' | 'rotate' | 'scale'
   const liveTransformRef = useRef(null);
   const anchorPosRef = useRef(null);
+  const previewPosRef = useRef(null);
   const gestureRef = useRef(null);
 
-  const placeAtPose = useCallback(
-    (hitPose) => {
-      if (!hitPose?.valid || !Array.isArray(hitPose.position)) return false;
-      const pos = [...hitPose.position];
-      anchorPosRef.current = pos;
+  const initCameraPreview = useCallback(
+    (previewPosition) => {
+      if (!Array.isArray(previewPosition) || previewPosition.length !== 3) {
+        return false;
+      }
+      const pos = [...previewPosition];
+      previewPosRef.current = pos;
       const next = {
         position: pos,
         rotationY: initialRotationY,
@@ -61,23 +66,65 @@ export function useARPlacement({
       };
       liveTransformRef.current = next;
       setPlacedTree(next);
+      setPlacementMode('preview');
       return true;
     },
     [defaultHeightMeters, initialRotationY]
   );
 
-  const resetPosition = useCallback((hitPose = null) => {
-    setPlacedTree((prev) => {
-      if (!prev) return prev;
-      const targetPos =
-        hitPose?.valid && Array.isArray(hitPose.position)
-          ? [...hitPose.position]
-          : anchorPosRef.current || prev.position;
-      const next = { ...prev, position: targetPos };
+  const placeAtPose = useCallback(
+    (hitPose) => {
+      if (!hitPose?.valid || !Array.isArray(hitPose.position)) return false;
+      const pos = [...hitPose.position];
+      anchorPosRef.current = pos;
+      const curr = liveTransformRef.current;
+      const next = {
+        position: pos,
+        rotationY: curr?.rotationY ?? initialRotationY,
+        heightMeters: clampARHeightMeters(
+          curr?.heightMeters ?? defaultHeightMeters
+        ),
+      };
       liveTransformRef.current = next;
-      return next;
-    });
+      setPlacedTree(next);
+      setPlacementMode('surface_placed');
+      return true;
+    },
+    [defaultHeightMeters, initialRotationY]
+  );
+
+  const enterManualPlacement = useCallback(() => {
+    setPlacementMode('manual_editing');
+    setTransformMode('move');
   }, []);
+
+  const confirmManualPlacement = useCallback(() => {
+    if (liveTransformRef.current) {
+      setPlacedTree({ ...liveTransformRef.current });
+    }
+    setPlacementMode('manual_placed');
+  }, []);
+
+  const resetPosition = useCallback(
+    (hitPose = null) => {
+      setPlacedTree((prev) => {
+        if (!prev) return prev;
+        let targetPos = prev.position;
+        if (placementMode === 'surface_placed') {
+          targetPos =
+            hitPose?.valid && Array.isArray(hitPose.position)
+              ? [...hitPose.position]
+              : anchorPosRef.current || prev.position;
+        } else if (previewPosRef.current) {
+          targetPos = [...previewPosRef.current];
+        }
+        const next = { ...prev, position: targetPos };
+        liveTransformRef.current = next;
+        return next;
+      });
+    },
+    [placementMode]
+  );
 
   const resetRotation = useCallback(() => {
     setPlacedTree((prev) => {
@@ -99,7 +146,9 @@ export function useARPlacement({
 
   const removeTree = useCallback(() => {
     liveTransformRef.current = null;
+    anchorPosRef.current = null;
     setPlacedTree(null);
+    setPlacementMode('removed');
     gestureRef.current = null;
   }, []);
 
@@ -113,6 +162,7 @@ export function useARPlacement({
           type: transformMode,
           startX: e.touches[0].clientX,
           startY: e.touches[0].clientY,
+          startPosition: [...curr.position],
           startRotationY: curr.rotationY,
           startHeight: curr.heightMeters,
         };
@@ -129,41 +179,60 @@ export function useARPlacement({
     [placedTree, transformMode]
   );
 
-  const handleTouchMove = useCallback((e, hitPose = null) => {
-    const g = gestureRef.current;
-    const curr = liveTransformRef.current;
-    if (!g || !curr || !e.touches) return;
+  const handleTouchMove = useCallback(
+    (e, hitPose = null) => {
+      const g = gestureRef.current;
+      const curr = liveTransformRef.current;
+      if (!g || !curr || !e.touches) return;
 
-    if (e.touches.length === 2 && g.type === 'pinch_rotate') {
-      const dist = computeTouchDistance(e.touches[0], e.touches[1]);
-      const angle = computeTouchAngle(e.touches[0], e.touches[1]);
-      const nextHeight = computePinchHeight(g.startHeight, g.startDist, dist);
-      const angleDelta = normalizeAngleDelta(angle - g.startAngle);
-      liveTransformRef.current = {
-        ...curr,
-        heightMeters: nextHeight,
-        rotationY: g.startRotationY - angleDelta,
-      };
-      return;
-    }
-
-    if (e.touches.length === 1) {
-      const dx = e.touches[0].clientX - g.startX;
-      const dy = e.touches[0].clientY - g.startY;
-      if (Math.hypot(dx, dy) < 6) return;
-
-      if (g.type === 'move' && hitPose?.valid && Array.isArray(hitPose.position)) {
-        liveTransformRef.current = { ...curr, position: [...hitPose.position] };
-      } else if (g.type === 'rotate') {
-        liveTransformRef.current = { ...curr, rotationY: g.startRotationY + dx * 0.008 };
-      } else if (g.type === 'scale') {
+      if (e.touches.length === 2 && g.type === 'pinch_rotate') {
+        const dist = computeTouchDistance(e.touches[0], e.touches[1]);
+        const angle = computeTouchAngle(e.touches[0], e.touches[1]);
+        const nextHeight = computePinchHeight(g.startHeight, g.startDist, dist);
+        const angleDelta = normalizeAngleDelta(angle - g.startAngle);
         liveTransformRef.current = {
           ...curr,
-          heightMeters: clampARHeightMeters(g.startHeight - dy * 0.004),
+          heightMeters: nextHeight,
+          rotationY: g.startRotationY - angleDelta,
         };
+        return;
       }
-    }
-  }, []);
+
+      if (e.touches.length === 1) {
+        const dx = e.touches[0].clientX - g.startX;
+        const dy = e.touches[0].clientY - g.startY;
+        if (Math.hypot(dx, dy) < 6) return;
+
+        if (g.type === 'move') {
+          if (
+            placementMode === 'surface_placed' &&
+            hitPose?.valid &&
+            Array.isArray(hitPose.position)
+          ) {
+            liveTransformRef.current = { ...curr, position: [...hitPose.position] };
+          } else {
+            // Virtual/manual move works without a surface hit-test
+            liveTransformRef.current = {
+              ...curr,
+              position: [
+                g.startPosition[0] + dx * 0.0035,
+                g.startPosition[1] - dy * 0.0025,
+                g.startPosition[2],
+              ],
+            };
+          }
+        } else if (g.type === 'rotate') {
+          liveTransformRef.current = { ...curr, rotationY: g.startRotationY + dx * 0.008 };
+        } else if (g.type === 'scale') {
+          liveTransformRef.current = {
+            ...curr,
+            heightMeters: clampARHeightMeters(g.startHeight - dy * 0.004),
+          };
+        }
+      }
+    },
+    [placementMode]
+  );
 
   const handleTouchEnd = useCallback(() => {
     gestureRef.current = null;
@@ -174,10 +243,14 @@ export function useARPlacement({
 
   return {
     placedTree,
+    placementMode,
     liveTransformRef,
     transformMode,
     setTransformMode,
+    initCameraPreview,
     placeAtPose,
+    enterManualPlacement,
+    confirmManualPlacement,
     resetPosition,
     resetRotation,
     resetScale,

@@ -41,6 +41,15 @@ export function extractXRHitTestPose(
   }
 
   const { position, orientation } = pose.transform;
+  // Filter to horizontal surfaces (floors, tables, countertops, shelves) via local +Y normal
+  // normalY = 1 - 2 * (qx^2 + qz^2) without allocating Vector3/Quaternion objects
+  const normalY =
+    1 - 2 * (orientation.x * orientation.x + orientation.z * orientation.z);
+  if (normalY < 0.7) {
+    out.valid = false;
+    return out;
+  }
+
   out.valid = true;
   out.position[0] = position.x;
   out.position[1] = position.y;

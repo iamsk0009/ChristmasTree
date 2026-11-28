@@ -300,6 +300,7 @@ export default function ARStudioPage() {
   const handleExitAndroidWebXR = useCallback(() => {
     setActiveXRSession(null);
     setIsWebXRActive(false);
+    setActionNotice('AR session ended.');
   }, []);
 
   // Graceful invalid :shareId handling
