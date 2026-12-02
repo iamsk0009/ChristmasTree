@@ -15,8 +15,8 @@ import {
 } from '../hooks/useARPlacement.js';
 import ARControls from './ARControls.jsx';
 
-const _camPos = new THREE.Vector3();
 const _camForward = new THREE.Vector3();
+const _xrQuat = new THREE.Quaternion();
 
 function XRSceneContent({
   xrSession,
@@ -68,23 +68,35 @@ function XRSceneContent({
     };
   }, [xrSession, gl, onSessionError]);
 
-  useFrame(() => {
+  useFrame((_, __, xrFrame) => {
     const frameStart = performance.now();
 
-    // Initialize camera-relative virtual preview once when model finishes loading
-    if (customTreeGroup && !previewInitRef.current && !isRemoved) {
-      previewInitRef.current = true;
-      camera.getWorldPosition(_camPos);
-      camera.getWorldDirection(_camForward);
-      _camForward.y = 0;
-      if (_camForward.lengthSq() < 1e-4) _camForward.set(0, 0, -1);
-      _camForward.normalize();
+    // Initialize camera-relative virtual preview once from the authoritative WebXR viewer pose
+    if (customTreeGroup && !previewInitRef.current && !isRemoved && gl.xr.isPresenting && xrFrame) {
+      const refSpace = gl.xr.getReferenceSpace?.();
+      const viewerPose = refSpace ? xrFrame.getViewerPose(refSpace) : null;
+      const transform = viewerPose?.transform;
 
-      onInitCameraPreview?.([
-        _camPos.x + _camForward.x * 2.5,
-        _camPos.y - 0.95,
-        _camPos.z + _camForward.z * 2.5,
-      ]);
+      if (transform?.position && transform?.orientation) {
+        const { position, orientation } = transform;
+        _xrQuat.set(orientation.x, orientation.y, orientation.z, orientation.w);
+        _camForward.set(0, 0, -1).applyQuaternion(_xrQuat);
+        _camForward.y = 0;
+        if (_camForward.lengthSq() < 1e-4) {
+          _camForward.set(0, 0, -1);
+        } else {
+          _camForward.normalize();
+        }
+
+        const initialized = onInitCameraPreview?.([
+          position.x + _camForward.x * 2.5,
+          position.y - 0.95,
+          position.z + _camForward.z * 2.5,
+        ]);
+        if (initialized) {
+          previewInitRef.current = true;
+        }
+      }
     }
 
     const live = liveTransformRef?.current;
@@ -511,6 +523,7 @@ export default function AndroidWebXR({
       <Canvas
         shadows={false}
         dpr={1}
+        camera={{ position: [0, 0, 0], fov: 55, near: 0.05, far: 50 }}
         gl={{
           alpha: true,
           antialias: false,
