@@ -19,6 +19,7 @@ export default function TopNav() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState('');
   const menuRef = useRef(null);
+  const noticeTimerRef = useRef(null);
 
   const isCreate = location.pathname === '/create';
   const isMyTrees = location.pathname === '/my-trees';
@@ -38,13 +39,15 @@ export default function TopNav() {
     return () => {
       document.removeEventListener('mousedown', onClickOutside);
       window.removeEventListener('keydown', onKeyDown);
+      clearTimeout(noticeTimerRef.current);
     };
   }, []);
 
   const showPlaceholderNotice = (label) => {
     setProfileOpen(false);
     setStatusNotice(`${label} coming in a future phase`);
-    setTimeout(() => setStatusNotice(''), 2400);
+    clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setStatusNotice(''), 2400);
   };
 
   return (

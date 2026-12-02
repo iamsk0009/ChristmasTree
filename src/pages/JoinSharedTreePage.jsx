@@ -21,7 +21,7 @@ import {
 } from '../features/savedTrees/savedTreesSlice';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import TopNav from '../components/ui/TopNav';
-import villageBg from '../assets/backgrounds/christmas-village.png';
+import villageBg from '../assets/backgrounds/christmas-village 2.png';
 
 const SharedTreeCardPreview = lazy(() =>
   import('../components/shared/SharedTreeCardPreview')
@@ -161,6 +161,7 @@ export default function JoinSharedTreePage() {
                 <SharedTreeCardPreview
                   treeConfiguration={tree.treeConfiguration}
                   decorations={tree.decorations}
+                  wishDecorations={tree.wishDecorations}
                   topper={tree.topper}
                   lighting={tree.lighting}
                 />

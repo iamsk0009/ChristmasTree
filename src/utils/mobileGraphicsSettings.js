@@ -46,6 +46,15 @@ export function detectRecommendedGraphicsTier({
 
   const mem = Number(navigatorObj?.deviceMemory || 0);
   const cores = Number(navigatorObj?.hardwareConcurrency || 0);
+  const dpr = Number(windowObj?.devicePixelRatio || 1);
+  const saveData = Boolean(navigatorObj?.connection?.saveData);
+  const reducedMotion = Boolean(
+    windowObj?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+  );
+
+  if (saveData || reducedMotion) {
+    return 'low';
+  }
 
   if (isMobile) {
     if ((mem > 0 && mem <= 3) || (cores > 0 && cores <= 4)) {
@@ -54,7 +63,7 @@ export function detectRecommendedGraphicsTier({
     return 'balanced';
   }
 
-  if ((mem > 0 && mem <= 4) || (cores > 0 && cores <= 2)) {
+  if ((mem > 0 && mem <= 4) || (cores > 0 && cores <= 2) || dpr > 2.5) {
     return 'balanced';
   }
 

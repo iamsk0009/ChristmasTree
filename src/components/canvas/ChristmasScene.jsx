@@ -1,9 +1,9 @@
 import { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useThree } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, Sparkles } from '@react-three/drei';
 import ChristmasTree from './ChristmasTree';
 import SnowContactGround from './SnowContactGround';
-import christmasVillageBg from '../../assets/backgrounds/christmas-village.png';
+import christmasVillageBg from '../../assets/backgrounds/christmas-village 2.png';
 import { getAdaptiveGraphicsProfile } from '../../utils/mobileGraphicsSettings';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { selectEnvironmentPreset } from '../../features/environment/environmentSlice';
@@ -271,6 +271,75 @@ function ViewportCenterController({ rightPanelRef, rightPanelOpen }) {
   return null;
 }
 
+function RendererBridge({ onRendererReady }) {
+  const { gl, scene, camera } = useThree();
+
+  useEffect(() => {
+    if (!onRendererReady) return undefined;
+    onRendererReady(() => ({ gl, scene, camera }));
+    return () => onRendererReady(null);
+  }, [gl, scene, camera, onRendererReady]);
+
+  return null;
+}
+
+/**
+ * Monitors rolling frame time and steps down quality tier only after warmup
+ * and 2 consecutive slow 60-frame windows (>50ms avg, ~20 FPS), preventing
+ * premature downgrades from initial GLB shader compilation.
+ */
+function FramePerformanceAdapter({ currentTier, onStepDown }) {
+  const accumRef = useRef({
+    warmup: 45,
+    time: 0,
+    frames: 0,
+    slowWindows: 0,
+    stepped: false,
+  });
+
+  useEffect(() => {
+    accumRef.current = {
+      warmup: 45,
+      time: 0,
+      frames: 0,
+      slowWindows: 0,
+      stepped: false,
+    };
+  }, [currentTier]);
+
+  useFrame((_, delta) => {
+    const acc = accumRef.current;
+    if (acc.stepped || currentTier === 'low') return;
+    // Ignore tab-switch spikes > 250ms
+    if (delta > 0.25) return;
+
+    if (acc.warmup > 0) {
+      acc.warmup -= 1;
+      return;
+    }
+
+    acc.time += delta;
+    acc.frames += 1;
+
+    if (acc.frames >= 60) {
+      const avgDelta = acc.time / acc.frames;
+      acc.time = 0;
+      acc.frames = 0;
+      if (avgDelta > 0.05) {
+        acc.slowWindows += 1;
+        if (acc.slowWindows >= 2) {
+          acc.stepped = true;
+          onStepDown(currentTier === 'high' ? 'balanced' : 'low');
+        }
+      } else {
+        acc.slowWindows = 0;
+      }
+    }
+  });
+
+  return null;
+}
+
 export default function ChristmasScene({
   onReady,
   onError,
@@ -278,6 +347,7 @@ export default function ChristmasScene({
   sharedTree = null,
   selectedSharedDecorationId = null,
   onSelectSharedDecoration = null,
+  onOrnamentSelected = null,
   onPlaceSharedDecoration = null,
   onPlacementRejected = null,
   rightPanelRef = null,
@@ -287,11 +357,27 @@ export default function ChristmasScene({
   onReadOnlyRotate = null,
   onSelectWish = null,
   autoRotate = false,
+  onRendererReady = null,
 }) {
   const dispatch = useAppDispatch();
   const controlsRef = useRef(null);
-  const graphics = useMemo(() => getAdaptiveGraphicsProfile(), []);
+  const [graphicsTierOverride, setGraphicsTierOverride] = useState(null);
+  const graphics = useMemo(
+    () => getAdaptiveGraphicsProfile(graphicsTierOverride),
+    [graphicsTierOverride]
+  );
+  const [isPageVisible, setIsPageVisible] = useState(() =>
+    typeof document !== 'undefined' ? document.visibilityState !== 'hidden' : true
+  );
   const [isDraggingOrnament, setIsDraggingOrnament] = useState(false);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      setIsPageVisible(document.visibilityState !== 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
   const isDraggingOrnamentRef = useRef(false);
   const isDraggingTreeRef = useRef(false);
   const autoRotateResumeAtRef = useRef(0);
@@ -470,10 +556,14 @@ export default function ChristmasScene({
 
       {/* Interactive 3D tree layer */}
       <Canvas
+        frameloop={isPageVisible ? 'always' : 'demand'}
         shadows={graphics.shadows}
         dpr={graphics.dpr}
         camera={{ position: DEFAULT_CAMERA_POSITION, fov: 40, near: 0.1, far: 100 }}
         gl={{ alpha: true, antialias: graphics.antialias, powerPreference: 'high-performance' }}
+        onCreated={({ gl }) => {
+          gl.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault(), false);
+        }}
         onPointerDown={handleCanvasPointerDown}
         style={{ touchAction: 'none' }}
         className="relative z-10"
@@ -495,6 +585,11 @@ export default function ChristmasScene({
           rightPanelRef={rightPanelRef}
           rightPanelOpen={rightPanelOpen}
         />
+        <RendererBridge onRendererReady={onRendererReady} />
+        <FramePerformanceAdapter
+          currentTier={graphics.id}
+          onStepDown={setGraphicsTierOverride}
+        />
 
         <ModelErrorBoundary onError={onError}>
           <Suspense fallback={null}>
@@ -503,6 +598,7 @@ export default function ChristmasScene({
               sharedTree={sharedTree}
               selectedSharedDecorationId={selectedSharedDecorationId}
               onSelectSharedDecoration={onSelectSharedDecoration}
+              onOrnamentSelected={onOrnamentSelected}
               onPlaceSharedDecoration={onPlaceSharedDecoration}
               onPlacementRejected={onPlacementRejected}
               onDraggingChange={setIsDraggingOrnament}

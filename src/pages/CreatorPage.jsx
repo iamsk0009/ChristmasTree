@@ -1,14 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import gsap from 'gsap';
 import {
+  AlertTriangle,
   ArrowLeft,
+  Check,
   ChevronLeft,
   Eye,
   Globe,
+  Loader2,
   Lock,
   Redo2,
   RotateCcw,
+  Save,
   Share2,
   SlidersHorizontal,
   Sparkles,
@@ -19,12 +23,16 @@ import { useAppDispatch, useAppSelector } from '../app/hooks';
 import {
   selectColorModified,
   selectFrostAmount,
+  selectShowTrunk,
   selectTreeColor,
+  selectTreeRotation,
   selectTreeScale,
   selectTreeStyleId,
   selectTreeWidthScale,
   selectTrunkColor,
+  selectTrunkColorModified,
 } from '../features/tree/treeSlice';
+import { selectEnvironmentPreset } from '../features/environment/environmentSlice';
 import {
   selectActiveCatalogId,
   selectLightsConfig,
@@ -37,6 +45,10 @@ import {
   undoPersonal,
 } from '../features/history/personalHistory';
 import { DECORATION_ITEMS } from '../data/decorationCatalog';
+import {
+  captureShareTreeWebP,
+  saveShareTreePreview,
+} from '../services/sharePreviewService';
 import { selectTopperState } from '../features/topper/topperSlice';
 import {
   addGroupContribution,
@@ -46,6 +58,7 @@ import {
   selectSavedTrees,
   selectSavedTreesRuleMessage,
   setActiveSharedTree,
+  syncLinkedPersonalTree,
 } from '../features/savedTrees/savedTreesSlice';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { selectActiveSection, setActiveSection } from '../features/configurator/configuratorSlice';
@@ -118,9 +131,13 @@ export default function CreatorPage() {
   const treeColor = useAppSelector(selectTreeColor);
   const colorModified = useAppSelector(selectColorModified);
   const trunkColor = useAppSelector(selectTrunkColor);
+  const trunkColorModified = useAppSelector(selectTrunkColorModified);
   const treeScale = useAppSelector(selectTreeScale);
   const widthScale = useAppSelector(selectTreeWidthScale);
   const frostAmount = useAppSelector(selectFrostAmount);
+  const showTrunk = useAppSelector(selectShowTrunk);
+  const treeRotation = useAppSelector(selectTreeRotation);
+  const environmentPreset = useAppSelector(selectEnvironmentPreset);
   const ornamentItems = useAppSelector(selectOrnamentItems);
   const lightsConfig = useAppSelector(selectLightsConfig);
   const topperState = useAppSelector(selectTopperState);
@@ -191,34 +208,47 @@ export default function CreatorPage() {
 
   const unlinkedPreviewConfig = useMemo(
     () => ({
+      themeId: environmentPreset,
       treeConfiguration: {
         treeStyle: treeStyleId,
         foliageColor: treeColor,
         colorModified,
         trunkColor,
+        trunkColorModified,
         scale: treeScale,
         widthScale,
         frostAmount,
+        showTrunk,
+        rotationY: treeRotation,
       },
       decorations: ornamentItems.map((o) => ({
         decorationId: o.id,
         decorationType: o.shape,
+        name: o.name,
         color: o.color,
         position: o.position,
         rotation: o.rotation,
         scale: o.scale,
+        metalness: o.metalness,
+        roughness: o.roughness,
+        contributorId: SIMULATED_CURRENT_USER.id,
+        contributorName: SIMULATED_CURRENT_USER.name,
       })),
       topper: topperState,
       lighting: lightsConfig,
     }),
     [
+      environmentPreset,
       treeStyleId,
       treeColor,
       colorModified,
       trunkColor,
+      trunkColorModified,
       treeScale,
       widthScale,
       frostAmount,
+      showTrunk,
+      treeRotation,
       ornamentItems,
       topperState,
       lightsConfig,
@@ -245,6 +275,263 @@ export default function CreatorPage() {
   const [studioInspection, setStudioInspection] = useState(false);
   const [cameraAction, setCameraAction] = useState({ type: 'reset', seq: 0 });
   const sidebarRef = useRef(null);
+  const saveInFlightRef = useRef(false);
+  const rendererGetterRef = useRef(null);
+
+  const handleRendererReady = useCallback((getter) => {
+    rendererGetterRef.current = getter;
+  }, []);
+
+  const activeSharedTreeSignature = useMemo(
+    () => (activeSharedTree ? JSON.stringify(activeSharedTree) : ''),
+    [activeSharedTree]
+  );
+
+  const personalWorkspaceSignature = useMemo(
+    () =>
+      JSON.stringify({
+        treeStyleId,
+        treeColor,
+        colorModified,
+        trunkColor,
+        trunkColorModified,
+        treeScale,
+        widthScale,
+        frostAmount,
+        showTrunk,
+        treeRotation,
+        environmentPreset,
+        ornamentItems,
+        lightsConfig,
+        topperState,
+      }),
+    [
+      treeStyleId,
+      treeColor,
+      colorModified,
+      trunkColor,
+      trunkColorModified,
+      treeScale,
+      widthScale,
+      frostAmount,
+      showTrunk,
+      treeRotation,
+      environmentPreset,
+      ornamentItems,
+      lightsConfig,
+      topperState,
+    ]
+  );
+
+  const activeWorkspaceSignature = activeSharedTree
+    ? activeSharedTreeSignature
+    : personalWorkspaceSignature;
+  const activeModeKey = activeSharedTree
+    ? `shared:${activeSharedTree.id || activeSharedTree.sharedTreeId}`
+    : 'personal';
+
+  const decorationsSignature = useMemo(
+    () =>
+      JSON.stringify(
+        activeSharedTree ? activeSharedTree.decorations || [] : ornamentItems
+      ),
+    [activeSharedTree, ornamentItems]
+  );
+  const prevDecorationsRef = useRef({
+    modeKey: activeModeKey,
+    sig: decorationsSignature,
+  });
+
+  const [saveStatus, setSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
+  const [saveError, setSaveError] = useState(null);
+  const [savedBaselineSignature, setSavedBaselineSignature] = useState('');
+  const savedNoticeTimerRef = useRef(null);
+
+  useEffect(() => {
+    setSavedBaselineSignature(activeWorkspaceSignature);
+    setSaveStatus('idle');
+    setSaveError(null);
+    prevDecorationsRef.current = {
+      modeKey: activeModeKey,
+      sig: decorationsSignature,
+    };
+    // Reset baseline only when switching between personal and shared trees
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModeKey]);
+
+  const hasUnsavedChanges =
+    Boolean(savedBaselineSignature) &&
+    activeWorkspaceSignature !== savedBaselineSignature;
+
+  useEffect(() => {
+    if (hasUnsavedChanges && saveStatus === 'saved') {
+      setSaveStatus('idle');
+    }
+  }, [hasUnsavedChanges, saveStatus]);
+
+  useEffect(() => {
+    return () => {
+      if (savedNoticeTimerRef.current) clearTimeout(savedNoticeTimerRef.current);
+    };
+  }, []);
+
+  const handleSaveChanges = useCallback(async () => {
+    if (saveInFlightRef.current) return;
+    saveInFlightRef.current = true;
+    setSaveStatus('saving');
+    setSaveError(null);
+
+    try {
+      if (activeSharedTree) {
+        const serialized = JSON.stringify(savedTrees);
+        localStorage.setItem('christmastree_shared_trees_v3', serialized);
+        if (!localStorage.getItem('christmastree_shared_trees_v3')) {
+          throw new Error('Shared tree storage verification failed.');
+        }
+
+        if (isSceneReady && rendererGetterRef.current) {
+          const captured = await captureShareTreeWebP(rendererGetterRef.current());
+          if (captured) {
+            const key = activeSharedTree.id || activeSharedTree.sharedTreeId;
+            await saveShareTreePreview(key, captured);
+          }
+        }
+      } else {
+        localStorage.setItem(
+          'christmastree_tree_v1',
+          JSON.stringify({
+            styleId: treeStyleId,
+            color: treeColor,
+            colorModified,
+            trunkColor,
+            trunkColorModified,
+            scale: treeScale,
+            widthScale,
+            frostAmount,
+            showTrunk,
+            rotationY: treeRotation,
+          })
+        );
+        localStorage.setItem(
+          'christmastree_ornaments_v1',
+          JSON.stringify({
+            items: ornamentItems,
+            lights: lightsConfig,
+          })
+        );
+        localStorage.setItem(
+          'christmastree_topper_v1',
+          JSON.stringify(topperState)
+        );
+        localStorage.setItem(
+          'christmastree_env_v1',
+          JSON.stringify({
+            preset: environmentPreset,
+            snowfallEnabled: false,
+          })
+        );
+        if (!localStorage.getItem('christmastree_tree_v1')) {
+          throw new Error('Personal tree storage verification failed.');
+        }
+        if (linkedPersonalSharedTree) {
+          dispatch(syncLinkedPersonalTree(unlinkedPreviewConfig));
+        }
+
+        if (isSceneReady && rendererGetterRef.current) {
+          const captured = await captureShareTreeWebP(rendererGetterRef.current());
+          if (captured) {
+            await saveShareTreePreview('personal-workspace', captured);
+            if (linkedPersonalSharedTree) {
+              await saveShareTreePreview(
+                linkedPersonalSharedTree.id || linkedPersonalSharedTree.sharedTreeId,
+                captured
+              );
+            }
+          }
+        }
+      }
+
+      setSavedBaselineSignature(activeWorkspaceSignature);
+      setSaveStatus('saved');
+      if (savedNoticeTimerRef.current) clearTimeout(savedNoticeTimerRef.current);
+      savedNoticeTimerRef.current = setTimeout(() => {
+        setSaveStatus((prev) => (prev === 'saved' ? 'idle' : prev));
+      }, 3500);
+    } catch (err) {
+      setSaveStatus('error');
+      setSaveError(err?.message || 'Could not save changes.');
+    } finally {
+      saveInFlightRef.current = false;
+    }
+  }, [
+    dispatch,
+    isSceneReady,
+    activeSharedTree,
+    savedTrees,
+    linkedPersonalSharedTree,
+    unlinkedPreviewConfig,
+    activeWorkspaceSignature,
+    treeStyleId,
+    treeColor,
+    colorModified,
+    trunkColor,
+    trunkColorModified,
+    treeScale,
+    widthScale,
+    frostAmount,
+    showTrunk,
+    treeRotation,
+    ornamentItems,
+    lightsConfig,
+    topperState,
+    environmentPreset,
+  ]);
+
+  // Automatically save & sync linked shared preview after decoration placement/removal
+  useEffect(() => {
+    const prev = prevDecorationsRef.current;
+    if (prev.modeKey !== activeModeKey) {
+      prevDecorationsRef.current = {
+        modeKey: activeModeKey,
+        sig: decorationsSignature,
+      };
+      return;
+    }
+    if (prev.sig === decorationsSignature) return;
+    prevDecorationsRef.current = {
+      modeKey: activeModeKey,
+      sig: decorationsSignature,
+    };
+    if (ruleMessage) return;
+    handleSaveChanges();
+  }, [activeModeKey, decorationsSignature, ruleMessage, handleSaveChanges]);
+
+  // Ensure Share modal always has a fresh v2 WebP preview when opened
+  useEffect(() => {
+    if (!isShareOpen || !isSceneReady || !rendererGetterRef.current) return;
+    const key = activeSharedTree
+      ? activeSharedTree.id || activeSharedTree.sharedTreeId
+      : linkedPersonalSharedTree
+        ? linkedPersonalSharedTree.id || linkedPersonalSharedTree.sharedTreeId
+        : 'personal-workspace';
+    captureShareTreeWebP(rendererGetterRef.current()).then((captured) => {
+      if (captured) saveShareTreePreview(key, captured);
+    });
+  }, [isShareOpen, isSceneReady, activeSharedTree, linkedPersonalSharedTree]);
+  const prevLinkedIdRef = useRef(linkedPersonalSharedTree?.id || null);
+  useEffect(() => {
+    const nextId = linkedPersonalSharedTree?.id || null;
+    if (!nextId || nextId === prevLinkedIdRef.current) {
+      prevLinkedIdRef.current = nextId;
+      return;
+    }
+    prevLinkedIdRef.current = nextId;
+    if (isSceneReady && rendererGetterRef.current) {
+      captureShareTreeWebP(rendererGetterRef.current()).then((captured) => {
+        if (captured) saveShareTreePreview(nextId, captured);
+      });
+    }
+  }, [linkedPersonalSharedTree?.id, isSceneReady]);
 
   useEffect(() => {
     const el = sidebarRef.current;
@@ -311,6 +598,7 @@ export default function CreatorPage() {
             rightPanelRef={sidebarRef}
             rightPanelOpen={isSidebarOpen}
             studioInspection={studioInspection}
+            onRendererReady={handleRendererReady}
           />
 
           {/* Responsive Top Overlay Row: Camera/Undo Controls + Shared Banner / Placement Hint */}
@@ -385,7 +673,45 @@ export default function CreatorPage() {
               </button>
             </div>
 
-            <div className="pointer-events-auto flex items-center gap-2">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={saveStatus === 'saving'}
+                onClick={handleSaveChanges}
+                title={saveError || 'Save current tree and decorations'}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold tracking-wide shadow-lg backdrop-blur-md transition-all disabled:cursor-not-allowed disabled:opacity-60 ${
+                  saveStatus === 'error'
+                    ? 'border-rose-400/55 bg-rose-950/90 text-rose-200 hover:border-rose-300'
+                    : saveStatus === 'saved'
+                      ? 'border-emerald-400/55 bg-emerald-950/90 text-emerald-200'
+                      : hasUnsavedChanges
+                        ? 'border-[#D6AD43] bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] text-[#061812] hover:brightness-105'
+                        : 'border-[#D6AD43]/40 bg-[#061812]/88 text-[#F5D78E] hover:border-[#D6AD43]'
+                }`}
+              >
+                {saveStatus === 'saving' ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Saving...</span>
+                  </>
+                ) : saveStatus === 'saved' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Saved</span>
+                  </>
+                ) : saveStatus === 'error' ? (
+                  <>
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <span>Save Failed</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{hasUnsavedChanges ? 'Save Changes *' : 'Save Changes'}</span>
+                  </>
+                )}
+              </button>
+
               <ARLaunchButton sharedTree={activeSharedTree} />
             </div>
 

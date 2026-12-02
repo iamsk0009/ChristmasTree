@@ -1,8 +1,6 @@
-import { lazy, Suspense } from 'react';
 import LeaderboardRank from './LeaderboardRank';
 import ContributorStats from './ContributorStats';
-
-const LeaderboardTreePreview = lazy(() => import('./LeaderboardTreePreview'));
+import LeaderboardTreePreview from './LeaderboardTreePreview';
 
 const CARD_THEMES = {
   1: 'border-[#D6AD43]/80 bg-[#061C15]/88 shadow-[0_0_50px_rgba(214,173,67,0.25)] md:scale-[1.03] md:-translate-y-2',
@@ -36,21 +34,11 @@ export default function LeaderboardCard({
           </>
         )}
 
-        <Suspense
-          fallback={
-            <div
-              className={`flex w-full items-center justify-center ${
-                isWinner ? 'h-68 sm:h-76' : 'h-56 sm:h-64'
-              }`}
-            />
-          }
-        >
-          <LeaderboardTreePreview
-            groupConfig={group}
-            isWinner={isWinner}
-            onInspectTree={(g) => onInspectTree?.(g, rank)}
-          />
-        </Suspense>
+        <LeaderboardTreePreview
+          groupConfig={group}
+          isWinner={isWinner}
+          onInspectTree={(g) => onInspectTree?.(g, rank)}
+        />
 
         <ContributorStats
           groupName={group.groupName}

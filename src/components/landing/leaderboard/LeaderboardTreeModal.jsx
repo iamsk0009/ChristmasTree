@@ -1,11 +1,10 @@
-import { Suspense, useEffect } from 'react';
-import { Canvas } from '@react-three/fiber';
-import { ContactShadows, OrbitControls } from '@react-three/drei';
-import { Sparkles, Users, X } from 'lucide-react';
-import {
-  PreviewErrorBoundary,
-  PreviewTreeScene,
-} from './LeaderboardTreePreview';
+import { lazy, Suspense, useEffect } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, Sparkles, Users, X } from 'lucide-react';
+
+const SharedTreeCardPreview = lazy(() =>
+  import('../../shared/SharedTreeCardPreview')
+);
 
 export default function LeaderboardTreeModal({ group, rank, onClose }) {
   useEffect(() => {
@@ -25,7 +24,7 @@ export default function LeaderboardTreeModal({ group, rank, onClose }) {
 
   if (!group) return null;
 
-  const light = group.lighting || {};
+  const targetShareId = group.shareId || group.id;
 
   return (
     <div
@@ -77,57 +76,42 @@ export default function LeaderboardTreeModal({ group, rank, onClose }) {
         </div>
 
         {/* Interactive 3D Viewport */}
-        <div className="relative h-[380px] w-full bg-[radial-gradient(circle_at_50%_45%,rgba(23,107,56,0.22),#031012_75%)] sm:h-[440px]">
-          <Canvas
-            dpr={[1, 2]}
-            camera={{ position: [0, 2.5, 7.2], fov: 40, near: 0.1, far: 50 }}
-            gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+        <div className="relative w-full">
+          <Suspense
+            fallback={
+              <div className="h-[380px] w-full bg-[#031012] sm:h-[440px]" />
+            }
           >
-            <ambientLight intensity={0.8} color="#b8d8f8" />
-            <hemisphereLight args={['#8ec2f0', '#d8e6f5', 0.88]} position={[0, 10, 0]} />
-            <directionalLight
-              position={[5, 8, 6]}
-              intensity={2.3}
-              color={light.keyColor || '#ffe4b5'}
+            <SharedTreeCardPreview
+              treeConfiguration={group.treeConfiguration}
+              decorations={group.decorations}
+              wishDecorations={group.wishDecorations}
+              topper={group.topper}
+              lighting={group.lighting}
+              heightClassName="h-[380px] sm:h-[440px]"
+              enableOrbitControls
             />
-            <directionalLight
-              position={[-5, 4.5, 2]}
-              intensity={0.95}
-              color={light.fillColor || '#82bae8'}
-            />
-
-            <PreviewErrorBoundary>
-              <Suspense fallback={null}>
-                <PreviewTreeScene groupConfig={group} animateRotation />
-              </Suspense>
-            </PreviewErrorBoundary>
-
-            <ContactShadows
-              position={[0, 0.002, 0]}
-              opacity={0.45}
-              scale={6}
-              blur={2.2}
-              far={4}
-              resolution={256}
-              color="#031018"
-            />
-
-            <OrbitControls
-              makeDefault
-              enableDamping
-              dampingFactor={0.06}
-              enablePan={false}
-              target={[0, 2.05, 0]}
-              minDistance={4.2}
-              maxDistance={10.5}
-              minPolarAngle={0.25}
-              maxPolarAngle={Math.PI / 2 - 0.05}
-            />
-          </Canvas>
+          </Suspense>
 
           <span className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-white/10 bg-black/45 px-3 py-1 text-[10px] tracking-widest uppercase text-white/55 backdrop-blur-sm">
             Drag to rotate · Scroll to zoom
           </span>
+        </div>
+
+        <div className="flex items-center justify-between border-t border-[#F7F3E9]/10 bg-[#051B16] px-6 py-3.5">
+          <span className="text-[11px] text-[#8BA399]">
+            Theme: <strong className="text-[#F5D78E]">{group.themeLabel || 'Classic'}</strong>
+          </span>
+          {targetShareId && (
+            <Link
+              to={`/tree/${targetShareId}`}
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#D6AD43] px-4 py-1.5 text-xs font-semibold text-[#061812] hover:brightness-105"
+            >
+              <span>Open Group Tree</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          )}
         </div>
       </div>
     </div>

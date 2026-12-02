@@ -82,6 +82,7 @@ function ChristmasTree({
   sharedTree = null,
   selectedSharedDecorationId = null,
   onSelectSharedDecoration = null,
+  onOrnamentSelected = null,
   onPlaceSharedDecoration = null,
   onPlacementRejected = null,
   onDraggingChange = null,

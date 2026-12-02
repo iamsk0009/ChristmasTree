@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpDown,
@@ -28,7 +28,7 @@ import {
 } from '../features/savedTrees/savedTreesSlice';
 import { setEnvironmentPreset } from '../features/environment/environmentSlice';
 import { setTreeColor } from '../features/tree/treeSlice';
-import villageBg from '../assets/backgrounds/christmas-village.png';
+import villageBg from '../assets/backgrounds/christmas-village 2.png';
 import TopNav from '../components/ui/TopNav';
 import LandingFooter from '../components/landing/LandingFooter';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
@@ -50,6 +50,9 @@ export default function MySharedTreesPage() {
   const [shareTargetId, setShareTargetId] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const toastTimerRef = useRef(null);
+
+  useEffect(() => () => clearTimeout(toastTimerRef.current), []);
 
   useEffect(() => {
     if (searchParams.get('create') === '1') {
@@ -118,7 +121,8 @@ export default function MySharedTreesPage() {
 
   const showToast = (msg) => {
     setToastMsg(msg);
-    setTimeout(() => setToastMsg(''), 2500);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(''), 2500);
   };
 
   const handleOpenTree = (tree) => {
@@ -354,6 +358,7 @@ export default function MySharedTreesPage() {
                     <SharedTreeCardPreview
                       treeConfiguration={tree.treeConfiguration}
                       decorations={tree.decorations}
+                      wishDecorations={tree.wishDecorations}
                       topper={tree.topper}
                       lighting={tree.lighting}
                     />

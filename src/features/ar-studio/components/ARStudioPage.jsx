@@ -42,10 +42,6 @@ import {
 import { launchIOSQuickLook } from '../services/IOSQuickLook';
 import { createARError, normalizeARError } from '../utils/arErrors';
 import { AR_ERROR_CODES } from '../constants/arConstants';
-import {
-  GRAPHICS_PRESETS,
-  detectRecommendedGraphicsTier,
-} from '../../../utils/mobileGraphicsSettings';
 
 const DesktopPreview = lazy(() => import('./DesktopPreview'));
 const AndroidWebXR = lazy(() => import('./AndroidWebXR'));
@@ -61,13 +57,13 @@ const DEVICE_LABELS = {
 export default function ARStudioPage() {
   const { shareId } = useParams();
   const navigate = useNavigate();
-  const state = useAppSelector((s) => s);
+  const treeState = useAppSelector((s) => s.tree);
+  const ornamentsState = useAppSelector((s) => s.ornaments);
+  const topperState = useAppSelector((s) => s.topper);
+  const environmentState = useAppSelector((s) => s.environment);
   const savedTrees = useAppSelector(selectSavedTrees);
 
   const [heightMeters, setHeightMeters] = useState(AR_DEFAULT_HEIGHT_METERS);
-  const [graphicsTier, setGraphicsTier] = useState(() =>
-    detectRecommendedGraphicsTier()
-  );
   const [capabilities, setCapabilities] = useState(null);
   const [assetStatus, setAssetStatus] = useState('checking'); // 'checking' | 'ready' | 'error'
   const [assetError, setAssetError] = useState(null);
@@ -100,10 +96,19 @@ export default function ARStudioPage() {
 
   const { serializedConfig, configError } = useMemo(() => {
     try {
-      const cfg = serializeTreeForAR(state, {
-        sharedTreeId: shareId || null,
-        targetHeightMeters: heightMeters,
-      });
+      const cfg = serializeTreeForAR(
+        {
+          tree: treeState,
+          ornaments: ornamentsState,
+          topper: topperState,
+          environment: environmentState,
+          savedTrees: { trees: savedTrees },
+        },
+        {
+          sharedTreeId: shareId || null,
+          targetHeightMeters: heightMeters,
+        }
+      );
       return { serializedConfig: cfg, configError: null };
     } catch (err) {
       return {
@@ -111,7 +116,7 @@ export default function ARStudioPage() {
         configError: normalizeARError(err),
       };
     }
-  }, [state, shareId, heightMeters]);
+  }, [treeState, ornamentsState, topperState, environmentState, savedTrees, shareId, heightMeters]);
 
   useEffect(() => {
     let active = true;
@@ -338,7 +343,7 @@ export default function ARStudioPage() {
 
   const mode = capabilities?.recommendedMode || 'desktop_qr';
   const backToCreatorPath = matchedSharedTree
-    ? `/create?shared=${matchedSharedTree.sharedTreeId || matchedSharedTree.id}`
+    ? `/create?sharedTreeId=${matchedSharedTree.sharedTreeId || matchedSharedTree.id}`
     : '/create';
 
   const styleLabel = (serializedConfig?.tree?.styleId || 'classic-tree').replace(
@@ -535,29 +540,6 @@ export default function ARStudioPage() {
                     }`}
                   >
                     {preset.label} ({preset.meters}m)
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <span className="text-[11px] font-medium text-[#9EB5AC]">
-                Graphics Quality:
-              </span>
-              {Object.values(GRAPHICS_PRESETS).map((preset) => {
-                const active = graphicsTier === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => setGraphicsTier(preset.id)}
-                    className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-medium transition-colors ${
-                      active
-                        ? 'border border-[#D6AD43] bg-[#D6AD43]/20 text-[#F5D78E]'
-                        : 'border border-[#FAF7F0]/12 bg-white/5 text-[#FAF7F0]/75 hover:border-[#D6AD43]/40'
-                    }`}
-                  >
-                    {preset.label}
                   </button>
                 );
               })}

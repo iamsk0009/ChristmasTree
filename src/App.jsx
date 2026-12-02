@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import ErrorBoundary from './components/ui/ErrorBoundary';
 
 const LandingPage = lazy(() => import('./pages/LandingPage'));
 const SelectTreePage = lazy(() => import('./pages/SelectTreePage'));
@@ -27,21 +28,23 @@ function RouteFallback() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <Suspense fallback={<RouteFallback />}>
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/select-tree" element={<SelectTreePage />} />
-          <Route path="/create" element={<CreatorPage />} />
-          <Route path="/my-trees" element={<MySharedTreesPage />} />
-          <Route path="/join/:shareId" element={<JoinSharedTreePage />} />
-          <Route path="/tree/:shareId" element={<SharedTreePage />} />
-          <Route path="/explore" element={<ExplorePage />} />
-          <Route path="/ar" element={<ARStudioPage />} />
-          <Route path="/ar/:shareId" element={<ARStudioPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Suspense>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/" element={<LandingPage />} />
+            <Route path="/select-tree" element={<SelectTreePage />} />
+            <Route path="/create" element={<CreatorPage />} />
+            <Route path="/my-trees" element={<MySharedTreesPage />} />
+            <Route path="/join/:shareId" element={<JoinSharedTreePage />} />
+            <Route path="/tree/:shareId" element={<SharedTreePage />} />
+            <Route path="/explore" element={<ExplorePage />} />
+            <Route path="/ar" element={<ARStudioPage />} />
+            <Route path="/ar/:shareId" element={<ARStudioPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }

@@ -363,6 +363,47 @@ const savedTreesSlice = createSlice({
       tree.updatedTs = Date.now();
       persistSavedTrees(state.trees);
     },
+    syncLinkedPersonalTree(state, action) {
+      const {
+        treeConfiguration,
+        decorations,
+        topper,
+        lighting,
+        themeId,
+        themeLabel,
+      } = action.payload || {};
+      const tree = state.trees.find(
+        (t) => t.linkedFromPersonal && t.ownerId === SIMULATED_CURRENT_USER.id
+      );
+      if (!tree) return;
+      if (treeConfiguration) {
+        tree.treeConfiguration = { ...tree.treeConfiguration, ...treeConfiguration };
+      }
+      if (Array.isArray(decorations)) {
+        tree.decorations = decorations.map((d, i) => ({
+          decorationId: d.decorationId || d.id || `dec-${Date.now()}-${i}`,
+          sharedTreeId: tree.sharedTreeId,
+          contributorId: d.contributorId || SIMULATED_CURRENT_USER.id,
+          contributorName: d.contributorName || SIMULATED_CURRENT_USER.name,
+          decorationType: d.decorationType || d.shape || 'bauble',
+          name: d.name || 'Ornament',
+          color: d.color || '#D92626',
+          position: d.position || [0, 1.5, 0],
+          rotation: d.rotation || [0, 0, 0],
+          scale: d.scale ?? 0.16,
+          metalness: d.metalness,
+          roughness: d.roughness,
+        }));
+      }
+      if (topper) tree.topper = { ...tree.topper, ...topper };
+      if (lighting) tree.lighting = { ...tree.lighting, ...lighting };
+      if (themeId) tree.themeId = themeId;
+      if (themeLabel) tree.themeLabel = themeLabel;
+      tree.lastUpdated = 'Just now';
+      tree.updatedAt = new Date().toISOString();
+      tree.updatedTs = Date.now();
+      persistSavedTrees(state.trees);
+    },
     addGroupMember(state, action) {
       const { sharedTreeId, member } = action.payload;
       const tree = state.trees.find((t) => t.sharedTreeId === sharedTreeId || t.id === sharedTreeId);
@@ -515,6 +556,7 @@ export const {
   updateOwnContribution,
   removeOwnContribution,
   updateSharedTreeConfig,
+  syncLinkedPersonalTree,
   addGroupMember,
   acceptInvitation,
   declineInvitation,

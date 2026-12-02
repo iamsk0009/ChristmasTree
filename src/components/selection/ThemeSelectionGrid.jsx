@@ -35,6 +35,7 @@ export default function ThemeSelectionGrid({ selectedThemeId, onSelectTheme }) {
                   src={theme.previewImage}
                   alt={theme.name}
                   loading="lazy"
+                  decoding="async"
                   className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-105"
                 />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#041412]/95 via-[#041412]/55 to-transparent" />

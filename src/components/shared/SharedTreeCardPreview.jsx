@@ -1,16 +1,20 @@
 import { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { useGLTF } from '@react-three/drei';
+import { OrbitControls, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   createBellGeometry,
   createCandyCaneGeometry,
+  createCandyCaneStripeTexture,
   createStarGeometry,
 } from '../canvas/ornamentGeometries';
+import TreeTopper from '../canvas/TreeTopper';
+import { getAdaptiveGraphicsProfile } from '../../utils/mobileGraphicsSettings';
+import cleanVillageBg from '../../assets/backgrounds/christmas-village 2.png';
 
-const MODEL_PATH = '/models/christmas-tree/christmas-tree.glb';
+// Optimized 2-mesh GLB (2.01 MiB, 146k tris) preserving normals, foliage & trunk customization
+const MODEL_PATH = '/models/christmas-tree/christmas-tree-ar.glb';
 const TARGET_TREE_HEIGHT = 4.3;
-const BULB_COUNT = 108;
 
 function attachSnowFrostShader(material, frostAmount) {
   if (material.userData?.snowShaderAttached) {
@@ -66,7 +70,7 @@ class PreviewErrorBoundary extends Component {
   }
 }
 
-function SharedPreviewLights({ treeHeight, maxRadius, lighting }) {
+function SharedPreviewLights({ treeHeight, maxRadius, lighting, bulbCount = 108 }) {
   const meshRef = useRef(null);
   const bulbGeo = useMemo(() => new THREE.SphereGeometry(0.044, 6, 6), []);
 
@@ -84,8 +88,8 @@ function SharedPreviewLights({ treeHeight, maxRadius, lighting }) {
     const minY = 0.68;
     const maxY = Math.max(minY + 1, treeHeight - 0.24);
 
-    for (let i = 0; i < BULB_COUNT; i += 1) {
-      const t = i / (BULB_COUNT - 1);
+    for (let i = 0; i < bulbCount; i += 1) {
+      const t = i / Math.max(1, bulbCount - 1);
       const y = THREE.MathUtils.lerp(minY, maxY, Math.pow(t, 0.92));
       const angle = i * 2.3999632;
       const r = Math.max(0.14, Math.pow(1 - t, 0.82) * maxRadius * 0.95);
@@ -100,12 +104,12 @@ function SharedPreviewLights({ treeHeight, maxRadius, lighting }) {
     }
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }, [treeHeight, maxRadius, lighting]);
+  }, [treeHeight, maxRadius, lighting, bulbCount]);
 
   if (!lighting?.enabled) return null;
 
   return (
-    <instancedMesh ref={meshRef} args={[bulbGeo, undefined, BULB_COUNT]}>
+    <instancedMesh ref={meshRef} args={[bulbGeo, undefined, bulbCount]}>
       <meshStandardMaterial
         color="#ffffff"
         emissive="#ffffff"
@@ -117,165 +121,207 @@ function SharedPreviewLights({ treeHeight, maxRadius, lighting }) {
 }
 
 function SharedPreviewDecorations({ decorations }) {
-  const geos = useMemo(
-    () => ({
+  const assets = useMemo(() => {
+    const caneStripeMap = createCandyCaneStripeTexture();
+    const colorMatCache = new Map();
+    const getColorMat = (key, factory) => {
+      if (!colorMatCache.has(key)) {
+        colorMatCache.set(key, factory());
+      }
+      return colorMatCache.get(key);
+    };
+    return {
       star: createStarGeometry(5, 0.48, 0.21, 0.1),
       bell: createBellGeometry(),
       cane: createCandyCaneGeometry(),
-    }),
-    []
-  );
+      caneStripeMap,
+      // Shared primitive geometries to avoid per-decoration GPU buffer allocations
+      giftBoxGeo: new THREE.BoxGeometry(0.85, 0.8, 0.85),
+      giftRibbonXGeo: new THREE.BoxGeometry(0.88, 0.82, 0.14),
+      giftRibbonZGeo: new THREE.BoxGeometry(0.14, 0.82, 0.88),
+      baubleSphereGeo: new THREE.SphereGeometry(0.5, 14, 14),
+      baubleCapGeo: new THREE.CylinderGeometry(0.11, 0.135, 0.12, 10),
+      bellClapperGeo: new THREE.SphereGeometry(0.115, 10, 10),
+      snowmanBodyGeo: new THREE.SphereGeometry(0.35, 14, 14),
+      snowmanHeadGeo: new THREE.SphereGeometry(0.25, 14, 14),
+      snowmanScarfGeo: new THREE.TorusGeometry(0.215, 0.048, 8, 16),
+      snowmanHatBrimGeo: new THREE.CylinderGeometry(0.23, 0.23, 0.04, 14),
+      snowmanHatTopGeo: new THREE.CylinderGeometry(0.15, 0.15, 0.18, 14),
+      snowmanEyeGeo: new THREE.SphereGeometry(0.032, 8, 8),
+      snowmanCarrotGeo: new THREE.ConeGeometry(0.035, 0.14, 10),
+      bowLoopGeo: new THREE.TorusGeometry(0.2, 0.07, 8, 16),
+      goldMat: new THREE.MeshStandardMaterial({ color: '#D6AD43', metalness: 0.75, roughness: 0.24 }),
+      crimsonMat: new THREE.MeshStandardMaterial({ color: '#DC2626', roughness: 0.48 }),
+      hatDarkMat: new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.72 }),
+      coalMat: new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.35 }),
+      carrotMat: new THREE.MeshStandardMaterial({ color: '#F97316', roughness: 0.52 }),
+      colorMatCache,
+      getColorMat,
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
-      geos.star.dispose();
-      geos.bell.dispose();
-      geos.cane.dispose();
+      assets.star.dispose();
+      assets.bell.dispose();
+      assets.cane.dispose();
+      assets.caneStripeMap?.dispose?.();
+      assets.giftBoxGeo.dispose();
+      assets.giftRibbonXGeo.dispose();
+      assets.giftRibbonZGeo.dispose();
+      assets.baubleSphereGeo.dispose();
+      assets.baubleCapGeo.dispose();
+      assets.bellClapperGeo.dispose();
+      assets.snowmanBodyGeo.dispose();
+      assets.snowmanHeadGeo.dispose();
+      assets.snowmanScarfGeo.dispose();
+      assets.snowmanHatBrimGeo.dispose();
+      assets.snowmanHatTopGeo.dispose();
+      assets.snowmanEyeGeo.dispose();
+      assets.snowmanCarrotGeo.dispose();
+      assets.bowLoopGeo.dispose();
+      assets.goldMat.dispose();
+      assets.crimsonMat.dispose();
+      assets.hatDarkMat.dispose();
+      assets.coalMat.dispose();
+      assets.carrotMat.dispose();
+      for (const mat of assets.colorMatCache.values()) {
+        mat.dispose?.();
+      }
+      assets.colorMatCache.clear();
     };
-  }, [geos]);
+  }, [assets]);
 
   if (!decorations || decorations.length === 0) return null;
 
   return (
     <group name="shared-tree-decorations">
-      {decorations.map((dec) => {
-        const shape = dec.decorationType || dec.type || 'bauble';
+      {decorations.map((dec, idx) => {
+        const shape = dec.decorationType || dec.shape || dec.type || 'bauble';
         const s = dec.scale ?? (shape === 'gift' ? 0.33 : 0.16);
         const pos = dec.position || [0, 1.5, 0.8];
         const rot = dec.rotation || [0, 0, 0];
+        const key = dec.decorationId || dec.id || `dec-${idx}`;
+        const c = dec.color || '#D92626';
 
         if (shape === 'gift') {
+          const giftMat = assets.getColorMat(`gift:${c}`, () =>
+            new THREE.MeshStandardMaterial({ color: c, roughness: 0.45 })
+          );
           return (
-            <group
-              key={dec.decorationId}
-              position={pos}
-              rotation={rot}
-              scale={s}
-            >
-              <mesh position={[0, 0.4, 0]}>
-                <boxGeometry args={[0.85, 0.8, 0.85]} />
-                <meshStandardMaterial color={dec.color} roughness={0.45} />
-              </mesh>
-              <mesh position={[0, 0.41, 0]}>
-                <boxGeometry args={[0.88, 0.82, 0.14]} />
-                <meshStandardMaterial color="#D6AD43" metalness={0.65} roughness={0.28} />
-              </mesh>
-              <mesh position={[0, 0.41, 0]}>
-                <boxGeometry args={[0.14, 0.82, 0.88]} />
-                <meshStandardMaterial color="#D6AD43" metalness={0.65} roughness={0.28} />
-              </mesh>
+            <group key={key} position={pos} rotation={rot} scale={s}>
+              <mesh position={[0, 0.4, 0]} geometry={assets.giftBoxGeo} material={giftMat} />
+              <mesh position={[0, 0.41, 0]} geometry={assets.giftRibbonXGeo} material={assets.goldMat} />
+              <mesh position={[0, 0.41, 0]} geometry={assets.giftRibbonZGeo} material={assets.goldMat} />
             </group>
           );
         }
 
         return (
-          <group
-            key={dec.decorationId}
-            position={pos}
-            rotation={rot}
-            scale={s}
-          >
+          <group key={key} position={pos} rotation={rot} scale={s}>
             {shape === 'bauble' && (
-              <mesh>
-                <sphereGeometry args={[0.5, 14, 14]} />
-                <meshStandardMaterial
-                  color={dec.color}
-                  metalness={0.75}
-                  roughness={0.18}
+              <group>
+                <mesh
+                  geometry={assets.baubleSphereGeo}
+                  material={assets.getColorMat(`bauble:${c}`, () =>
+                    new THREE.MeshStandardMaterial({ color: c, metalness: 0.75, roughness: 0.18 })
+                  )}
                 />
-              </mesh>
+                <mesh position={[0, 0.49, 0]} geometry={assets.baubleCapGeo} material={assets.goldMat} />
+              </group>
             )}
             {shape === 'bell' && (
-              <mesh geometry={geos.bell}>
-                <meshStandardMaterial
-                  color={dec.color}
-                  metalness={0.85}
-                  roughness={0.2}
+              <group>
+                <mesh
+                  geometry={assets.bell}
+                  material={assets.getColorMat(`bell:${c}`, () =>
+                    new THREE.MeshStandardMaterial({ color: c, metalness: 0.85, roughness: 0.2 })
+                  )}
                 />
-              </mesh>
+                <mesh position={[0, -0.46, 0]} geometry={assets.bellClapperGeo} material={assets.goldMat} />
+              </group>
             )}
             {shape === 'star' && (
-              <mesh geometry={geos.star}>
-                <meshStandardMaterial
-                  color={dec.color}
-                  metalness={0.78}
-                  roughness={0.18}
-                  emissive={dec.color}
-                  emissiveIntensity={0.32}
-                />
-              </mesh>
+              <mesh
+                geometry={assets.star}
+                material={assets.getColorMat(`star:${c}`, () =>
+                  new THREE.MeshStandardMaterial({
+                    color: c,
+                    metalness: 0.78,
+                    roughness: 0.18,
+                    emissive: c,
+                    emissiveIntensity: 0.32,
+                  })
+                )}
+              />
             )}
             {shape === 'candycane' && (
-              <mesh geometry={geos.cane}>
-                <meshStandardMaterial color={dec.color} roughness={0.35} />
-              </mesh>
+              <mesh
+                geometry={assets.cane}
+                material={assets.getColorMat(`cane:${assets.caneStripeMap ? 'stripe' : c}`, () =>
+                  new THREE.MeshStandardMaterial({
+                    color: assets.caneStripeMap ? '#FFFFFF' : dec.color || '#EF4444',
+                    map: assets.caneStripeMap || null,
+                    roughness: 0.32,
+                  })
+                )}
+              />
+            )}
+            {shape === 'snowman' && (
+              <group>
+                <mesh
+                  position={[0, -0.22, 0]}
+                  geometry={assets.snowmanBodyGeo}
+                  material={assets.getColorMat(`snowman:${dec.color || '#F8FAFC'}`, () =>
+                    new THREE.MeshStandardMaterial({
+                      color: dec.color || '#F8FAFC',
+                      roughness: 0.52,
+                      metalness: 0.04,
+                    })
+                  )}
+                />
+                <mesh
+                  position={[0, 0.2, 0]}
+                  geometry={assets.snowmanHeadGeo}
+                  material={assets.getColorMat(`snowman:${dec.color || '#F8FAFC'}`, () =>
+                    new THREE.MeshStandardMaterial({
+                      color: dec.color || '#F8FAFC',
+                      roughness: 0.52,
+                      metalness: 0.04,
+                    })
+                  )}
+                />
+                <mesh position={[0, 0.03, 0]} rotation={[Math.PI / 2, 0, 0]} geometry={assets.snowmanScarfGeo} material={assets.crimsonMat} />
+                <mesh position={[0, 0.42, 0]} geometry={assets.snowmanHatBrimGeo} material={assets.hatDarkMat} />
+                <mesh position={[0, 0.56, 0]} geometry={assets.snowmanHatTopGeo} material={assets.hatDarkMat} />
+                <mesh position={[-0.08, 0.25, 0.215]} geometry={assets.snowmanEyeGeo} material={assets.coalMat} />
+                <mesh position={[0.08, 0.25, 0.215]} geometry={assets.snowmanEyeGeo} material={assets.coalMat} />
+                <mesh position={[0, 0.19, 0.28]} rotation={[Math.PI / 2, 0, 0]} geometry={assets.snowmanCarrotGeo} material={assets.carrotMat} />
+              </group>
             )}
             {shape === 'bow' && (
               <group>
-                <mesh position={[-0.22, 0, 0]} rotation={[0, 0, 0.35]}>
-                  <torusGeometry args={[0.2, 0.07, 8, 16]} />
-                  <meshStandardMaterial color={dec.color} roughness={0.45} />
-                </mesh>
-                <mesh position={[0.22, 0, 0]} rotation={[0, 0, -0.35]}>
-                  <torusGeometry args={[0.2, 0.07, 8, 16]} />
-                  <meshStandardMaterial color={dec.color} roughness={0.45} />
-                </mesh>
+                <mesh
+                  position={[-0.22, 0, 0]}
+                  rotation={[0, 0, 0.35]}
+                  geometry={assets.bowLoopGeo}
+                  material={assets.getColorMat(`bow:${c}`, () =>
+                    new THREE.MeshStandardMaterial({ color: c, roughness: 0.45 })
+                  )}
+                />
+                <mesh
+                  position={[0.22, 0, 0]}
+                  rotation={[0, 0, -0.35]}
+                  geometry={assets.bowLoopGeo}
+                  material={assets.getColorMat(`bow:${c}`, () =>
+                    new THREE.MeshStandardMaterial({ color: c, roughness: 0.45 })
+                  )}
+                />
               </group>
             )}
           </group>
         );
       })}
-    </group>
-  );
-}
-
-function SharedPreviewTopper({ topper, crownY, widthScale }) {
-  const starGeo = useMemo(() => createStarGeometry(5, 0.32, 0.14, 0.07), []);
-  useEffect(() => () => starGeo.dispose(), [starGeo]);
-
-  if (!topper || topper.type === 'none') return null;
-  const invW = 1 / Math.max(widthScale, 0.5);
-  const s = topper.scale || 1;
-
-  return (
-    <group
-      position={[0, crownY + 0.15 * s, 0]}
-      scale={[s * invW, s, s * invW]}
-    >
-      {topper.type === 'golden-bow' ? (
-        <group>
-          <mesh position={[-0.11, 0.04, 0]} rotation={[0, 0, 0.4]}>
-            <torusGeometry args={[0.1, 0.032, 10, 20]} />
-            <meshStandardMaterial
-              color={topper.color}
-              metalness={0.75}
-              roughness={0.22}
-              emissive={topper.color}
-              emissiveIntensity={0.35}
-            />
-          </mesh>
-          <mesh position={[0.11, 0.04, 0]} rotation={[0, 0, -0.4]}>
-            <torusGeometry args={[0.1, 0.032, 10, 20]} />
-            <meshStandardMaterial
-              color={topper.color}
-              metalness={0.75}
-              roughness={0.22}
-              emissive={topper.color}
-              emissiveIntensity={0.35}
-            />
-          </mesh>
-        </group>
-      ) : (
-        <mesh geometry={starGeo}>
-          <meshStandardMaterial
-            color={topper.color}
-            metalness={0.85}
-            roughness={0.16}
-            emissive={topper.color}
-            emissiveIntensity={0.62}
-          />
-        </mesh>
-      )}
     </group>
   );
 }
@@ -286,15 +332,20 @@ function SharedTreeScene({
   topper,
   lighting,
   animateRotation,
+  isInView,
+  bulbCount,
 }) {
   const rotGroupRef = useRef(null);
   const { scene } = useGLTF(MODEL_PATH);
 
+  // Clone GLB once per component mount; apply config updates without re-cloning
   const prepared = useMemo(() => {
     const cloned = scene.clone(true);
     cloned.updateMatrixWorld(true);
 
     const clonedMaterials = [];
+    const foliageMaterials = [];
+    const trunkMaterials = [];
     const materialCloneCache = new Map();
     const trunkMeshes = [];
 
@@ -308,13 +359,17 @@ function SharedTreeScene({
           materialCloneCache.set(srcMat.uuid, matClone);
           clonedMaterials.push(matClone);
 
-          if (matClone.name === 'Material.001') {
-            if (treeConfiguration?.colorModified && matClone.color) {
-              matClone.color.set(treeConfiguration.foliageColor);
+          if (matClone.name === 'Foliage_AR' || matClone.name === 'Material.001') {
+            if (!matClone.userData.baseColor) {
+              matClone.userData.baseColor = matClone.color.clone();
             }
-            attachSnowFrostShader(matClone, treeConfiguration?.frostAmount || 0);
-          } else if (matClone.name === 'Material' && matClone.color) {
-            matClone.color.set(treeConfiguration?.trunkColor || '#4E3524');
+            attachSnowFrostShader(matClone, 0);
+            foliageMaterials.push(matClone);
+          } else if (matClone.name === 'Trunk_AR' || matClone.name === 'Material') {
+            if (!matClone.userData.baseColor) {
+              matClone.userData.baseColor = matClone.color.clone();
+            }
+            trunkMaterials.push(matClone);
           }
         }
         return materialCloneCache.get(srcMat.uuid);
@@ -322,8 +377,9 @@ function SharedTreeScene({
 
       obj.material = Array.isArray(obj.material) ? nextMats : nextMats[0];
       if (
+        obj.name === 'Trunk' ||
         obj.name === 'foglia 2.3462_Material_0' ||
-        nextMats.some((m) => m?.name === 'Material')
+        nextMats.some((m) => m?.name === 'Trunk_AR' || m?.name === 'Material')
       ) {
         trunkMeshes.push(obj);
       }
@@ -363,12 +419,46 @@ function SharedTreeScene({
     return {
       cloned,
       clonedMaterials,
+      foliageMaterials,
+      trunkMaterials,
+      trunkMeshes,
       normalizeScale,
       offset,
       crownY,
       maxRadius,
     };
-  }, [scene, treeConfiguration]);
+  }, [scene]);
+
+  // Apply tree customization changes in-place without re-cloning geometry
+  useEffect(() => {
+    const frost = treeConfiguration?.frostAmount ?? 0;
+    for (const mat of prepared.foliageMaterials) {
+      if (treeConfiguration?.colorModified && treeConfiguration?.foliageColor) {
+        mat.color.set(treeConfiguration.foliageColor);
+      } else if (mat.userData.baseColor) {
+        mat.color.copy(mat.userData.baseColor);
+      }
+      if (mat.userData?.uFrost) {
+        mat.userData.uFrost.value = frost;
+      }
+    }
+
+    for (const mat of prepared.trunkMaterials) {
+      if (
+        treeConfiguration?.trunkColorModified ||
+        (treeConfiguration?.trunkColor && treeConfiguration.trunkColor !== '#4E3524')
+      ) {
+        mat.color.set(treeConfiguration.trunkColor || '#4E3524');
+      } else if (mat.userData.baseColor) {
+        mat.color.copy(mat.userData.baseColor);
+      }
+    }
+
+    const showTrunk = treeConfiguration?.showTrunk !== false;
+    for (const trunk of prepared.trunkMeshes) {
+      trunk.visible = showTrunk;
+    }
+  }, [prepared, treeConfiguration]);
 
   useEffect(() => {
     return () => {
@@ -379,15 +469,20 @@ function SharedTreeScene({
   }, [prepared]);
 
   useFrame((_, delta) => {
-    if (!animateRotation || !rotGroupRef.current) return;
+    if (!animateRotation || !isInView || !rotGroupRef.current) return;
     rotGroupRef.current.rotation.y += delta * 0.18;
   });
 
   const s = treeConfiguration?.scale || 1;
   const w = treeConfiguration?.widthScale || 1;
+  const initialRotationY = treeConfiguration?.rotationY || 0;
 
   return (
-    <group ref={rotGroupRef} scale={[s * w, s, s * w]}>
+    <group
+      ref={rotGroupRef}
+      rotation={[0, initialRotationY, 0]}
+      scale={[s * w, s, s * w]}
+    >
       <group
         position={prepared.offset}
         scale={[
@@ -399,15 +494,16 @@ function SharedTreeScene({
         <primitive object={prepared.cloned} />
       </group>
 
-      <SharedPreviewTopper
-        topper={topper}
+      <TreeTopper
         crownY={prepared.crownY}
         widthScale={w}
+        topperOverride={topper}
       />
       <SharedPreviewLights
         treeHeight={prepared.crownY}
         maxRadius={prepared.maxRadius}
         lighting={lighting}
+        bulbCount={bulbCount}
       />
       <SharedPreviewDecorations decorations={decorations} />
     </group>
@@ -417,8 +513,8 @@ function SharedTreeScene({
 function SharedPreviewCamera() {
   const { camera } = useThree();
   useEffect(() => {
-    camera.position.set(0, 2.3, 6.9);
-    camera.lookAt(0, 2.05, 0);
+    camera.position.set(0, 2.45, 8.1);
+    camera.lookAt(0, 2.22, 0);
     camera.updateProjectionMatrix();
   }, [camera]);
   return null;
@@ -430,44 +526,82 @@ export default function SharedTreeCardPreview({
   wishDecorations = [],
   topper,
   lighting,
+  heightClassName = 'h-56',
+  enableOrbitControls = false,
 }) {
+  const graphics = useMemo(() => getAdaptiveGraphicsProfile(), []);
   const combinedDecorations = useMemo(
     () => [...(decorations || []), ...(wishDecorations || [])],
     [decorations, wishDecorations]
   );
   const containerRef = useRef(null);
+  const [isNearViewport, setIsNearViewport] = useState(false);
   const [isInView, setIsInView] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
 
   useEffect(() => {
-    setReducedMotion(
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    );
-    const el = containerRef.current;
-    if (!el) return undefined;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReducedMotion(mq.matches);
+    const onMqChange = (e) => setReducedMotion(e.matches);
+    mq.addEventListener?.('change', onMqChange);
 
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) setIsInView(true);
-      },
+    const el = containerRef.current;
+    if (!el) {
+      return () => mq.removeEventListener?.('change', onMqChange);
+    }
+
+    // Mount Canvas only while near viewport to prevent WebGL context exhaustion on long lists
+    const mountObserver = new IntersectionObserver(
+      ([entry]) => setIsNearViewport(entry.isIntersecting),
       { rootMargin: '250px' }
     );
-    observer.observe(el);
-    return () => observer.disconnect();
+    const viewObserver = new IntersectionObserver(
+      ([entry]) => setIsInView(entry.isIntersecting),
+      { threshold: 0.02 }
+    );
+    mountObserver.observe(el);
+    viewObserver.observe(el);
+    return () => {
+      mq.removeEventListener?.('change', onMqChange);
+      mountObserver.disconnect();
+      viewObserver.disconnect();
+    };
   }, []);
 
   const hasDecorations = combinedDecorations.length > 0;
+  const bulbCount = Math.min(108, graphics.maxFairyLights || 108);
 
   return (
     <div
       ref={containerRef}
-      className="relative h-56 w-full overflow-hidden bg-[radial-gradient(circle_at_50%_45%,rgba(23,107,56,0.18),#04120E_78%)]"
+      className={`relative ${heightClassName} w-full overflow-hidden bg-[#04120E]`}
     >
-      {isInView && (
+      <img
+        src={cleanVillageBg}
+        alt=""
+        aria-hidden="true"
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-bottom opacity-30"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_45%,rgba(23,107,56,0.16),rgba(4,18,14,0.78)_80%)]"
+      />
+      {isNearViewport && (
         <Canvas
-          dpr={[1, 1.5]}
-          camera={{ position: [0, 2.3, 6.9], fov: 38, near: 0.1, far: 40 }}
-          gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+          frameloop={isInView ? 'always' : 'demand'}
+          dpr={graphics.dpr}
+          camera={{ position: [0, 2.45, 8.1], fov: 38, near: 0.1, far: 40 }}
+          gl={{
+            alpha: true,
+            antialias: graphics.antialias,
+            powerPreference: 'high-performance',
+          }}
+          onCreated={({ gl }) => {
+            gl.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault(), false);
+          }}
         >
           <SharedPreviewCamera />
           <ambientLight intensity={0.78} color="#b8d8f8" />
@@ -483,20 +617,41 @@ export default function SharedTreeCardPreview({
                 topper={topper}
                 lighting={lighting}
                 animateRotation={!reducedMotion}
+                isInView={isInView}
+                bulbCount={bulbCount}
               />
             </Suspense>
           </PreviewErrorBoundary>
 
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.01, 0]}>
-            <circleGeometry args={[1.45, 24]} />
-            <meshBasicMaterial color="#031018" transparent opacity={0.25} />
-          </mesh>
+          {enableOrbitControls && (
+            <OrbitControls
+              makeDefault
+              enableDamping
+              dampingFactor={0.06}
+              enablePan={false}
+              target={[0, 2.05, 0]}
+              minDistance={4.2}
+              maxDistance={10.5}
+              minPolarAngle={0.25}
+              maxPolarAngle={Math.PI / 2 - 0.05}
+            />
+          )}
+
+          {lighting?.enabled && (
+            <pointLight
+              position={[0, 2.1, 1.8]}
+              intensity={0.55}
+              color={lighting.pointColor || lighting.color || '#ffd280'}
+              distance={6}
+              decay={2}
+            />
+          )}
         </Canvas>
       )}
 
       {!hasDecorations && (
-        <span className="pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 rounded-full border border-[#D6AD43]/25 bg-[#061812]/85 px-2.5 py-0.5 text-[9.5px] text-[#8BA399] backdrop-blur-sm">
-          Bare tree · 0 decorations yet
+        <span className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-[#D6AD43]/25 bg-[#04120E]/80 px-3 py-1 text-[10px] tracking-wider text-[#F5D78E]/80">
+          Ready for decorations
         </span>
       )}
     </div>

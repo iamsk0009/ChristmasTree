@@ -16,7 +16,7 @@ import { selectPublicSharedTrees } from '../features/savedTrees/savedTreesSlice'
 import TopNav from '../components/ui/TopNav';
 import LandingFooter from '../components/landing/LandingFooter';
 import ChristmasScene from '../components/canvas/ChristmasScene';
-import villageBg from '../assets/backgrounds/christmas-village.png';
+import villageBg from '../assets/backgrounds/christmas-village 2.png';
 
 const SharedTreeCardPreview = lazy(() =>
   import('../components/shared/SharedTreeCardPreview')
@@ -138,6 +138,7 @@ export default function ExplorePage() {
                     <SharedTreeCardPreview
                       treeConfiguration={tree.treeConfiguration}
                       decorations={tree.decorations}
+                      wishDecorations={tree.wishDecorations}
                       topper={tree.topper}
                       lighting={tree.lighting}
                     />

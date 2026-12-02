@@ -96,6 +96,15 @@ export default function SharedTreePage() {
     return Array.from(names);
   }, [tree]);
 
+  const handleSelectWishById = useCallback(
+    (wishId) => {
+      if (!isMember || !wishId) return;
+      const found = authorizedWishes.find((w) => w.id === wishId);
+      if (found) setSelectedWish(found);
+    },
+    [isMember, authorizedWishes]
+  );
+
   if (!tree) {
     return (
       <div className="flex min-h-dvh flex-col bg-[#041418] text-[#F7F3E9]">
@@ -148,15 +157,6 @@ export default function SharedTreePage() {
       })
     );
   };
-
-  const handleSelectWishById = useCallback(
-    (wishId) => {
-      if (!isMember || !wishId) return;
-      const found = authorizedWishes.find((w) => w.id === wishId);
-      if (found) setSelectedWish(found);
-    },
-    [isMember, authorizedWishes]
-  );
 
   return (
     <div className="relative flex min-h-dvh flex-col bg-[#041418] text-[#F7F3E9] lg:h-dvh lg:overflow-hidden">

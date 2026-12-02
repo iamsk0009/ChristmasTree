@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -11,6 +11,7 @@ import {
   MessageCircle,
   Plus,
   Sparkles,
+  TreePine,
   Users,
   X,
 } from 'lucide-react';
@@ -20,8 +21,10 @@ import {
   selectSavedTrees,
 } from '../../features/savedTrees/savedTreesSlice';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
-
-const SharedTreeCardPreview = lazy(() => import('./SharedTreeCardPreview'));
+import {
+  loadShareTreePreview,
+  subscribeToSharePreview,
+} from '../../services/sharePreviewService';
 
 export default function ShareTreePanel({
   isOpen,
@@ -39,7 +42,36 @@ export default function ShareTreePanel({
   const [copyStatus, setCopyStatus] = useState('idle'); // 'idle' | 'copied' | 'error'
   const [showToast, setShowToast] = useState(false);
   const [showAllMembers, setShowAllMembers] = useState(false);
+  const [previewEntry, setPreviewEntry] = useState(null);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(true);
   const toastTimerRef = useRef(null);
+
+  const previewKey =
+    sharedTree?.id || sharedTree?.sharedTreeId || 'personal-workspace';
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    let active = true;
+    setIsLoadingPreview(true);
+
+    loadShareTreePreview(previewKey).then((entry) => {
+      if (!active) return;
+      setPreviewEntry(entry);
+      setIsLoadingPreview(false);
+    });
+
+    const unsub = subscribeToSharePreview(previewKey, (entry) => {
+      if (active) {
+        setPreviewEntry(entry);
+        setIsLoadingPreview(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isOpen, previewKey]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -156,11 +188,18 @@ export default function ShareTreePanel({
     setIsCreating(true);
 
     const trimmedName = treeNameInput.trim() || 'My Christmas Tree';
+    const themeLabels = {
+      'classic-red': 'Classic Red & Gold',
+      'golden-glow': 'Golden Glow',
+      'winter-snow': 'Winter Snow',
+      'candy-land': 'Candy Land',
+    };
+    const resolvedThemeId = unlinkedPreviewConfig?.themeId || 'classic-red';
     dispatch(
       addSharedTree({
         groupName: trimmedName,
-        themeId: 'classic-red',
-        themeLabel: 'Classic Red & Gold',
+        themeId: resolvedThemeId,
+        themeLabel: themeLabels[resolvedThemeId] || 'Classic Red & Gold',
         visibility: 'private',
         treeConfiguration: unlinkedPreviewConfig?.treeConfiguration,
         decorations: unlinkedPreviewConfig?.decorations,
@@ -262,21 +301,34 @@ export default function ShareTreePanel({
 
         {/* Body */}
         <div className="grid grid-cols-1 gap-5 p-5 sm:p-6 md:grid-cols-12">
-          {/* Left: 3D Preview & Tree Metadata */}
+          {/* Left: Generated WebP Preview & Tree Metadata */}
           <div className="flex flex-col gap-3 md:col-span-5">
-            <div className="overflow-hidden rounded-2xl border border-[#D6AD43]/25 bg-[#061812]">
-              <Suspense
-                fallback={<div className="h-56 w-full bg-[#04120E]" />}
-              >
-                {previewConfig && (
-                  <SharedTreeCardPreview
-                    treeConfiguration={previewConfig.treeConfiguration}
-                    decorations={previewConfig.decorations}
-                    topper={previewConfig.topper}
-                    lighting={previewConfig.lighting}
-                  />
-                )}
-              </Suspense>
+            <div className="relative flex h-64 w-full items-center justify-center overflow-hidden rounded-2xl border border-[#D6AD43]/25 bg-[radial-gradient(circle_at_50%_45%,rgba(23,107,56,0.22),#04120E_78%)] p-1 sm:h-72">
+              {isLoadingPreview ? (
+                <div
+                  aria-hidden="true"
+                  className="h-44 w-36 animate-pulse rounded-2xl border border-[#FAF7F0]/10 bg-[#0A251D]/55"
+                />
+              ) : previewEntry?.url ? (
+                <img
+                  src={previewEntry.url}
+                  alt={`${sharedTree?.groupName || 'Personal'} Christmas tree preview`}
+                  width={previewEntry.width || 480}
+                  height={previewEntry.height || 560}
+                  loading="lazy"
+                  decoding="async"
+                  className="h-full w-full object-contain"
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-2 text-center">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#D6AD43]/35 bg-[#0B2D23]">
+                    <TreePine className="h-7 w-7 text-[#D6AD43]" />
+                  </div>
+                  <p className="max-w-[180px] text-[11px] text-[#9EB5AC]">
+                    Save your tree changes to generate a preview image.
+                  </p>
+                </div>
+              )}
             </div>
 
             {sharedTree ? (
