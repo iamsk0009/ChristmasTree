@@ -9,9 +9,10 @@ import {
   disposeObject3DResources,
 } from '../services/arExportService.js';
 import { createARError, normalizeARError } from '../utils/arErrors.js';
-import { useARHitTest } from '../hooks/useARHitTest.js';
-import { useARPlacement } from '../hooks/useARPlacement.js';
-import ARPlacementReticle from './ARPlacementReticle.jsx';
+import {
+  radiansToDegrees360,
+  useARPlacement,
+} from '../hooks/useARPlacement.js';
 import ARControls from './ARControls.jsx';
 
 const _camPos = new THREE.Vector3();
@@ -22,28 +23,21 @@ function XRSceneContent({
   customTreeGroup,
   baseHeightMeters,
   placedTree,
-  placementMode,
+  isRemoved,
   liveTransformRef,
-  hitPoseRef,
-  initHitTest,
-  updateHitTest,
-  cancelHitTest,
   onInitCameraPreview,
-  onTrackingChange,
   onSessionError,
   onExposeRenderer,
   onDiagnosticsUpdate,
   modelLoadMs,
 }) {
   const { gl, scene, camera } = useThree();
-  const lastValidRef = useRef(null);
   const placedGroupRef = useRef(null);
   const previewInitRef = useRef(false);
   const diagRef = useRef({
     frames: 0,
     lastReportTs: performance.now(),
     xrMsSum: 0,
-    hitMsSum: 0,
   });
 
   useEffect(() => {
@@ -60,7 +54,6 @@ function XRSceneContent({
         gl.xr.setReferenceSpaceType?.('local');
         await gl.xr.setSession(xrSession);
         if (cancelled) return;
-        await initHitTest(xrSession);
       } catch (err) {
         if (!cancelled) {
           onSessionError?.(normalizeARError(err, AR_ERROR_CODES.UNSUPPORTED_DEVICE));
@@ -72,15 +65,14 @@ function XRSceneContent({
 
     return () => {
       cancelled = true;
-      cancelHitTest();
     };
-  }, [xrSession, gl, initHitTest, cancelHitTest, onSessionError]);
+  }, [xrSession, gl, onSessionError]);
 
-  useFrame((_, __, xrFrame) => {
+  useFrame(() => {
     const frameStart = performance.now();
 
-    // Initialize instant camera-relative preview once when model is ready
-    if (customTreeGroup && !previewInitRef.current && placementMode === 'none') {
+    // Initialize camera-relative virtual preview once when model finishes loading
+    if (customTreeGroup && !previewInitRef.current && !isRemoved) {
       previewInitRef.current = true;
       camera.getWorldPosition(_camPos);
       camera.getWorldDirection(_camForward);
@@ -107,24 +99,10 @@ function XRSceneContent({
       placedGroupRef.current.scale.set(s, s, s);
     }
 
-    let hitMs = 0;
-    if (xrSession && xrFrame) {
-      const hitStart = performance.now();
-      const pose = updateHitTest(xrFrame);
-      hitMs = performance.now() - hitStart;
-
-      const isValid = Boolean(pose?.valid);
-      if (lastValidRef.current !== isValid) {
-        lastValidRef.current = isValid;
-        onTrackingChange?.(isValid);
-      }
-    }
-
     const frameMs = performance.now() - frameStart;
     const d = diagRef.current;
     d.frames += 1;
     d.xrMsSum += frameMs;
-    d.hitMsSum += hitMs;
 
     const now = performance.now();
     const elapsed = now - d.lastReportTs;
@@ -132,7 +110,6 @@ function XRSceneContent({
       onDiagnosticsUpdate?.({
         fps: Math.round((d.frames * 1000) / elapsed),
         xrFrameMs: Number((d.xrMsSum / d.frames).toFixed(2)),
-        hitTestMs: Number((d.hitMsSum / d.frames).toFixed(2)),
         modelLoadMs: Math.round(modelLoadMs || 0),
         triangles: gl.info?.render?.triangles || 0,
         drawCalls: gl.info?.render?.calls || 0,
@@ -140,7 +117,6 @@ function XRSceneContent({
       });
       d.frames = 0;
       d.xrMsSum = 0;
-      d.hitMsSum = 0;
       d.lastReportTs = now;
     }
   });
@@ -155,12 +131,7 @@ function XRSceneContent({
       <ambientLight intensity={1.05} color="#fff9f0" />
       <directionalLight position={[2.5, 5, 3]} intensity={1.5} color="#fffaf0" />
 
-      <ARPlacementReticle
-        hitPoseRef={hitPoseRef}
-        visible={placementMode !== 'surface_placed'}
-      />
-
-      {placedTree && customTreeGroup && (
+      {!isRemoved && placedTree && customTreeGroup && (
         <group
           ref={placedGroupRef}
           position={placedTree.position}
@@ -184,7 +155,6 @@ export default function AndroidWebXR({
   const rendererRef = useRef(null);
   const onExitRef = useRef(onExit);
   const lastNotifiedKeyRef = useRef(null);
-  const hasHadSurfaceRef = useRef(false);
   const notifSeqRef = useRef(0);
 
   useEffect(() => {
@@ -199,9 +169,8 @@ export default function AndroidWebXR({
     serializedConfig?.targetHeightMeters || 1.8
   );
   const [statusState, setStatusState] = useState(
-    initialSession ? 'scanning' : 'initializing'
+    initialSession ? 'ready' : 'initializing'
   );
-  const [isSurfaceDetected, setIsSurfaceDetected] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
   const [notification, setNotification] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
@@ -216,7 +185,7 @@ export default function AndroidWebXR({
       message,
       variant: options.variant || 'info',
       persistent: Boolean(options.persistent),
-      durationMs: options.durationMs || 3500,
+      durationMs: options.durationMs || 3200,
     });
   }, []);
 
@@ -224,21 +193,21 @@ export default function AndroidWebXR({
     setNotification((prev) => (prev?.id === id ? null : prev));
   }, []);
 
-  const { hitPoseRef, initHitTest, updateHitTest, cancelHitTest } = useARHitTest();
   const {
     placedTree,
-    placementMode,
+    isRemoved,
     liveTransformRef,
     transformMode,
     setTransformMode,
     initCameraPreview,
-    placeAtPose,
-    enterManualPlacement,
-    confirmManualPlacement,
+    setSizePercent,
+    setRotationDegrees,
     resetPosition,
     resetRotation,
     resetScale,
+    resetAll,
     removeTree,
+    restoreTree,
     handleTouchStart,
     handleTouchMove,
     handleTouchEnd,
@@ -248,7 +217,6 @@ export default function AndroidWebXR({
   });
 
   const endSessionSafely = useCallback(async () => {
-    cancelHitTest();
     const session = xrSessionRef.current;
     xrSessionRef.current = null;
     setXrSession(null);
@@ -259,9 +227,9 @@ export default function AndroidWebXR({
         // Already ended
       }
     }
-  }, [cancelHitTest]);
+  }, []);
 
-  // Load optimized AR GLB (~2.01 MiB, 146k tris) and assemble customized tree once
+  // Load optimized AR GLB (~2.01 MiB, 146k tris) once
   useEffect(() => {
     let cancelled = false;
     let builtGroup = null;
@@ -310,34 +278,6 @@ export default function AndroidWebXR({
     };
   }, [serializedConfig, notify]);
 
-  // Timed scanning & no-surface-found guidance while waiting for first surface
-  useEffect(() => {
-    if (isLoadingTree || !xrSession || isSurfaceDetected || placementMode !== 'preview') {
-      return undefined;
-    }
-    const scanTimer = window.setTimeout(() => {
-      notify('scanning', 'Move your phone slowly to find a floor or table.', {
-        variant: 'scanning',
-        durationMs: 3600,
-      });
-    }, 3400);
-
-    const noSurfaceTimer = window.setTimeout(() => {
-      if (!hasHadSurfaceRef.current) {
-        notify(
-          'no_surface',
-          'No surface found yet. You can still place your tree manually.',
-          { variant: 'info', durationMs: 4500 }
-        );
-      }
-    }, 8500);
-
-    return () => {
-      window.clearTimeout(scanTimer);
-      window.clearTimeout(noSurfaceTimer);
-    };
-  }, [isLoadingTree, xrSession, isSurfaceDetected, placementMode, notify]);
-
   // Attach lifecycle listeners to the user-activated XRSession and clean up on unmount
   useEffect(() => {
     const session = initialSession;
@@ -350,10 +290,9 @@ export default function AndroidWebXR({
     let mounted = true;
     xrSessionRef.current = session;
     setXrSession(session);
-    setStatusState('scanning');
+    setStatusState('ready');
 
     const handleSessionEnd = () => {
-      cancelHitTest();
       xrSessionRef.current = null;
       if (mounted) {
         setXrSession(null);
@@ -365,7 +304,7 @@ export default function AndroidWebXR({
       setStatusState((prev) => {
         if (prev === 'error') return prev;
         if (session.visibilityState === 'visible-blurred') return 'interrupted';
-        if (session.visibilityState === 'visible') return 'scanning';
+        if (session.visibilityState === 'visible') return 'ready';
         return prev;
       });
     };
@@ -379,129 +318,111 @@ export default function AndroidWebXR({
       session.removeEventListener('visibilitychange', handleVisibilityChange);
       endSessionSafely();
     };
-  }, [initialSession, cancelHitTest, endSessionSafely]);
+  }, [initialSession, endSessionSafely]);
 
-  const handleAnchorToSurface = useCallback(() => {
-    if (!hitPoseRef.current?.valid) {
-      notify(
-        'no_surface_tap',
-        'No surface found yet. You can still place your tree manually.',
-        { variant: 'warning', force: true }
-      );
-      return false;
-    }
-    const ok = placeAtPose(hitPoseRef.current);
-    if (ok) {
-      notify('surface_placed', 'Your tree is placed! 🎄', {
-        variant: 'success',
-        force: true,
-      });
-    }
-    return ok;
-  }, [hitPoseRef, placeAtPose, notify]);
-
-  // Unified tap-to-place handler via WebXR 'select' during preview
-  useEffect(() => {
-    if (!xrSession) return undefined;
-    const onSelect = () => {
-      if (placementMode !== 'preview' && placementMode !== 'removed') return;
-      if (isLoadingTree || !customTreeGroup) {
-        notify('model_loading', 'Preparing your Christmas tree...', {
-          variant: 'loading',
-          force: true,
-        });
-        return;
-      }
-      handleAnchorToSurface();
-    };
-    xrSession.addEventListener('select', onSelect);
-    return () => xrSession.removeEventListener('select', onSelect);
-  }, [
-    xrSession,
-    placementMode,
-    isLoadingTree,
-    customTreeGroup,
-    handleAnchorToSurface,
-    notify,
-  ]);
-
-  const handleEnterManual = useCallback(() => {
-    enterManualPlacement();
-    notify(
-      'manual_selected',
-      'Manual placement enabled. Position your tree in front of you.',
-      { variant: 'manual', force: true }
-    );
-  }, [enterManualPlacement, notify]);
-
-  const handleConfirmManual = useCallback(() => {
-    confirmManualPlacement();
-    notify(
-      'manual_confirmed',
-      'Tree preview placed. Surface anchoring is not active.',
-      { variant: 'info', force: true }
-    );
-  }, [confirmManualPlacement, notify]);
-
-  const handleTrackingChange = useCallback(
-    (isValid) => {
-      setIsSurfaceDetected(isValid);
-      if (isValid) {
-        const firstSurface = !hasHadSurfaceRef.current;
-        hasHadSurfaceRef.current = true;
-        setStatusState((prev) => {
-          if (prev === 'error' || prev === 'interrupted') return prev;
-          if (prev === 'tracking_lost') {
-            notify('tracking_restored', 'Tracking restored!', {
-              variant: 'success',
-            });
-          } else if (firstSurface && placementMode !== 'surface_placed') {
-            notify(
-              'surface_detected',
-              'Surface found! Tap to place your tree.',
-              { variant: 'ready' }
-            );
-          }
-          return 'ready';
-        });
-      } else {
-        setStatusState((prev) => {
-          if (prev === 'error' || prev === 'interrupted') return prev;
-          if (prev === 'ready') {
-            notify('tracking_lost', 'Tracking paused. Move your phone slowly.', {
-              variant: 'warning',
-            });
-            return 'tracking_lost';
-          }
-          return prev;
-        });
-      }
-    },
-    [notify, placementMode]
-  );
-
-  const handleSessionError = useCallback(
-    (err) => {
-      setStatusState('error');
-      setErrorMessage(normalizeARError(err).message);
-    },
-    []
-  );
+  const handleSessionError = useCallback((err) => {
+    setStatusState('error');
+    setErrorMessage(normalizeARError(err).message);
+  }, []);
 
   const handleExposeRenderer = useCallback((r) => {
     rendererRef.current = r;
   }, []);
 
-  const handleCaptureSnapshot = useCallback(() => {
-    const ctx = rendererRef.current;
-    if (!ctx?.gl?.domElement) {
-      notify('snapshot_err', '3D renderer not ready for snapshot.', {
-        variant: 'warning',
+  const handleSelectMode = useCallback(
+    (mode) => {
+      setTransformMode(mode);
+      if (mode === 'move') {
+        notify('mode_move', 'Drag to move your tree.', {
+          variant: 'info',
+          force: true,
+        });
+      } else if (mode === 'rotate') {
+        notify('mode_rotate', 'Twist to rotate your tree.', {
+          variant: 'info',
+          force: true,
+        });
+      } else if (mode === 'scale') {
+        notify('mode_scale', 'Pinch to resize your tree.', {
+          variant: 'info',
+          force: true,
+        });
+      }
+    },
+    [setTransformMode, notify]
+  );
+
+  const onGestureTouchEnd = useCallback(() => {
+    const changed = handleTouchEnd();
+    if (changed === 'move') {
+      notify('pos_updated', 'Tree position updated.', {
+        variant: 'success',
         force: true,
       });
-      return;
+    } else if (changed === 'scale') {
+      notify('size_updated', 'Tree size updated.', {
+        variant: 'success',
+        force: true,
+      });
+    } else if (changed === 'rotate') {
+      notify('rot_updated', 'Tree rotation updated.', {
+        variant: 'success',
+        force: true,
+      });
     }
+  }, [handleTouchEnd, notify]);
 
+  const handleResetPosition = useCallback(() => {
+    resetPosition();
+    notify('reset_ok', 'Tree reset successfully.', {
+      variant: 'success',
+      force: true,
+    });
+  }, [resetPosition, notify]);
+
+  const handleResetRotation = useCallback(() => {
+    resetRotation();
+    notify('reset_ok', 'Tree reset successfully.', {
+      variant: 'success',
+      force: true,
+    });
+  }, [resetRotation, notify]);
+
+  const handleResetScale = useCallback(() => {
+    resetScale();
+    notify('reset_ok', 'Tree reset successfully.', {
+      variant: 'success',
+      force: true,
+    });
+  }, [resetScale, notify]);
+
+  const handleResetAll = useCallback(() => {
+    resetAll();
+    notify('reset_ok', 'Tree reset successfully.', {
+      variant: 'success',
+      force: true,
+    });
+  }, [resetAll, notify]);
+
+  const handleRemoveTree = useCallback(() => {
+    removeTree();
+    notify('tree_removed', 'Tree removed.', {
+      variant: 'info',
+      force: true,
+    });
+  }, [removeTree, notify]);
+
+  const handleRestoreTree = useCallback(() => {
+    restoreTree();
+    notify('tree_restored', 'Tree restored.', {
+      variant: 'success',
+      force: true,
+    });
+  }, [restoreTree, notify]);
+
+  const handleCaptureSnapshot = useCallback(() => {
+    const ctx = rendererRef.current;
+    if (!ctx?.gl?.domElement) return;
     try {
       ctx.gl.render(ctx.scene, ctx.camera);
       const dataUrl = ctx.gl.domElement.toDataURL('image/png');
@@ -509,18 +430,10 @@ export default function AndroidWebXR({
       link.href = dataUrl;
       link.download = 'christmas-tree-ar-3d.png';
       link.click();
-      notify(
-        'snapshot_ok',
-        'Saved 3D tree PNG (browser WebXR excludes camera feed).',
-        { variant: 'info', durationMs: 4500, force: true }
-      );
     } catch {
-      notify('snapshot_err', 'Unable to capture snapshot on this device.', {
-        variant: 'warning',
-        force: true,
-      });
+      // Ignore snapshot errors on restricted devices
     }
-  }, [notify]);
+  }, []);
 
   const handleExit = async () => {
     await endSessionSafely();
@@ -529,90 +442,64 @@ export default function AndroidWebXR({
 
   let statusLabel = isLoadingTree
     ? 'Preparing your Christmas tree...'
-    : 'Tree preview active · Scanning for surface';
-  if (placementMode === 'surface_placed') {
-    statusLabel = 'Your tree is placed! 🎄';
-  } else if (placementMode === 'manual_editing') {
-    statusLabel = 'Manual placement · Drag to position tree';
-  } else if (placementMode === 'manual_placed') {
-    statusLabel = 'Manual preview placed';
-  } else if (statusState === 'ready' && isSurfaceDetected) {
-    statusLabel = 'Surface found — tap to place tree';
-  } else if (statusState === 'tracking_lost') {
-    statusLabel = 'Tracking paused — move phone slowly';
-  } else if (statusState === 'interrupted') {
+    : isRemoved
+      ? 'Tree removed'
+      : 'AR Camera Preview';
+  if (statusState === 'interrupted') {
     statusLabel = 'AR session paused';
   } else if (statusState === 'error') {
     statusLabel = 'AR unavailable';
   }
 
-  // Enable touch gesture backdrop whenever the tree is visible (preview, manual, or surface-anchored)
-  const enableTouchGestures = Boolean(placedTree);
-
-  const touchTapRef = useRef({ x: 0, y: 0, moved: false, multi: false });
-
-  const onGestureTouchStart = (e) => {
-    if (e.touches?.length === 1) {
-      touchTapRef.current = {
-        x: e.touches[0].clientX,
-        y: e.touches[0].clientY,
-        moved: false,
-        multi: false,
-      };
-    } else {
-      touchTapRef.current.multi = true;
-    }
-    handleTouchStart(e);
-  };
-
-  const onGestureTouchMove = (e) => {
-    if (e.touches?.length === 1 && !touchTapRef.current.moved) {
-      const dx = e.touches[0].clientX - touchTapRef.current.x;
-      const dy = e.touches[0].clientY - touchTapRef.current.y;
-      if (Math.hypot(dx, dy) >= 6) touchTapRef.current.moved = true;
-    }
-    handleTouchMove(e, hitPoseRef.current);
-  };
-
-  const onGestureTouchEnd = () => {
-    const wasTap = !touchTapRef.current.moved && !touchTapRef.current.multi;
-    handleTouchEnd();
-    if (wasTap && placementMode === 'preview') {
-      handleAnchorToSurface();
-    }
-  };
+  const sizePercent = placedTree?.sizePercent ?? 100;
+  const rotationDeg = radiansToDegrees360(
+    placedTree?.rotationY ?? serializedConfig?.tree?.rotationY ?? 0
+  );
 
   const overlayUI = (
     <>
-      {enableTouchGestures && (
+      {!isRemoved && Boolean(placedTree) && (
         <div
           className="pointer-events-auto fixed inset-0 z-10 touch-none"
-          onTouchStart={onGestureTouchStart}
-          onTouchMove={onGestureTouchMove}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
           onTouchEnd={onGestureTouchEnd}
-          onTouchCancel={handleTouchEnd}
+          onTouchCancel={onGestureTouchEnd}
         />
       )}
       <ARControls
-        isPlaced={Boolean(placedTree)}
-        placementMode={placementMode}
-        isSurfaceDetected={isSurfaceDetected}
+        isTreeVisible={!isRemoved && Boolean(placedTree)}
+        isRemoved={isRemoved}
         transformMode={transformMode}
-        onChangeMode={setTransformMode}
-        onEnterManualPlacement={handleEnterManual}
-        onConfirmManualPlacement={handleConfirmManual}
-        onAnchorToSurface={handleAnchorToSurface}
-        onResetPosition={() => resetPosition(hitPoseRef.current)}
-        onResetRotation={resetRotation}
-        onResetScale={resetScale}
-        onRemoveTree={removeTree}
+        sizePercent={sizePercent}
+        rotationDeg={rotationDeg}
+        onChangeMode={handleSelectMode}
+        onChangeSizePercent={setSizePercent}
+        onCommitSizePercent={() =>
+          notify('size_updated', 'Tree size updated.', {
+            variant: 'success',
+            force: true,
+          })
+        }
+        onChangeRotationDeg={setRotationDegrees}
+        onCommitRotationDeg={() =>
+          notify('rot_updated', 'Tree rotation updated.', {
+            variant: 'success',
+            force: true,
+          })
+        }
+        onResetPosition={handleResetPosition}
+        onResetRotation={handleResetRotation}
+        onResetScale={handleResetScale}
+        onResetAll={handleResetAll}
+        onRemoveTree={handleRemoveTree}
+        onRestoreTree={handleRestoreTree}
         onCaptureSnapshot={handleCaptureSnapshot}
         onExitAR={handleExit}
         statusMessage={statusLabel}
         notification={notification}
         onDismissNotification={dismissNotification}
         errorMessage={errorMessage}
-        heightMeters={placedTree?.heightMeters || baseHeightMeters}
         diagnostics={diagnostics}
       />
     </>
@@ -636,14 +523,9 @@ export default function AndroidWebXR({
           customTreeGroup={customTreeGroup}
           baseHeightMeters={baseHeightMeters}
           placedTree={placedTree}
-          placementMode={placementMode}
+          isRemoved={isRemoved}
           liveTransformRef={liveTransformRef}
-          hitPoseRef={hitPoseRef}
-          initHitTest={initHitTest}
-          updateHitTest={updateHitTest}
-          cancelHitTest={cancelHitTest}
           onInitCameraPreview={initCameraPreview}
-          onTrackingChange={handleTrackingChange}
           onSessionError={handleSessionError}
           onDiagnosticsUpdate={setDiagnostics}
           modelLoadMs={modelLoadMs}

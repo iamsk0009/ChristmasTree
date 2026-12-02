@@ -267,7 +267,6 @@ export default function ARStudioPage() {
 
     try {
       const sessionInit = {
-        requiredFeatures: ['hit-test'],
         optionalFeatures: ['dom-overlay', 'local-floor'],
       };
       if (xrOverlayRef.current) {

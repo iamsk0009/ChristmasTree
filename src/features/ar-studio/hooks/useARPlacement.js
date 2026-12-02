@@ -1,10 +1,16 @@
 import { useCallback, useRef, useState } from 'react';
-import {
-  AR_DEFAULT_HEIGHT_METERS,
-  AR_MAX_HEIGHT_METERS,
-  AR_MIN_HEIGHT_METERS,
-} from '../constants/arConstants.js';
+import { AR_DEFAULT_HEIGHT_METERS } from '../constants/arConstants.js';
 import { clampARHeightMeters } from '../utils/arScale.js';
+
+export const MIN_AR_SIZE_PERCENT = 25;
+export const DEFAULT_AR_SIZE_PERCENT = 100;
+export const MAX_AR_SIZE_PERCENT = 200;
+
+export function clampSizePercent(percent) {
+  const num = Number(percent);
+  if (!Number.isFinite(num)) return DEFAULT_AR_SIZE_PERCENT;
+  return Math.min(MAX_AR_SIZE_PERCENT, Math.max(MIN_AR_SIZE_PERCENT, Math.round(num)));
+}
 
 export function computeTouchDistance(t1, t2) {
   return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
@@ -21,136 +27,156 @@ export function normalizeAngleDelta(delta) {
   return d;
 }
 
-export function computePinchHeight(
-  startHeight,
-  startDist,
-  currentDist,
-  minMeters = AR_MIN_HEIGHT_METERS,
-  maxMeters = AR_MAX_HEIGHT_METERS
-) {
+export function radiansToDegrees360(rad) {
+  const deg = Math.round(((Number(rad) || 0) * 180) / Math.PI);
+  return ((deg % 360) + 360) % 360;
+}
+
+export function degreesToRadians(deg) {
+  return ((Number(deg) || 0) * Math.PI) / 180;
+}
+
+export function computePinchSizePercent(startPercent, startDist, currentDist) {
   if (!Number.isFinite(startDist) || startDist <= 0 || !Number.isFinite(currentDist)) {
-    return clampARHeightMeters(startHeight);
+    return clampSizePercent(startPercent);
   }
-  const scaled = startHeight * (currentDist / startDist);
-  return Math.min(maxMeters, Math.max(minMeters, scaled));
+  return clampSizePercent(startPercent * (currentDist / startDist));
 }
 
 /**
- * Manages placed AR tree transform (position, rotationY, heightMeters),
- * placement modes ('none' | 'preview' | 'manual_editing' | 'manual_placed' | 'surface_placed' | 'removed'),
- * and touch gestures (one-finger move/rotate/scale, two-finger pinch scale & twist rotate).
+ * Manages camera-relative AR tree preview transform (position, rotationY, sizePercent/heightMeters),
+ * sliders, reset/remove/restore actions, and touch gestures (drag move, pinch size, two-finger twist).
  */
 export function useARPlacement({
   defaultHeightMeters = AR_DEFAULT_HEIGHT_METERS,
   initialRotationY = 0,
 } = {}) {
-  const [placedTree, setPlacedTree] = useState(null); // { position, rotationY, heightMeters }
-  const [placementMode, setPlacementMode] = useState('none');
+  const baseHeight = clampARHeightMeters(defaultHeightMeters);
+  const [placedTree, setPlacedTree] = useState(null); // { position, rotationY, sizePercent, heightMeters }
+  const [isRemoved, setIsRemoved] = useState(false);
   const [transformMode, setTransformMode] = useState('move'); // 'move' | 'rotate' | 'scale'
   const liveTransformRef = useRef(null);
-  const anchorPosRef = useRef(null);
-  const previewPosRef = useRef(null);
+  const previewPosRef = useRef([0, -0.95, -2.5]);
   const gestureRef = useRef(null);
+
+  const buildTransform = useCallback(
+    (position, rotationY, sizePercent) => {
+      const pct = clampSizePercent(sizePercent);
+      return {
+        position: [...position],
+        rotationY,
+        sizePercent: pct,
+        heightMeters: Number(((baseHeight * pct) / 100).toFixed(3)),
+      };
+    },
+    [baseHeight]
+  );
 
   const initCameraPreview = useCallback(
     (previewPosition) => {
       if (!Array.isArray(previewPosition) || previewPosition.length !== 3) {
         return false;
       }
-      const pos = [...previewPosition];
-      previewPosRef.current = pos;
-      const next = {
-        position: pos,
-        rotationY: initialRotationY,
-        heightMeters: clampARHeightMeters(defaultHeightMeters),
-      };
+      previewPosRef.current = [...previewPosition];
+      const next = buildTransform(
+        previewPosition,
+        initialRotationY,
+        DEFAULT_AR_SIZE_PERCENT
+      );
       liveTransformRef.current = next;
       setPlacedTree(next);
-      setPlacementMode('preview');
+      setIsRemoved(false);
       return true;
     },
-    [defaultHeightMeters, initialRotationY]
+    [buildTransform, initialRotationY]
   );
 
-  const placeAtPose = useCallback(
-    (hitPose) => {
-      if (!hitPose?.valid || !Array.isArray(hitPose.position)) return false;
-      const pos = [...hitPose.position];
-      anchorPosRef.current = pos;
+  const setSizePercent = useCallback(
+    (percent) => {
       const curr = liveTransformRef.current;
-      const next = {
-        position: pos,
-        rotationY: curr?.rotationY ?? initialRotationY,
-        heightMeters: clampARHeightMeters(
-          curr?.heightMeters ?? defaultHeightMeters
-        ),
-      };
+      if (!curr) return;
+      const next = buildTransform(curr.position, curr.rotationY, percent);
       liveTransformRef.current = next;
       setPlacedTree(next);
-      setPlacementMode('surface_placed');
-      return true;
     },
-    [defaultHeightMeters, initialRotationY]
+    [buildTransform]
   );
 
-  const enterManualPlacement = useCallback(() => {
-    setPlacementMode('manual_editing');
-    setTransformMode('move');
-  }, []);
-
-  const confirmManualPlacement = useCallback(() => {
-    if (liveTransformRef.current) {
-      setPlacedTree({ ...liveTransformRef.current });
-    }
-    setPlacementMode('manual_placed');
-  }, []);
-
-  const resetPosition = useCallback(
-    (hitPose = null) => {
-      setPlacedTree((prev) => {
-        if (!prev) return prev;
-        let targetPos = prev.position;
-        if (placementMode === 'surface_placed') {
-          targetPos =
-            hitPose?.valid && Array.isArray(hitPose.position)
-              ? [...hitPose.position]
-              : anchorPosRef.current || prev.position;
-        } else if (previewPosRef.current) {
-          targetPos = [...previewPosRef.current];
-        }
-        const next = { ...prev, position: targetPos };
-        liveTransformRef.current = next;
-        return next;
-      });
+  const setRotationDegrees = useCallback(
+    (deg) => {
+      const curr = liveTransformRef.current;
+      if (!curr) return;
+      const next = buildTransform(
+        curr.position,
+        degreesToRadians(deg),
+        curr.sizePercent
+      );
+      liveTransformRef.current = next;
+      setPlacedTree(next);
     },
-    [placementMode]
+    [buildTransform]
   );
+
+  const resetPosition = useCallback(() => {
+    const curr = liveTransformRef.current;
+    if (!curr) return;
+    const next = buildTransform(
+      previewPosRef.current,
+      curr.rotationY,
+      curr.sizePercent
+    );
+    liveTransformRef.current = next;
+    setPlacedTree(next);
+  }, [buildTransform]);
 
   const resetRotation = useCallback(() => {
-    setPlacedTree((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, rotationY: initialRotationY };
-      liveTransformRef.current = next;
-      return next;
-    });
-  }, [initialRotationY]);
+    const curr = liveTransformRef.current;
+    if (!curr) return;
+    const next = buildTransform(curr.position, initialRotationY, curr.sizePercent);
+    liveTransformRef.current = next;
+    setPlacedTree(next);
+  }, [buildTransform, initialRotationY]);
 
   const resetScale = useCallback(() => {
-    setPlacedTree((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, heightMeters: clampARHeightMeters(defaultHeightMeters) };
-      liveTransformRef.current = next;
-      return next;
-    });
-  }, [defaultHeightMeters]);
+    const curr = liveTransformRef.current;
+    if (!curr) return;
+    const next = buildTransform(
+      curr.position,
+      curr.rotationY,
+      DEFAULT_AR_SIZE_PERCENT
+    );
+    liveTransformRef.current = next;
+    setPlacedTree(next);
+  }, [buildTransform]);
+
+  const resetAll = useCallback(() => {
+    const next = buildTransform(
+      previewPosRef.current,
+      initialRotationY,
+      DEFAULT_AR_SIZE_PERCENT
+    );
+    liveTransformRef.current = next;
+    setPlacedTree(next);
+    setIsRemoved(false);
+  }, [buildTransform, initialRotationY]);
 
   const removeTree = useCallback(() => {
     liveTransformRef.current = null;
-    anchorPosRef.current = null;
     setPlacedTree(null);
-    setPlacementMode('removed');
+    setIsRemoved(true);
     gestureRef.current = null;
   }, []);
+
+  const restoreTree = useCallback(() => {
+    const next = buildTransform(
+      previewPosRef.current,
+      initialRotationY,
+      DEFAULT_AR_SIZE_PERCENT
+    );
+    liveTransformRef.current = next;
+    setPlacedTree(next);
+    setIsRemoved(false);
+  }, [buildTransform, initialRotationY]);
 
   const handleTouchStart = useCallback(
     (e) => {
@@ -160,18 +186,22 @@ export function useARPlacement({
       if (e.touches.length === 1) {
         gestureRef.current = {
           type: transformMode,
+          moved: false,
           startX: e.touches[0].clientX,
           startY: e.touches[0].clientY,
           startPosition: [...curr.position],
           startRotationY: curr.rotationY,
-          startHeight: curr.heightMeters,
+          startSizePercent: curr.sizePercent,
         };
       } else if (e.touches.length === 2) {
         gestureRef.current = {
           type: 'pinch_rotate',
+          moved: false,
+          sizeChanged: false,
+          rotChanged: false,
           startDist: computeTouchDistance(e.touches[0], e.touches[1]),
           startAngle: computeTouchAngle(e.touches[0], e.touches[1]),
-          startHeight: curr.heightMeters,
+          startSizePercent: curr.sizePercent,
           startRotationY: curr.rotationY,
         };
       }
@@ -180,7 +210,7 @@ export function useARPlacement({
   );
 
   const handleTouchMove = useCallback(
-    (e, hitPose = null) => {
+    (e) => {
       const g = gestureRef.current;
       const curr = liveTransformRef.current;
       if (!g || !curr || !e.touches) return;
@@ -188,13 +218,25 @@ export function useARPlacement({
       if (e.touches.length === 2 && g.type === 'pinch_rotate') {
         const dist = computeTouchDistance(e.touches[0], e.touches[1]);
         const angle = computeTouchAngle(e.touches[0], e.touches[1]);
-        const nextHeight = computePinchHeight(g.startHeight, g.startDist, dist);
+        const nextPct = computePinchSizePercent(
+          g.startSizePercent,
+          g.startDist,
+          dist
+        );
         const angleDelta = normalizeAngleDelta(angle - g.startAngle);
-        liveTransformRef.current = {
-          ...curr,
-          heightMeters: nextHeight,
-          rotationY: g.startRotationY - angleDelta,
-        };
+        if (Math.abs(dist - g.startDist) > 4) {
+          g.moved = true;
+          g.sizeChanged = true;
+        }
+        if (Math.abs(angleDelta) > 0.03) {
+          g.moved = true;
+          g.rotChanged = true;
+        }
+        liveTransformRef.current = buildTransform(
+          curr.position,
+          g.startRotationY - angleDelta,
+          nextPct
+        );
         return;
       }
 
@@ -202,59 +244,63 @@ export function useARPlacement({
         const dx = e.touches[0].clientX - g.startX;
         const dy = e.touches[0].clientY - g.startY;
         if (Math.hypot(dx, dy) < 6) return;
+        g.moved = true;
 
         if (g.type === 'move') {
-          if (
-            placementMode === 'surface_placed' &&
-            hitPose?.valid &&
-            Array.isArray(hitPose.position)
-          ) {
-            liveTransformRef.current = { ...curr, position: [...hitPose.position] };
-          } else {
-            // Virtual/manual move works without a surface hit-test
-            liveTransformRef.current = {
-              ...curr,
-              position: [
-                g.startPosition[0] + dx * 0.0035,
-                g.startPosition[1] - dy * 0.0025,
-                g.startPosition[2],
-              ],
-            };
-          }
-        } else if (g.type === 'rotate') {
-          liveTransformRef.current = { ...curr, rotationY: g.startRotationY + dx * 0.008 };
-        } else if (g.type === 'scale') {
           liveTransformRef.current = {
             ...curr,
-            heightMeters: clampARHeightMeters(g.startHeight - dy * 0.004),
+            position: [
+              g.startPosition[0] + dx * 0.004,
+              g.startPosition[1] - dy * 0.004,
+              g.startPosition[2],
+            ],
           };
+        } else if (g.type === 'rotate') {
+          liveTransformRef.current = {
+            ...curr,
+            rotationY: g.startRotationY + dx * 0.01,
+          };
+        } else if (g.type === 'scale') {
+          const nextPct = clampSizePercent(g.startSizePercent - dy * 0.35);
+          liveTransformRef.current = buildTransform(
+            curr.position,
+            curr.rotationY,
+            nextPct
+          );
         }
       }
     },
-    [placementMode]
+    [buildTransform]
   );
 
   const handleTouchEnd = useCallback(() => {
+    const g = gestureRef.current;
     gestureRef.current = null;
     if (liveTransformRef.current) {
       setPlacedTree({ ...liveTransformRef.current });
     }
+    if (!g?.moved) return null;
+    if (g.type === 'pinch_rotate') {
+      return g.sizeChanged ? 'scale' : g.rotChanged ? 'rotate' : null;
+    }
+    return g.type;
   }, []);
 
   return {
     placedTree,
-    placementMode,
+    isRemoved,
     liveTransformRef,
     transformMode,
     setTransformMode,
     initCameraPreview,
-    placeAtPose,
-    enterManualPlacement,
-    confirmManualPlacement,
+    setSizePercent,
+    setRotationDegrees,
     resetPosition,
     resetRotation,
     resetScale,
+    resetAll,
     removeTree,
+    restoreTree,
     handleTouchStart,
     handleTouchMove,
     handleTouchEnd,
