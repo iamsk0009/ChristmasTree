@@ -6,6 +6,8 @@ import environmentReducer from '../features/environment/environmentSlice';
 import configuratorReducer from '../features/configurator/configuratorSlice';
 import savedTreesReducer from '../features/savedTrees/savedTreesSlice';
 import wishesReducer from '../features/wishes/wishesSlice';
+import authReducer from '../features/auth/authSlice';
+import personalTreesReducer from '../features/personalTrees/personalTreesSlice';
 import { withPersonalHistory } from '../features/history/personalHistory';
 
 const appReducer = combineReducers({
@@ -16,6 +18,8 @@ const appReducer = combineReducers({
   configurator: configuratorReducer,
   savedTrees: savedTreesReducer,
   wishes: wishesReducer,
+  auth: authReducer,
+  personalTrees: personalTreesReducer,
 });
 
 export const store = configureStore({

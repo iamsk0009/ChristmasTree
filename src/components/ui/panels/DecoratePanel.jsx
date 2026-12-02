@@ -37,6 +37,10 @@ import { setActiveSection } from '../../../features/configurator/configuratorSli
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { DECOR_CATEGORIES, ORNAMENT_ITEMS } from '../../../data/decorationCatalog';
+import {
+  countDecorationType,
+  MAX_ORNAMENTS_PER_TYPE,
+} from '../../../utils/contributionRules';
 
 const SHAPE_ICONS = {
   bauble: Circle,
@@ -216,16 +220,25 @@ export default function DecoratePanel({
         {filteredCatalog.map((item) => {
           const active = activeCatalogId === item.id;
           const Icon = SHAPE_ICONS[item.shape] || Sparkles;
+          const treeItems = isSharedMode ? sharedTree.decorations || [] : personalItems;
+          const usedCount = countDecorationType(treeItems, item.id);
+          const atTypeLimit = usedCount >= MAX_ORNAMENTS_PER_TYPE;
+          const isDisabled = hasUsedSharedSlot || atTypeLimit;
           return (
             <button
               key={item.id}
               type="button"
-              disabled={hasUsedSharedSlot}
+              disabled={isDisabled}
+              title={
+                atTypeLimit
+                  ? `Maximum ${MAX_ORNAMENTS_PER_TYPE} of ${item.name} reached`
+                  : `${usedCount}/${MAX_ORNAMENTS_PER_TYPE} placed`
+              }
               onClick={() => {
                 dispatch(setActiveSection('decorate'));
                 dispatch(setActiveCatalogId(item.id));
               }}
-              className={`flex min-h-[42px] items-center gap-2 rounded-xl border p-2 text-left transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
+              className={`flex min-h-[46px] items-center gap-2 rounded-xl border p-2 text-left transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
                 active
                   ? 'border-[#D6AD43] bg-[#D6AD43]/15 text-[#F7F3E9]'
                   : 'border-[#F7F3E9]/10 bg-[#051816]/80 text-[#8BA399] hover:border-[#D6AD43]/40 hover:text-[#F7F3E9]'
@@ -237,8 +250,17 @@ export default function DecoratePanel({
               >
                 <Icon className="h-3.5 w-3.5" style={{ color: item.defaultColor }} />
               </span>
-              <span className="truncate text-[10.5px] font-medium">
-                {item.name}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[10.5px] font-medium">
+                  {item.name}
+                </span>
+                <span
+                  className={`block text-[9px] ${
+                    atTypeLimit ? 'text-[#FDA4AF]' : 'text-[#8BA399]/80'
+                  }`}
+                >
+                  {atTypeLimit ? 'Limit 5/5' : `${usedCount}/${MAX_ORNAMENTS_PER_TYPE}`}
+                </span>
               </span>
             </button>
           );

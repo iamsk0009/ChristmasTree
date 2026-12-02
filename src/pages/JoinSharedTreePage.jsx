@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -10,15 +10,18 @@ import {
   Sparkles,
   TreePine,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../app/hooks';
 import {
   acceptInvitation,
   addGroupMember,
+  declineInvitation,
   selectPendingInvitations,
   selectSavedTrees,
   setActiveSharedTree,
 } from '../features/savedTrees/savedTreesSlice';
+import { selectCurrentUser } from '../features/auth/authSlice';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import TopNav from '../components/ui/TopNav';
 import villageBg from '../assets/backgrounds/christmas-village 2.png';
@@ -36,7 +39,13 @@ export default function JoinSharedTreePage() {
 
   const trees = useAppSelector(selectSavedTrees);
   const pendingInvitations = useAppSelector(selectPendingInvitations);
+  const authUser = useAppSelector(selectCurrentUser);
+  const currentUser = authUser || SIMULATED_CURRENT_USER;
   const [joinedNow, setJoinedNow] = useState(false);
+  const [declinedNow, setDeclinedNow] = useState(false);
+  const navTimerRef = useRef(null);
+
+  useEffect(() => () => clearTimeout(navTimerRef.current), []);
 
   const tree = useMemo(
     () =>
@@ -48,33 +57,57 @@ export default function JoinSharedTreePage() {
 
   const isAlreadyMember = useMemo(() => {
     if (!tree) return false;
-    if (tree.ownerId === SIMULATED_CURRENT_USER.id) return true;
-    return (tree.members || []).some((m) => m.id === SIMULATED_CURRENT_USER.id);
-  }, [tree]);
+    if (tree.ownerId === currentUser.id) return true;
+    return (tree.members || []).some((m) => m.id === currentUser.id);
+  }, [tree, currentUser.id]);
 
-  const matchingPendingInvite = useMemo(() => {
-    if (!tree) return null;
-    if (inviteEmail) {
-      return (
-        pendingInvitations.find(
-          (inv) =>
-            inv.sharedTreeId === tree.sharedTreeId &&
-            inv.email.toLowerCase() === inviteEmail.trim().toLowerCase() &&
-            inv.status === 'pending'
-        ) || null
-      );
-    }
-    return null;
+  const matchingInviteRecord = useMemo(() => {
+    if (!tree || !inviteEmail) return null;
+    return (
+      pendingInvitations.find(
+        (inv) =>
+          inv.sharedTreeId === tree.sharedTreeId &&
+          inv.email.toLowerCase() === inviteEmail.trim().toLowerCase()
+      ) || null
+    );
   }, [tree, pendingInvitations, inviteEmail]);
 
+  const matchingPendingInvite =
+    matchingInviteRecord?.status === 'pending' ? matchingInviteRecord : null;
+
+  const invitationStatus = useMemo(() => {
+    if (!tree) return 'invalid';
+    if (isAlreadyMember) return 'already_member';
+    if (matchingInviteRecord) {
+      if (matchingInviteRecord.status === 'declined') return 'declined';
+      if (matchingInviteRecord.status === 'revoked') return 'not_authorized';
+      if (
+        matchingInviteRecord.expiresAt &&
+        new Date(matchingInviteRecord.expiresAt).getTime() < Date.now()
+      ) {
+        return 'expired';
+      }
+      if (
+        inviteEmail &&
+        currentUser.email &&
+        currentUser.email.toLowerCase() !== inviteEmail.trim().toLowerCase()
+      ) {
+        return 'not_authorized';
+      }
+      if (matchingInviteRecord.status === 'accepted') return 'accepted';
+      return 'pending';
+    }
+    return 'open';
+  }, [tree, isAlreadyMember, matchingInviteRecord, inviteEmail, currentUser.email]);
+
   const handleJoinTree = () => {
-    if (!tree) return;
+    if (!tree || invitationStatus === 'declined' || invitationStatus === 'expired' || invitationStatus === 'not_authorized') return;
     dispatch(
       addGroupMember({
         sharedTreeId: tree.sharedTreeId,
         member: {
-          id: SIMULATED_CURRENT_USER.id,
-          name: SIMULATED_CURRENT_USER.name,
+          id: currentUser.id,
+          name: currentUser.name,
           role: 'member',
         },
       })
@@ -85,17 +118,24 @@ export default function JoinSharedTreePage() {
           sharedTreeId: tree.sharedTreeId,
           email: matchingPendingInvite?.email || inviteEmail,
           member: {
-            id: SIMULATED_CURRENT_USER.id,
-            name: SIMULATED_CURRENT_USER.name,
+            id: currentUser.id,
+            name: currentUser.name,
           },
         })
       );
     }
     dispatch(setActiveSharedTree(tree.id));
     setJoinedNow(true);
-    setTimeout(() => {
+    clearTimeout(navTimerRef.current);
+    navTimerRef.current = setTimeout(() => {
       navigate(`/create?sharedTreeId=${encodeURIComponent(tree.id)}`);
     }, 450);
+  };
+
+  const handleDeclineInvite = () => {
+    if (!matchingPendingInvite) return;
+    dispatch(declineInvitation(matchingPendingInvite.id));
+    setDeclinedNow(true);
   };
 
   const handleOpenTree = () => {
@@ -232,7 +272,22 @@ export default function JoinSharedTreePage() {
                     <CheckCircle2 className="h-4 w-4" />
                     Joined! Opening shared workspace...
                   </div>
-                ) : isAlreadyMember ? (
+                ) : declinedNow || invitationStatus === 'declined' ? (
+                  <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#F7F3E9]/15 bg-white/5 p-3.5 text-xs text-[#8BA399]">
+                    <XCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                    <span>This invitation was declined.</span>
+                  </div>
+                ) : invitationStatus === 'expired' ? (
+                  <div className="flex items-center justify-center gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                    <span>This invitation link has expired. Ask the owner for a new invite.</span>
+                  </div>
+                ) : invitationStatus === 'not_authorized' ? (
+                  <div className="flex items-center justify-center gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/10 p-3.5 text-xs text-rose-200">
+                    <Lock className="h-4 w-4 shrink-0 text-rose-400" />
+                    <span>You are not authorized for this invitation (revoked or email mismatch).</span>
+                  </div>
+                ) : isAlreadyMember || invitationStatus === 'accepted' ? (
                   <>
                     <div className="flex items-center gap-2 text-xs text-emerald-300">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -249,15 +304,26 @@ export default function JoinSharedTreePage() {
                     </button>
                   </>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={handleJoinTree}
-                    className="flex w-full items-center justify-center gap-2 rounded-full bg-[#D6AD43] py-3 text-xs font-semibold text-[#061812] shadow-lg transition-colors hover:bg-[#E7C66E]"
-                  >
-                    <Users className="h-4 w-4" />
-                    Join {tree.groupName}
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleJoinTree}
+                      className="flex w-full items-center justify-center gap-2 rounded-full bg-[#D6AD43] py-3 text-xs font-semibold text-[#061812] shadow-lg transition-colors hover:bg-[#E7C66E]"
+                    >
+                      <Users className="h-4 w-4" />
+                      Join {tree.groupName}
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                    {matchingPendingInvite && (
+                      <button
+                        type="button"
+                        onClick={handleDeclineInvite}
+                        className="flex w-full items-center justify-center gap-2 rounded-full border border-[#F7F3E9]/15 py-2.5 text-xs font-medium text-[#8BA399] transition-colors hover:border-rose-400/40 hover:text-rose-300"
+                      >
+                        Decline Invitation
+                      </button>
+                    )}
+                  </>
                 )}
 
                 <Link

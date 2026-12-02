@@ -4,6 +4,7 @@ import {
   Eye,
   Heart,
   Lock,
+  LogIn,
   RotateCcw,
   Sparkles,
   TreePine,
@@ -12,8 +13,13 @@ import {
 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../app/hooks';
 import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../features/auth/authSlice';
+import {
   removeWishOrnament,
   selectSavedTrees,
+  setActiveSharedTree,
 } from '../features/savedTrees/savedTreesSlice';
 import {
   deleteWish,
@@ -44,11 +50,20 @@ export default function SharedTreePage() {
     [trees, shareId]
   );
 
-  const currentUser = SIMULATED_CURRENT_USER;
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const authUser = useAppSelector(selectCurrentUser);
+  const currentUser = authUser || { id: null, name: 'Guest' };
   const isMember = useMemo(
-    () => canViewTreeWishes(tree, currentUser.id),
-    [tree, currentUser.id]
+    () => Boolean(isAuthenticated && canViewTreeWishes(tree, currentUser.id)),
+    [isAuthenticated, tree, currentUser.id]
   );
+  const hasUsedContributionSlot = useMemo(() => {
+    if (!tree || !isAuthenticated || !currentUser.id) return false;
+    const used = Array.isArray(tree.usedContributionUserIds)
+      ? tree.usedContributionUserIds
+      : tree.contributors || [];
+    return used.includes(currentUser.id) || (tree.contributors || []).includes(currentUser.id);
+  }, [tree, isAuthenticated, currentUser.id]);
 
   const selectAuthorizedWishes = useMemo(makeSelectAuthorizedTreeWishes, []);
   const authorizedWishes = useAppSelector((state) =>
@@ -224,7 +239,9 @@ export default function SharedTreePage() {
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[#D6AD43]/30 bg-[#D6AD43]/10 px-3 py-1 text-[11px] font-medium text-[#F5D78E]">
                   <Heart className="h-3 w-3 text-[#D6AD43]" />
-                  {wishCount} {wishCount === 1 ? 'Wish' : 'Wishes'}
+                  {isMember
+                    ? `${wishCount} ${wishCount === 1 ? 'Wish' : 'Wishes'}`
+                    : 'Members-Only Wishes'}
                 </span>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F7F3E9]/12 bg-white/5 px-3 py-1 text-[11px] text-[#F7F3E9]/85">
                   <Users className="h-3 w-3 text-[#D6AD43]" />
@@ -232,24 +249,68 @@ export default function SharedTreePage() {
                 </span>
               </div>
 
-              {/* Primary & Secondary Actions */}
-              <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
+              {/* Primary Decorate CTA */}
+              <div className="mt-4">
+                {!isAuthenticated ? (
+                  <Link
+                    to="/login"
+                    state={{
+                      from: `/create?sharedTreeId=${encodeURIComponent(tree.shareId || tree.id)}`,
+                      authRequired: true,
+                    }}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D6AD43] to-[#E6C35C] px-4 py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+                  >
+                    <LogIn className="h-4 w-4" />
+                    Sign In to Decorate
+                  </Link>
+                ) : !isMember ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/join/${tree.shareId || tree.id}`)}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D6AD43] to-[#E6C35C] px-4 py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    Join Tree
+                  </button>
+                ) : !hasUsedContributionSlot ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dispatch(setActiveSharedTree(tree.id));
+                      navigate(
+                        `/create?sharedTreeId=${encodeURIComponent(tree.shareId || tree.id)}`
+                      );
+                    }}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D6AD43] to-[#E6C35C] px-4 py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Decorate This Tree
+                  </button>
+                ) : (
+                  <div className="rounded-xl border border-[#D6AD43]/30 bg-[#D6AD43]/10 px-3.5 py-2.5 text-xs leading-relaxed text-[#F5D78E]">
+                    You&apos;ve already decorated this tree! Invite friends to add theirs.
+                  </div>
+                )}
+              </div>
+
+              {/* Secondary Actions */}
+              <div className="mt-2.5 flex flex-col gap-2.5 sm:flex-row">
                 {isMember ? (
                   <button
                     type="button"
                     onClick={handleOpenCreateWish}
-                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D6AD43] to-[#E6C35C] px-4 py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl border border-[#D6AD43]/40 bg-[#D6AD43]/15 px-4 py-2.5 text-xs font-semibold text-[#F5D78E] transition-colors hover:bg-[#D6AD43]/25"
                   >
-                    <Heart className="h-4 w-4" />
+                    <Heart className="h-4 w-4 text-[#D6AD43]" />
                     Leave a Wish
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => navigate(`/join/${tree.shareId || tree.id}`)}
-                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#D6AD43] to-[#E6C35C] px-4 py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl border border-[#D6AD43]/40 bg-[#D6AD43]/15 px-4 py-2.5 text-xs font-semibold text-[#F5D78E] transition-colors hover:bg-[#D6AD43]/25"
                   >
-                    <UserPlus className="h-4 w-4" />
+                    <UserPlus className="h-4 w-4 text-[#D6AD43]" />
                     Join Group to Leave a Wish
                   </button>
                 )}
@@ -288,7 +349,7 @@ export default function SharedTreePage() {
             <div>
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-[#D6AD43]">
-                  Christmas Wishes ({wishCount})
+                  {isMember ? `Christmas Wishes (${wishCount})` : 'Christmas Wishes'}
                 </h2>
                 <span className="text-[10.5px] text-[#8BA399]">
                   Reveals Dec 25

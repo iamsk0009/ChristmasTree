@@ -7,6 +7,8 @@ import {
   revokeInvitation,
   selectPendingInvitations,
 } from '../../features/savedTrees/savedTreesSlice';
+import { selectCurrentUser } from '../../features/auth/authSlice';
+import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 import SharedGroupMembers from '../shared/SharedGroupMembers';
 import CreateTreePanel from './panels/CreateTreePanel';
 import ThemePanel from './panels/ThemePanel';
@@ -86,6 +88,9 @@ export default function CustomizationPanel({
     );
   }, [activeSection]);
 
+  const activeUser = useAppSelector(selectCurrentUser);
+  const actorId = activeUser?.id || SIMULATED_CURRENT_USER.id;
+
   const renderPanel = () => {
     if (activeSection === 'tree') {
       return <CreateTreePanel onCollapse={onCollapse} sharedTree={sharedTree} />;
@@ -155,7 +160,7 @@ export default function CustomizationPanel({
               <SharedGroupMembers
                 sharedTree={sharedTree}
                 pendingInvitations={pendingInvitations}
-                onRevokeInvitation={(id) => dispatch(revokeInvitation(id))}
+                onRevokeInvitation={(id) => dispatch(revokeInvitation({ id, actorId }))}
                 compact
               />
             </div>

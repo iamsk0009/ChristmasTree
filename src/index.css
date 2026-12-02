@@ -115,9 +115,38 @@
   animation: wish-ornament-float 3.6s ease-in-out infinite;
 }
 
+@keyframes auth-snow-fall {
+  0% {
+    transform: translate3d(0, -10px, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.7;
+  }
+  85% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(12px, 105vh, 0);
+    opacity: 0;
+  }
+}
+
+.auth-card-enter {
+  animation: wish-popup-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.auth-snow-dot {
+  animation-name: auth-snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wish-popup-enter,
-  .wish-ornament-float {
+  .wish-ornament-float,
+  .auth-card-enter,
+  .auth-snow-dot {
     animation: none !important;
   }
 }

@@ -22,16 +22,22 @@ import {
   addGroupContribution,
   addSharedTree,
   deleteSharedTree,
+  duplicateSharedTree,
+  renameSharedTree,
   selectSavedTrees,
   setActiveSharedTree,
   toggleTreeVisibility,
 } from '../features/savedTrees/savedTreesSlice';
+import { selectCurrentUser } from '../features/auth/authSlice';
+import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { setEnvironmentPreset } from '../features/environment/environmentSlice';
 import { setTreeColor } from '../features/tree/treeSlice';
 import villageBg from '../assets/backgrounds/christmas-village 2.png';
 import TopNav from '../components/ui/TopNav';
+import FestiveToast from '../components/ui/FestiveToast';
 import LandingFooter from '../components/landing/LandingFooter';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
+import PersonalCloudTreesSection from '../components/personal/PersonalCloudTreesSection';
 
 const SharedTreeCardPreview = lazy(() =>
   import('../components/shared/SharedTreeCardPreview')
@@ -42,14 +48,21 @@ export default function MySharedTreesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const trees = useAppSelector(selectSavedTrees);
+  const authUser = useAppSelector(selectCurrentUser);
+  const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
+  const currentUserName = authUser?.name || SIMULATED_CURRENT_USER.name;
 
+  const [roleFilter, setRoleFilter] = useState('all'); // 'all' | 'created' | 'decorated' | 'joined'
   const [filter, setFilter] = useState('all'); // 'all' | 'private' | 'public'
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('recent'); // 'recent' | 'friends' | 'name'
   const [openMenuId, setOpenMenuId] = useState(null);
   const [shareTargetId, setShareTargetId] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
+  const [festiveToast, setFestiveToast] = useState(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState(null); // { id, name }
+  const [deleteTarget, setDeleteTarget] = useState(null); // { id, groupName }
   const toastTimerRef = useRef(null);
 
   useEffect(() => () => clearTimeout(toastTimerRef.current), []);
@@ -70,32 +83,62 @@ export default function MySharedTreesPage() {
   const [newThemeId, setNewThemeId] = useState('classic-red');
   const [newVisibility, setNewVisibility] = useState('private');
 
+  // Only trees owned, decorated, or joined by the current user (exclude unrelated seeded trees)
+  const userTrees = useMemo(() => {
+    return trees.filter((t) => {
+      const isOwner = t.ownerId === currentUserId;
+      const isContributor = (t.contributors || []).includes(currentUserId);
+      const isMember = (t.members || []).some((m) => m.id === currentUserId);
+      return isOwner || isContributor || isMember;
+    });
+  }, [trees, currentUserId]);
+
   const stats = useMemo(() => {
-    const totalTrees = trees.length;
-    const totalFriends = trees.reduce(
-      (acc, t) => acc + (t.contributors?.length || 0),
-      0
-    );
-    const totalDecorations = trees.reduce(
-      (acc, t) => acc + (t.decorations?.length || 0),
-      0
-    );
-    const publishedCount = trees.filter((t) => t.published).length;
-    const privateCount = trees.filter((t) => t.visibility === 'private').length;
-    const publicCount = trees.filter((t) => t.visibility === 'public').length;
+    const totalTrees = userTrees.length;
+    const createdCount = userTrees.filter((t) => t.ownerId === currentUserId).length;
+    const decoratedCount = userTrees.filter((t) =>
+      (t.contributors || []).includes(currentUserId)
+    ).length;
+    const joinedNotDecoratedCount = userTrees.filter((t) => {
+      const isOwner = t.ownerId === currentUserId;
+      const isContributor = (t.contributors || []).includes(currentUserId);
+      const isMember = (t.members || []).some((m) => m.id === currentUserId);
+      return !isOwner && isMember && !isContributor;
+    }).length;
+
+    const uniqueFriends = new Set();
+    let totalDecorations = 0;
+    for (const t of userTrees) {
+      totalDecorations += t.decorations?.length || 0;
+      (t.contributors || []).forEach((id) => uniqueFriends.add(id));
+    }
+
+    const publicCount = userTrees.filter((t) => t.visibility === 'public').length;
+    const privateCount = userTrees.filter((t) => t.visibility === 'private').length;
     return {
       totalTrees,
-      totalFriends,
+      createdCount,
+      decoratedCount,
+      joinedNotDecoratedCount,
+      totalFriends: uniqueFriends.size,
       totalDecorations,
-      publishedCount,
+      publishedCount: publicCount,
       privateCount,
       publicCount,
     };
-  }, [trees]);
+  }, [userTrees, currentUserId]);
 
   const filteredTrees = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = trees.filter((t) => {
+    const list = userTrees.filter((t) => {
+      const isOwner = t.ownerId === currentUserId;
+      const isContributor = (t.contributors || []).includes(currentUserId);
+      const isMember = (t.members || []).some((m) => m.id === currentUserId);
+
+      if (roleFilter === 'created' && !isOwner) return false;
+      if (roleFilter === 'decorated' && !isContributor) return false;
+      if (roleFilter === 'joined' && (isOwner || !isMember || isContributor)) return false;
+
       if (filter !== 'all' && t.visibility !== filter) return false;
       if (
         q &&
@@ -117,7 +160,7 @@ export default function MySharedTreesPage() {
       return [...list].sort((a, b) => a.groupName.localeCompare(b.groupName));
     }
     return [...list].sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0));
-  }, [trees, filter, searchQuery, sortBy]);
+  }, [userTrees, currentUserId, roleFilter, filter, searchQuery, sortBy]);
 
   const showToast = (msg) => {
     setToastMsg(msg);
@@ -172,6 +215,7 @@ export default function MySharedTreesPage() {
       'classic-red': 'Classic Red & Gold',
       'winter-snow': 'Frosted Silver',
       'golden-glow': 'Elegant Gold',
+      'candy-land': 'Candy Land',
     };
     dispatch(
       addSharedTree({
@@ -183,7 +227,11 @@ export default function MySharedTreesPage() {
     );
     setNewGroupName('');
     setCreateModalOpen(false);
-    showToast('Shared tree created (0 decorations yet)');
+    setFestiveToast({
+      title: 'Your Christmas tree is ready!',
+      message:
+        'Your tree has been created! Add your decoration and invite friends to make it magical together. 🎄',
+    });
   };
 
   return (
@@ -272,6 +320,8 @@ export default function MySharedTreesPage() {
 
       {/* Main Groups Grid Section */}
       <main className="mx-auto max-w-7xl px-5 py-10 sm:px-8 sm:py-12">
+        <PersonalCloudTreesSection />
+
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div>
             <h2 className="font-editorial text-2xl font-semibold text-[#F7F3E9] sm:text-3xl">
@@ -283,6 +333,29 @@ export default function MySharedTreesPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {/* User Category Tabs */}
+            <div className="flex flex-wrap items-center rounded-full border border-[#D6AD43]/25 bg-[#061812] p-1 text-xs">
+              {[
+                { id: 'all', label: `All (${stats.totalTrees})` },
+                { id: 'created', label: `Created by Me (${stats.createdCount})` },
+                { id: 'decorated', label: `Decorated by Me (${stats.decoratedCount})` },
+                { id: 'joined', label: `Joined (${stats.joinedNotDecoratedCount})` },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRoleFilter(tab.id)}
+                  className={`rounded-full px-3 py-1 font-medium transition-colors ${
+                    roleFilter === tab.id
+                      ? 'bg-[#D6AD43] text-[#071C16]'
+                      : 'text-[#8BA399] hover:text-[#F7F3E9]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             <div className="flex items-center rounded-full border border-[#D6AD43]/25 bg-[#061812] p-1 text-xs">
               {[
                 { id: 'all', label: `All Trees (${stats.totalTrees})` },
@@ -364,12 +437,21 @@ export default function MySharedTreesPage() {
                     />
                   </Suspense>
 
-                  {/* Visibility badge */}
+                  {/* Visibility badge (owner-only toggle) */}
                   <button
                     type="button"
-                    onClick={() => dispatch(toggleTreeVisibility(tree.id))}
-                    title="Click to toggle Private / Public"
-                    className="absolute left-3 top-3 z-10 inline-flex items-center gap-1 rounded-full border border-[#D6AD43]/35 bg-[#061812]/85 px-2.5 py-0.5 text-[10px] font-medium text-[#F7F3E9] backdrop-blur-md hover:border-[#D6AD43]"
+                    disabled={tree.ownerId !== currentUserId}
+                    onClick={() =>
+                      dispatch(
+                        toggleTreeVisibility({ id: tree.id, actorId: currentUserId })
+                      )
+                    }
+                    title={
+                      tree.ownerId === currentUserId
+                        ? 'Click to toggle Private / Public'
+                        : 'Only the tree owner can change visibility'
+                    }
+                    className="absolute left-3 top-3 z-10 inline-flex items-center gap-1 rounded-full border border-[#D6AD43]/35 bg-[#061812]/85 px-2.5 py-0.5 text-[10px] font-medium text-[#F7F3E9] backdrop-blur-md hover:border-[#D6AD43] disabled:cursor-default disabled:opacity-85"
                   >
                     {tree.visibility === 'public' ? (
                       <>
@@ -415,29 +497,68 @@ export default function MySharedTreesPage() {
                           <Plus className="h-3 w-3" />
                           Demo: Add Friend Ornament
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            dispatch(toggleTreeVisibility(tree.id));
-                            setOpenMenuId(null);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[#F7F3E9]/85 hover:bg-white/5"
-                        >
-                          {tree.visibility === 'public'
-                            ? 'Make Private'
-                            : 'Make Public'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            dispatch(deleteSharedTree(tree.id));
-                            setOpenMenuId(null);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-rose-400 hover:bg-rose-500/10"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          Remove
-                        </button>
+                        {tree.ownerId === currentUserId && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenameTarget({ id: tree.id, name: tree.groupName });
+                                setOpenMenuId(null);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[#F7F3E9]/85 hover:bg-white/5"
+                            >
+                              Rename Tree
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                dispatch(
+                                  duplicateSharedTree({
+                                    id: tree.id,
+                                    actorId: currentUserId,
+                                    actorName: currentUserName,
+                                  })
+                                );
+                                setOpenMenuId(null);
+                                showToast(`Duplicated "${tree.groupName}"`);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[#F7F3E9]/85 hover:bg-white/5"
+                            >
+                              Duplicate Tree
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                dispatch(
+                                  toggleTreeVisibility({
+                                    id: tree.id,
+                                    actorId: currentUserId,
+                                  })
+                                );
+                                setOpenMenuId(null);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[#F7F3E9]/85 hover:bg-white/5"
+                            >
+                              {tree.visibility === 'public'
+                                ? 'Make Private'
+                                : 'Make Public'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteTarget({
+                                  id: tree.id,
+                                  groupName: tree.groupName,
+                                });
+                                setOpenMenuId(null);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-rose-400 hover:bg-rose-500/10"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete Tree
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -521,6 +642,103 @@ export default function MySharedTreesPage() {
         </div>
       </main>
 
+      {/* Rename Tree Modal */}
+      {renameTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!renameTarget.name.trim()) return;
+              dispatch(
+                renameSharedTree({
+                  id: renameTarget.id,
+                  groupName: renameTarget.name,
+                  actorId: currentUserId,
+                })
+              );
+              showToast('Tree renamed');
+              setRenameTarget(null);
+            }}
+            className="w-full max-w-sm rounded-3xl border border-[#D6AD43]/40 bg-[#061812] p-6 shadow-2xl"
+          >
+            <h3 className="font-editorial text-xl font-semibold text-[#F7F3E9]">
+              Rename Shared Tree
+            </h3>
+            <input
+              type="text"
+              required
+              value={renameTarget.name}
+              onChange={(e) =>
+                setRenameTarget((prev) => ({ ...prev, name: e.target.value }))
+              }
+              className="mt-4 w-full rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3.5 py-2.5 text-xs text-[#F7F3E9] outline-none focus:border-[#D6AD43]"
+            />
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="rounded-full border border-[#F7F3E9]/15 px-4 py-2 text-xs text-[#8BA399] hover:text-[#F7F3E9]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-full bg-[#D6AD43] px-5 py-2 text-xs font-semibold text-[#061812] hover:bg-[#E7C66E]"
+              >
+                Save Name
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-sm rounded-3xl border border-rose-400/35 bg-[#061812] p-6 shadow-2xl">
+            <h3 className="font-editorial text-xl font-semibold text-[#F7F3E9]">
+              Delete &ldquo;{deleteTarget.groupName}&rdquo;?
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-[#8BA399]">
+              This will permanently remove this shared tree and its local decorations.
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-full border border-[#F7F3E9]/15 px-4 py-2 text-xs text-[#8BA399] hover:text-[#F7F3E9]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  dispatch(
+                    deleteSharedTree({
+                      id: deleteTarget.id,
+                      actorId: currentUserId,
+                    })
+                  );
+                  showToast(`Deleted "${deleteTarget.groupName}"`);
+                  setDeleteTarget(null);
+                }}
+                className="rounded-full bg-rose-500 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-400"
+              >
+                Delete Tree
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <LandingFooter />
 
       {/* Create Shared Tree Modal */}
@@ -572,6 +790,7 @@ export default function MySharedTreesPage() {
                   <option value="classic-red">Classic Red &amp; Gold</option>
                   <option value="winter-snow">Frosted Silver</option>
                   <option value="golden-glow">Elegant Gold</option>
+                  <option value="candy-land">Candy Land</option>
                 </select>
               </label>
 
@@ -612,6 +831,11 @@ export default function MySharedTreesPage() {
           {toastMsg}
         </div>
       )}
+
+      <FestiveToast
+        toast={festiveToast}
+        onDismiss={() => setFestiveToast(null)}
+      />
 
       <ShareTreePanel
         isOpen={Boolean(shareTargetTree)}

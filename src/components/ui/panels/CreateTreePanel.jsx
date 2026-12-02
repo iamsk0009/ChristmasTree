@@ -125,6 +125,7 @@ export default function CreateTreePanel({ onCollapse, sharedTree = null }) {
     dispatch(
       updateSharedTreeConfig({
         sharedTreeId: sharedTree.id,
+        actorId: sharedTree.ownerId,
         treeConfiguration: { ...sharedConfig, ...patch },
       })
     );

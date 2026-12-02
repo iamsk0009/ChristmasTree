@@ -95,6 +95,18 @@ const topperSlice = createSlice({
       state.glowIntensity = 1.2;
       savePersistedTopper(state);
     },
+    hydrateTopper(state, action) {
+      const incoming = action.payload || {};
+      state.type = incoming.type || 'none';
+      state.color = incoming.color || '#FACC15';
+      state.colorModified = Boolean(incoming.colorModified);
+      state.scale = typeof incoming.scale === 'number' ? incoming.scale : 1;
+      state.rotationY =
+        typeof incoming.rotationY === 'number' ? incoming.rotationY : 0;
+      state.glowIntensity =
+        typeof incoming.glowIntensity === 'number' ? incoming.glowIntensity : 1.2;
+      savePersistedTopper(state);
+    },
   },
 });
 
@@ -107,6 +119,7 @@ export const {
   setTopperGlow,
   removeTopper,
   resetTopperAll,
+  hydrateTopper,
 } = topperSlice.actions;
 
 export const selectTopperState = (state) => state.topper;

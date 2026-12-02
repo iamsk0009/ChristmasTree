@@ -76,6 +76,7 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
     dispatch(
       updateSharedTreeConfig({
         sharedTreeId: sharedTree.id,
+        actorId: sharedTree.ownerId,
         topper: { ...sharedTopper, ...patch },
       })
     );

@@ -32,6 +32,7 @@ export default function ShareTreePanel({
   unlinkedPreviewConfig,
   onClose,
   onCreateSharedTree,
+  onTreeCreated,
 }) {
   const dispatch = useAppDispatch();
   const savedTrees = useAppSelector(selectSavedTrees);
@@ -109,20 +110,39 @@ export default function ShareTreePanel({
 
   const members = useMemo(() => {
     if (!sharedTree) return [];
-    const list = [
-      {
-        id: sharedTree.ownerId || 'owner',
-        name: `${sharedTree.ownerName || 'You'} (Owner)`,
-        contributed: (sharedTree.decorations || []).some(
+    const seen = new Set();
+    const contributedIds = new Set(
+      (sharedTree.decorations || []).map((d) => d.contributorId).filter(Boolean)
+    );
+    const list = [];
+
+    const ownerId = sharedTree.ownerId || 'owner';
+    seen.add(ownerId);
+    list.push({
+      id: ownerId,
+      name: `${sharedTree.ownerName || 'You'} (Owner)`,
+      contributed:
+        contributedIds.has(ownerId) ||
+        (sharedTree.decorations || []).some(
           (d) =>
-            d.contributorId === sharedTree.ownerId ||
             d.contributorName?.toLowerCase() ===
-              (sharedTree.ownerName || '').split(' ')[0].toLowerCase()
+            (sharedTree.ownerName || '').split(' ')[0].toLowerCase()
         ),
-      },
-    ];
+    });
+
+    for (const member of sharedTree.members || []) {
+      if (!member?.id || seen.has(member.id)) continue;
+      seen.add(member.id);
+      list.push({
+        id: member.id,
+        name: member.name || 'Friend',
+        contributed: contributedIds.has(member.id),
+      });
+    }
+
     for (const dec of sharedTree.decorations || []) {
-      if (dec.contributorId === sharedTree.ownerId) continue;
+      if (!dec.contributorId || seen.has(dec.contributorId)) continue;
+      seen.add(dec.contributorId);
       list.push({
         id: dec.contributorId,
         name: dec.contributorName || 'Friend',
@@ -208,6 +228,7 @@ export default function ShareTreePanel({
         linkedFromPersonal: true,
       })
     );
+    onTreeCreated?.();
   };
 
   const whatsappUrl = shareUrl

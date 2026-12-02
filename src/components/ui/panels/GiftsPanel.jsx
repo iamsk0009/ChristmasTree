@@ -29,6 +29,10 @@ import { setActiveSection } from '../../../features/configurator/configuratorSli
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { GIFT_ITEMS } from '../../../data/decorationCatalog';
+import {
+  countDecorationType,
+  MAX_ORNAMENTS_PER_TYPE,
+} from '../../../utils/contributionRules';
 
 const GIFT_COLORS = [
   '#B91C1C',
@@ -171,11 +175,15 @@ export default function GiftsPanel({
       <div className="space-y-2">
         {GIFT_ITEMS.map((item) => {
           const active = activeCatalogId === item.id;
+          const treeItems = isSharedMode ? sharedTree.decorations || [] : personalItems;
+          const usedCount = countDecorationType(treeItems, item.id);
+          const atTypeLimit = usedCount >= MAX_ORNAMENTS_PER_TYPE;
+          const isDisabled = hasUsedSharedSlot || atTypeLimit;
           return (
             <button
               key={item.id}
               type="button"
-              disabled={hasUsedSharedSlot}
+              disabled={isDisabled}
               onClick={() => {
                 dispatch(setActiveSection('gifts'));
                 dispatch(setActiveCatalogId(item.id));
@@ -192,10 +200,19 @@ export default function GiftsPanel({
               >
                 <Gift className="h-4 w-4" style={{ color: item.defaultColor }} />
               </span>
-              <div className="min-w-0">
-                <span className="block truncate text-xs font-medium">
-                  {item.name}
-                </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="block truncate text-xs font-medium">
+                    {item.name}
+                  </span>
+                  <span
+                    className={`shrink-0 text-[10px] ${
+                      atTypeLimit ? 'text-[#FDA4AF]' : 'text-[#8BA399]'
+                    }`}
+                  >
+                    {atTypeLimit ? 'Limit 5/5' : `${usedCount}/${MAX_ORNAMENTS_PER_TYPE}`}
+                  </span>
+                </div>
                 <span className="block text-[10px] text-[#8BA399]">
                   Ground placement around tree base
                 </span>

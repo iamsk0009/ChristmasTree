@@ -4,6 +4,11 @@ import {
   DEFAULT_SHARED_TREES,
   SIMULATED_CURRENT_USER,
 } from '../../data/mockSharedTreesData';
+import {
+  countDecorationType,
+  getDecorationCatalogId,
+  MAX_ORNAMENTS_PER_TYPE,
+} from '../../utils/contributionRules';
 
 const STORAGE_KEY = 'christmastree_shared_trees_v3';
 const LEGACY_STORAGE_KEY = 'christmastree_shared_trees_v2';
@@ -115,9 +120,22 @@ const savedTreesSlice = createSlice({
       state.activeSharedTreeId = null;
     },
     toggleTreeVisibility(state, action) {
-      const tree = state.trees.find((t) => t.id === action.payload);
+      const payload = action.payload;
+      const id = typeof payload === 'string' ? payload : payload?.id;
+      const actorId = typeof payload === 'object' ? payload?.actorId : null;
+      const tree = state.trees.find((t) => t.id === id);
       if (!tree) return;
-      tree.visibility = tree.visibility === 'public' ? 'private' : 'public';
+      if (!actorId || tree.ownerId !== actorId) {
+        state.lastRuleMessage = 'Only the tree owner can change tree visibility.';
+        return;
+      }
+      const nextVis = tree.visibility === 'public' ? 'private' : 'public';
+      tree.visibility = nextVis;
+      tree.published = nextVis === 'public';
+      tree.lastUpdated = 'Just now';
+      tree.updatedAt = new Date().toISOString();
+      tree.updatedTs = Date.now();
+      state.lastRuleMessage = null;
       persistSavedTrees(state.trees);
     },
     addSharedTree(state, action) {
@@ -274,6 +292,12 @@ const savedTreesSlice = createSlice({
         return;
       }
 
+      const catalogId = getDecorationCatalogId(decoration);
+      if (catalogId && countDecorationType(tree.decorations, catalogId) >= MAX_ORNAMENTS_PER_TYPE) {
+        state.lastRuleMessage = `Maximum ${MAX_ORNAMENTS_PER_TYPE} of this ornament type reached on this tree.`;
+        return;
+      }
+
       if (!Array.isArray(tree.usedContributionUserIds)) {
         tree.usedContributionUserIds = [...tree.contributors];
       }
@@ -343,10 +367,21 @@ const savedTreesSlice = createSlice({
       persistSavedTrees(state.trees);
     },
     updateSharedTreeConfig(state, action) {
-      const { sharedTreeId, treeConfiguration, topper, lighting, themeId, themeLabel } =
-        action.payload;
+      const {
+        sharedTreeId,
+        actorId,
+        treeConfiguration,
+        topper,
+        lighting,
+        themeId,
+        themeLabel,
+      } = action.payload;
       const tree = state.trees.find((t) => t.sharedTreeId === sharedTreeId || t.id === sharedTreeId);
       if (!tree) return;
+      if (!actorId || tree.ownerId !== actorId) {
+        state.lastRuleMessage = 'Only the tree owner can customize tree configuration, topper, or lights.';
+        return;
+      }
       if (treeConfiguration) {
         tree.treeConfiguration = { ...tree.treeConfiguration, ...treeConfiguration };
       }
@@ -361,6 +396,68 @@ const savedTreesSlice = createSlice({
       tree.lastUpdated = 'Just now';
       tree.updatedAt = new Date().toISOString();
       tree.updatedTs = Date.now();
+      state.lastRuleMessage = null;
+      persistSavedTrees(state.trees);
+    },
+    renameSharedTree(state, action) {
+      const { id, groupName, actorId } = action.payload || {};
+      const trimmed = String(groupName || '').trim();
+      const tree = state.trees.find((t) => t.id === id || t.sharedTreeId === id);
+      if (!tree || !trimmed) return;
+      if (!actorId || tree.ownerId !== actorId) {
+        state.lastRuleMessage = 'Only the tree owner can rename this tree.';
+        return;
+      }
+      tree.groupName = trimmed.slice(0, 60);
+      tree.lastUpdated = 'Just now';
+      tree.updatedAt = new Date().toISOString();
+      tree.updatedTs = Date.now();
+      state.lastRuleMessage = null;
+      persistSavedTrees(state.trees);
+    },
+    duplicateSharedTree(state, action) {
+      const { id, actorId, actorName } = action.payload || {};
+      const src = state.trees.find((t) => t.id === id || t.sharedTreeId === id);
+      if (!src) return;
+      if (!actorId || src.ownerId !== actorId) {
+        state.lastRuleMessage = 'Only the tree owner can duplicate this tree.';
+        return;
+      }
+      const ts = Date.now();
+      const rand = Math.random().toString(36).slice(2, 6);
+      const copyName = `${src.groupName} (Copy)`.slice(0, 60);
+      const newId = `shared-copy-${ts.toString(36)}-${rand}`;
+      const nowIso = new Date().toISOString();
+      const cloned = {
+        ...src,
+        id: newId,
+        sharedTreeId: newId,
+        shareId: `${newId}-share`,
+        groupName: copyName,
+        ownerId: actorId,
+        ownerName: actorName || src.ownerName || SIMULATED_CURRENT_USER.name,
+        visibility: 'private',
+        published: false,
+        linkedFromPersonal: false,
+        contributors: [],
+        usedContributionUserIds: [],
+        decorations: [],
+        wishDecorations: [],
+        members: [
+          {
+            id: actorId,
+            name: actorName || src.ownerName || SIMULATED_CURRENT_USER.name,
+            role: 'owner',
+            joinedAt: nowIso,
+          },
+        ],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        updatedTs: ts,
+        lastUpdated: 'Just now',
+      };
+      state.trees.unshift(cloned);
+      state.lastRuleMessage = null;
       persistSavedTrees(state.trees);
     },
     syncLinkedPersonalTree(state, action) {
@@ -452,13 +549,32 @@ const savedTreesSlice = createSlice({
       persistPendingInvitations(state.pendingInvitations);
     },
     revokeInvitation(state, action) {
+      const payload = action.payload;
+      const invId = typeof payload === 'string' ? payload : payload?.id;
+      const actorId = typeof payload === 'object' ? payload?.actorId : null;
+      const targetInv = state.pendingInvitations.find((inv) => inv.id === invId);
+      if (!targetInv) return;
+      const tree = state.trees.find(
+        (t) => t.sharedTreeId === targetInv.sharedTreeId || t.id === targetInv.sharedTreeId
+      );
+      if (!actorId || (tree && tree.ownerId !== actorId)) {
+        state.lastRuleMessage = 'Only the tree owner can revoke invitations.';
+        return;
+      }
       state.pendingInvitations = state.pendingInvitations.map((inv) =>
-        inv.id === action.payload ? { ...inv, status: 'revoked' } : inv
+        inv.id === invId ? { ...inv, status: 'revoked' } : inv
       );
       persistPendingInvitations(state.pendingInvitations);
     },
     addPendingInvitation(state, action) {
-      const { sharedTreeId, email } = action.payload;
+      const { sharedTreeId, email, actorId } = action.payload;
+      const tree = state.trees.find(
+        (t) => t.sharedTreeId === sharedTreeId || t.id === sharedTreeId
+      );
+      if (actorId && tree && tree.ownerId !== actorId) {
+        state.lastRuleMessage = 'Only the tree owner can send invitations.';
+        return;
+      }
       const normalized = email.trim().toLowerCase();
       if (!sharedTreeId || !normalized) return;
 
@@ -488,32 +604,24 @@ const savedTreesSlice = createSlice({
       state.lastRuleMessage = null;
     },
     deleteSharedTree(state, action) {
-      state.trees = state.trees.filter((t) => t.id !== action.payload);
-      if (state.activeSharedTreeId === action.payload) {
-        state.activeSharedTreeId = null;
-      }
-      persistSavedTrees(state.trees);
-    },
-    addWishOrnament(state, action) {
-      const { sharedTreeId, wishDecoration } = action.payload || {};
-      const tree = state.trees.find(
-        (t) => t.sharedTreeId === sharedTreeId || t.id === sharedTreeId
-      );
-      if (!tree || !wishDecoration?.wishId || !wishDecoration?.ornamentId) return;
-
-      if (!Array.isArray(tree.wishDecorations)) {
-        tree.wishDecorations = [];
-      }
-      if (
-        tree.wishDecorations.some(
-          (wd) => wd.wishId === wishDecoration.wishId || wd.id === wishDecoration.id
-        )
-      ) {
+      const payload = action.payload;
+      const id = typeof payload === 'string' ? payload : payload?.id;
+      const actorId = typeof payload === 'object' ? payload?.actorId : null;
+      const tree = state.trees.find((t) => t.id === id || t.sharedTreeId === id);
+      if (!tree) return;
+      if (!actorId || tree.ownerId !== actorId) {
+        state.lastRuleMessage = 'Only the tree owner can delete this tree.';
         return;
       }
-
-      tree.wishDecorations.push(wishDecoration);
+      state.trees = state.trees.filter((t) => t.id !== tree.id);
+      if (state.activeSharedTreeId === tree.id) {
+        state.activeSharedTreeId = null;
+      }
+      state.lastRuleMessage = null;
       persistSavedTrees(state.trees);
+    },
+    addWishOrnament() {
+      // Disabled: wishes remain text-only so they cannot bypass ornament contribution limits.
     },
     updateWishOrnament(state, action) {
       const { sharedTreeId, wishId, updates } = action.payload || {};
@@ -556,6 +664,8 @@ export const {
   updateOwnContribution,
   removeOwnContribution,
   updateSharedTreeConfig,
+  renameSharedTree,
+  duplicateSharedTree,
   syncLinkedPersonalTree,
   addGroupMember,
   acceptInvitation,

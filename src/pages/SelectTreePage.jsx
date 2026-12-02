@@ -13,6 +13,12 @@ import {
 } from '../features/configurator/configuratorSlice';
 import { applyTreeStylePreset } from '../features/tree/treeSlice';
 import { setEnvironmentPreset } from '../features/environment/environmentSlice';
+import { selectCurrentUser } from '../features/auth/authSlice';
+import {
+  createCloudPersonalTree,
+  setCloudSaveLocalOnly,
+} from '../features/personalTrees/personalTreesSlice';
+import { isFirebaseConfigured } from '../services/firebase/firebase';
 import { THEME_OPTIONS, TREE_OPTIONS } from '../data/selectionCatalog';
 import TreeSelectionGrid from '../components/selection/TreeSelectionGrid';
 import ThemeSelectionGrid from '../components/selection/ThemeSelectionGrid';
@@ -25,7 +31,13 @@ export default function SelectTreePage() {
 
   const selectedTreeId = useAppSelector(selectSelectedTreeId);
   const selectedThemeId = useAppSelector(selectSelectedThemeId);
+  const authUser = useAppSelector(selectCurrentUser);
+  const treeState = useAppSelector((s) => s.tree);
+  const topperState = useAppSelector((s) => s.topper);
+  const ornamentsState = useAppSelector((s) => s.ornaments);
   const [validationMsg, setValidationMsg] = useState('');
+  const [isCreatingCloud, setIsCreatingCloud] = useState(false);
+  const pendingCloudIdRef = useRef(null);
 
   const selectedTree = useMemo(
     () => TREE_OPTIONS.find((t) => t.id === selectedTreeId) || TREE_OPTIONS[0],
@@ -79,7 +91,8 @@ export default function SelectTreePage() {
     );
   };
 
-  const handleContinue = () => {
+  const handleContinue = async () => {
+    if (isCreatingCloud) return;
     if (!selectedTree || !selectedTheme) {
       setValidationMsg('Please select both a Christmas tree and a theme.');
       return;
@@ -90,7 +103,44 @@ export default function SelectTreePage() {
     dispatch(setActiveSection('tree'));
     dispatch(setActiveStep(1));
 
-    navigate('/create');
+    const canCreateCloud = Boolean(
+      isFirebaseConfigured &&
+        authUser?.id &&
+        authUser?.emailVerified &&
+        !authUser?.isPreviewSession
+    );
+
+    if (canCreateCloud) {
+      if (!pendingCloudIdRef.current) {
+        pendingCloudIdRef.current = `personal_${authUser.id.slice(0, 8)}_${Date.now().toString(36)}`;
+      }
+      setIsCreatingCloud(true);
+      try {
+        const created = await dispatch(
+          createCloudPersonalTree({
+            id: pendingCloudIdRef.current,
+            uid: authUser.id,
+            ownerName: authUser.name,
+            treeName: selectedTree.name,
+            tree: { ...treeState, styleId: selectedTree.id },
+            ornaments: ornamentsState,
+            topper: topperState,
+            environment: { preset: selectedTheme.id, snowfallEnabled: false },
+          })
+        ).unwrap();
+        pendingCloudIdRef.current = null;
+        setIsCreatingCloud(false);
+        navigate(`/create?treeId=${encodeURIComponent(created.id)}`, {
+          state: { treeCreatedToast: true },
+        });
+        return;
+      } catch (err) {
+        dispatch(setCloudSaveLocalOnly(err));
+        setIsCreatingCloud(false);
+      }
+    }
+
+    navigate('/create', { state: { treeCreatedToast: true } });
   };
 
   return (

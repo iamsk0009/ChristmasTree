@@ -1,19 +1,12 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, ArrowRight, Eye, Sparkles, X } from 'lucide-react';
+import { Eye, Lock, Sparkles, X } from 'lucide-react';
 import { useAppDispatch } from '../../app/hooks';
 import { addWish, updateWish } from '../../features/wishes/wishesSlice';
-import {
-  addWishOrnament,
-  updateWishOrnament,
-} from '../../features/savedTrees/savedTreesSlice';
-import { ORNAMENT_ITEMS } from '../../data/decorationCatalog';
 import { DEFAULT_CHRISTMAS_REVEAL_AT } from '../../utils/christmasReveal';
 import { generateWishId, validateWishInput } from '../../utils/wishHelpers';
-import { placeWishOrnamentOnTree } from '../../utils/wishOrnamentPlacement';
 import WishMessageInput from './WishMessageInput';
 import WishSenderInput from './WishSenderInput';
-import WishOrnamentPicker from './WishOrnamentPicker';
 import WishPreview from './WishPreview';
 import WishSuccess from './WishSuccess';
 
@@ -27,24 +20,26 @@ export default function WishEditor({
 }) {
   const dispatch = useAppDispatch();
 
-  const [step, setStep] = useState('ornament'); // 'ornament' | 'compose' | 'preview' | 'success'
+  const [step, setStep] = useState('compose'); // 'compose' | 'preview' | 'success'
   const [message, setMessage] = useState('');
   const [senderName, setSenderName] = useState('');
   const [isAnonymous, setIsAnonymous] = useState(false);
-  const [selectedOrnamentId, setSelectedOrnamentId] = useState(null);
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const isLockedEditing = Boolean(
+    editingWish && !editingWish.isRevealed && editingWish.message === null
+  );
+
   useEffect(() => {
     if (!isOpen) return;
-    setStep('ornament');
+    setStep('compose');
     setErrors({});
     setIsSubmitting(false);
 
     if (editingWish) {
       setMessage(editingWish.message || '');
       setIsAnonymous(Boolean(editingWish.isAnonymous));
-      setSelectedOrnamentId(editingWish.ornamentId || null);
       setSenderName(
         editingWish.isAnonymous
           ? currentUser?.name || ''
@@ -53,7 +48,6 @@ export default function WishEditor({
     } else {
       setMessage('');
       setIsAnonymous(false);
-      setSelectedOrnamentId(null);
       setSenderName(currentUser?.name && currentUser.name !== 'You' ? currentUser.name : '');
     }
   }, [isOpen, editingWish, currentUser]);
@@ -79,20 +73,9 @@ export default function WishEditor({
   const treeId = sharedTree.sharedTreeId || sharedTree.id;
   const treeTitle = sharedTree.groupName || 'Shared Christmas Tree';
 
-  const handleGoToCompose = () => {
-    if (!selectedOrnamentId || !ORNAMENT_ITEMS.some((o) => o.id === selectedOrnamentId)) {
-      setErrors((prev) => ({
-        ...prev,
-        ornament: 'Please select one free ornament for the shared tree.',
-      }));
-      return;
-    }
-    setErrors((prev) => ({ ...prev, ornament: undefined }));
-    setStep('compose');
-  };
-
   const handleGoToPreview = (e) => {
     e?.preventDefault();
+    if (isLockedEditing) return;
     const result = validateWishInput({ message, senderName, isAnonymous });
     if (!result.valid) {
       setErrors(result.errors);
@@ -105,29 +88,15 @@ export default function WishEditor({
   };
 
   const handleSendWish = () => {
-    if (isSubmitting) return;
+    if (isSubmitting || isLockedEditing) return;
     const result = validateWishInput({ message, senderName, isAnonymous });
     if (!result.valid) {
       setErrors(result.errors);
       setStep('compose');
       return;
     }
-    const chosenOrnament = ORNAMENT_ITEMS.find((o) => o.id === selectedOrnamentId);
-    if (!chosenOrnament) {
-      setErrors((prev) => ({
-        ...prev,
-        ornament: 'Please select one free ornament for the shared tree.',
-      }));
-      setStep('ornament');
-      return;
-    }
 
     setIsSubmitting(true);
-
-    const existingAll = [
-      ...(sharedTree.decorations || []),
-      ...(sharedTree.wishDecorations || []),
-    ];
 
     if (editingWish) {
       dispatch(
@@ -137,64 +106,15 @@ export default function WishEditor({
           message: result.sanitized.message,
           senderName: result.sanitized.senderName,
           isAnonymous,
-          ornamentId: chosenOrnament.id,
+          ornamentId: null,
         })
       );
-
-      const hasExistingOrnament = (sharedTree.wishDecorations || []).some(
-        (wd) => wd.wishId === editingWish.id
-      );
-
-      if (hasExistingOrnament) {
-        dispatch(
-          updateWishOrnament({
-            sharedTreeId: treeId,
-            wishId: editingWish.id,
-            updates: {
-              ornamentId: chosenOrnament.id,
-              decorationType: chosenOrnament.shape,
-              shape: chosenOrnament.shape,
-              name: chosenOrnament.name,
-              color: chosenOrnament.defaultColor,
-              metalness: chosenOrnament.metalness,
-              roughness: chosenOrnament.roughness,
-              contributorName: isAnonymous ? 'Anonymous' : result.sanitized.senderName,
-            },
-          })
-        );
-      } else {
-        const wishDecoration = {
-          ...placeWishOrnamentOnTree({
-            wishId: editingWish.id,
-            treeId,
-            ornamentId: chosenOrnament.id,
-            contributorId: currentUser.id,
-            existingDecorations: existingAll,
-            widthScale: sharedTree.treeConfiguration?.widthScale ?? 1,
-          }),
-          contributorName: isAnonymous ? 'Anonymous' : result.sanitized.senderName,
-        };
-        dispatch(addWishOrnament({ sharedTreeId: treeId, wishDecoration }));
-      }
-
       setIsSubmitting(false);
       onClose?.();
       return;
     }
 
     const newWishId = generateWishId();
-    const wishDecoration = {
-      ...placeWishOrnamentOnTree({
-        wishId: newWishId,
-        treeId,
-        ornamentId: chosenOrnament.id,
-        contributorId: currentUser.id,
-        existingDecorations: existingAll,
-        widthScale: sharedTree.treeConfiguration?.widthScale ?? 1,
-      }),
-      contributorName: isAnonymous ? 'Anonymous' : result.sanitized.senderName,
-    };
-
     dispatch(
       addWish({
         id: newWishId,
@@ -203,7 +123,7 @@ export default function WishEditor({
         senderName: result.sanitized.senderName,
         isAnonymous,
         message: result.sanitized.message,
-        ornamentId: chosenOrnament.id,
+        ornamentId: null,
         visibility: 'friends',
         revealAt: DEFAULT_CHRISTMAS_REVEAL_AT,
         status: 'locked',
@@ -211,18 +131,15 @@ export default function WishEditor({
       })
     );
 
-    dispatch(addWishOrnament({ sharedTreeId: treeId, wishDecoration }));
-
     setIsSubmitting(false);
     setStep('success');
   };
 
   const handleWriteAnother = () => {
     setMessage('');
-    setSelectedOrnamentId(null);
     setErrors({});
     setIsSubmitting(false);
-    setStep('ornament');
+    setStep('compose');
   };
 
   const liveValidation = validateWishInput({ message, senderName, isAnonymous });
@@ -266,128 +183,110 @@ export default function WishEditor({
 
         {/* Scrollable Body */}
         <div className="ct-scroll flex-1 overflow-y-auto px-5 py-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:px-6">
-          {step === 'ornament' && (
-            <div className="space-y-5">
-              <WishOrnamentPicker
-                selectedOrnamentId={selectedOrnamentId}
-                onSelectOrnament={(id) => {
-                  setSelectedOrnamentId(id);
-                  if (errors.ornament) setErrors((prev) => ({ ...prev, ornament: undefined }));
-                }}
-                error={errors.ornament}
-              />
-
-              <div className="flex flex-col-reverse gap-2.5 pt-1 sm:flex-row sm:justify-between">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#F7F3E9]/15 px-4 py-2.5 text-xs font-medium text-[#8BA399] transition-colors hover:text-[#F7F3E9]"
-                >
-                  Cancel
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleGoToCompose}
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all ${
-                    selectedOrnamentId
-                      ? 'bg-[#D6AD43] text-[#061812] hover:bg-[#E7C66E]'
-                      : 'border border-[#D6AD43]/40 bg-[#D6AD43]/20 text-[#F5D78E] hover:bg-[#D6AD43]/30'
-                  }`}
-                >
-                  <span>Write Wish</span>
-                  <ArrowRight className="h-4 w-4" />
-                </button>
+          {isLockedEditing ? (
+            <div className="space-y-4 rounded-2xl border border-amber-400/25 bg-amber-500/10 p-5 text-xs text-amber-100">
+              <div className="flex items-center gap-2 font-semibold text-[#F5D78E]">
+                <Lock className="h-4 w-4 text-[#D6AD43]" />
+                Wish Locked Until December 25
               </div>
+              <p className="leading-relaxed text-[#F7F3E9]/85">
+                Sealed wishes cannot be edited while their message is locked before
+                the December 25 reveal.
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-[#D6AD43] px-4 py-2 text-xs font-semibold text-[#061812] hover:bg-[#E7C66E]"
+              >
+                Close
+              </button>
             </div>
-          )}
+          ) : (
+            <>
+              {step === 'compose' && (
+                <form onSubmit={handleGoToPreview} className="space-y-5">
+                  <WishMessageInput
+                    value={message}
+                    onChange={(val) => {
+                      setMessage(val);
+                      if (errors.message) setErrors((prev) => ({ ...prev, message: undefined }));
+                    }}
+                    error={errors.message}
+                  />
 
-          {step === 'compose' && (
-            <form onSubmit={handleGoToPreview} className="space-y-5">
-              <WishMessageInput
-                value={message}
-                onChange={(val) => {
-                  setMessage(val);
-                  if (errors.message) setErrors((prev) => ({ ...prev, message: undefined }));
-                }}
-                error={errors.message}
-                ornamentId={selectedOrnamentId}
-              />
+                  <WishSenderInput
+                    senderName={senderName}
+                    onSenderNameChange={(val) => {
+                      setSenderName(val);
+                      if (errors.senderName) setErrors((prev) => ({ ...prev, senderName: undefined }));
+                    }}
+                    isAnonymous={isAnonymous}
+                    onAnonymousChange={(checked) => {
+                      setIsAnonymous(checked);
+                      if (checked) setErrors((prev) => ({ ...prev, senderName: undefined }));
+                    }}
+                    error={errors.senderName}
+                  />
 
-              <WishSenderInput
-                senderName={senderName}
-                onSenderNameChange={(val) => {
-                  setSenderName(val);
-                  if (errors.senderName) setErrors((prev) => ({ ...prev, senderName: undefined }));
-                }}
-                isAnonymous={isAnonymous}
-                onAnonymousChange={(checked) => {
-                  setIsAnonymous(checked);
-                  if (checked) setErrors((prev) => ({ ...prev, senderName: undefined }));
-                }}
-                error={errors.senderName}
-              />
+                  {/* Compact Live Preview Strip */}
+                  <div className="rounded-xl border border-[#F7F3E9]/10 bg-[#051816]/75 p-3.5">
+                    <div className="mb-1.5 flex items-center justify-between text-[10.5px] uppercase tracking-[0.14em] text-[#D6AD43]">
+                      <span>Live Card Preview</span>
+                      <span>{isAnonymous ? 'Anonymous' : senderName.trim() || 'Your Name'}</span>
+                    </div>
+                    <p className="line-clamp-2 text-xs italic text-[#F7F3E9]/75">
+                      {message.trim()
+                        ? `“${message.trim()}”`
+                        : 'Your holiday message will appear here on a sealed Christmas card...'}
+                    </p>
+                  </div>
 
-              {/* Compact Live Preview Strip */}
-              <div className="rounded-xl border border-[#F7F3E9]/10 bg-[#051816]/75 p-3.5">
-                <div className="mb-1.5 flex items-center justify-between text-[10.5px] uppercase tracking-[0.14em] text-[#D6AD43]">
-                  <span>Live Card Preview</span>
-                  <span>{isAnonymous ? 'Anonymous' : senderName.trim() || 'Your Name'}</span>
-                </div>
-                <p className="line-clamp-2 text-xs italic text-[#F7F3E9]/75">
-                  {message.trim()
-                    ? `“${message.trim()}”`
-                    : 'Your holiday message will appear here on a sealed Christmas card...'}
-                </p>
-              </div>
+                  <div className="flex flex-col-reverse gap-2.5 pt-1 sm:flex-row sm:justify-between">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#F7F3E9]/15 px-4 py-2.5 text-xs font-medium text-[#8BA399] transition-colors hover:text-[#F7F3E9]"
+                    >
+                      Cancel
+                    </button>
 
-              <div className="flex flex-col-reverse gap-2.5 pt-1 sm:flex-row sm:justify-between">
-                <button
-                  type="button"
-                  onClick={() => setStep('ornament')}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#F7F3E9]/15 px-4 py-2.5 text-xs font-medium text-[#F7F3E9] transition-colors hover:border-[#D6AD43]/40"
-                >
-                  <ArrowLeft className="h-4 w-4 text-[#D6AD43]" />
-                  Change Ornament
-                </button>
+                    <button
+                      type="submit"
+                      className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all ${
+                        liveValidation.valid
+                          ? 'bg-[#D6AD43] text-[#061812] hover:bg-[#E7C66E]'
+                          : 'border border-[#D6AD43]/40 bg-[#D6AD43]/20 text-[#F5D78E] hover:bg-[#D6AD43]/30'
+                      }`}
+                    >
+                      <Eye className="h-4 w-4" />
+                      Preview Wish
+                    </button>
+                  </div>
+                </form>
+              )}
 
-                <button
-                  type="submit"
-                  className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all ${
-                    liveValidation.valid
-                      ? 'bg-[#D6AD43] text-[#061812] hover:bg-[#E7C66E]'
-                      : 'border border-[#D6AD43]/40 bg-[#D6AD43]/20 text-[#F5D78E] hover:bg-[#D6AD43]/30'
-                  }`}
-                >
-                  <Eye className="h-4 w-4" />
-                  Preview Wish
-                </button>
-              </div>
-            </form>
-          )}
+              {step === 'preview' && (
+                <WishPreview
+                  message={message}
+                  senderName={senderName}
+                  isAnonymous={isAnonymous}
+                  treeTitle={treeTitle}
+                  isSubmitting={isSubmitting}
+                  isEditing={Boolean(editingWish)}
+                  onEdit={() => setStep('compose')}
+                  onSend={handleSendWish}
+                />
+              )}
 
-          {step === 'preview' && (
-            <WishPreview
-              message={message}
-              senderName={senderName}
-              isAnonymous={isAnonymous}
-              ornamentId={selectedOrnamentId}
-              treeTitle={treeTitle}
-              isSubmitting={isSubmitting}
-              isEditing={Boolean(editingWish)}
-              onEdit={() => setStep('compose')}
-              onSend={handleSendWish}
-            />
-          )}
-
-          {step === 'success' && (
-            <WishSuccess
-              treeTitle={treeTitle}
-              wishCount={wishCount}
-              ornamentId={selectedOrnamentId}
-              onBackToTree={onClose}
-              onWriteAnother={handleWriteAnother}
-            />
+              {step === 'success' && (
+                <WishSuccess
+                  treeTitle={treeTitle}
+                  wishCount={wishCount}
+                  onBackToTree={onClose}
+                  onWriteAnother={handleWriteAnother}
+                />
+              )}
+            </>
           )}
         </div>
       </div>

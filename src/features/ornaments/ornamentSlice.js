@@ -1,4 +1,9 @@
 import { createSlice } from '@reduxjs/toolkit';
+import {
+  countDecorationType,
+  getDecorationCatalogId,
+  MAX_ORNAMENTS_PER_TYPE,
+} from '../../utils/contributionRules';
 
 const ORNAMENT_STORAGE_KEY = 'christmastree_ornaments_v1';
 
@@ -61,6 +66,8 @@ const initialState = {
     ...defaultLights,
     ...(persisted?.lights || {}),
   },
+  lastRuleMessage: null,
+  lastPlacedSeq: 0,
   past: [],
   future: [],
 };
@@ -79,10 +86,17 @@ const ornamentSlice = createSlice({
       state.selectedOrnamentId = action.payload;
     },
     addOrnament(state, action) {
-      pushHistory(state);
       const item = action.payload;
+      const catalogId = getDecorationCatalogId(item);
+      if (catalogId && countDecorationType(state.items, catalogId) >= MAX_ORNAMENTS_PER_TYPE) {
+        state.lastRuleMessage = `Maximum ${MAX_ORNAMENTS_PER_TYPE} of this item allowed per tree.`;
+        return;
+      }
+      pushHistory(state);
       state.items.push(item);
       state.selectedOrnamentId = item.id;
+      state.lastRuleMessage = null;
+      state.lastPlacedSeq = (state.lastPlacedSeq || 0) + 1;
       savePersistedOrnaments(state);
     },
     updateOrnament(state, action) {
@@ -96,6 +110,11 @@ const ornamentSlice = createSlice({
     duplicateOrnament(state, action) {
       const src = state.items.find((i) => i.id === action.payload);
       if (!src) return;
+      const catalogId = getDecorationCatalogId(src);
+      if (catalogId && countDecorationType(state.items, catalogId) >= MAX_ORNAMENTS_PER_TYPE) {
+        state.lastRuleMessage = `Maximum ${MAX_ORNAMENTS_PER_TYPE} of this item allowed per tree.`;
+        return;
+      }
       pushHistory(state);
       const clone = {
         ...src,
@@ -110,6 +129,23 @@ const ornamentSlice = createSlice({
       };
       state.items.push(clone);
       state.selectedOrnamentId = clone.id;
+      state.lastRuleMessage = null;
+      savePersistedOrnaments(state);
+    },
+    clearOrnamentRuleMessage(state) {
+      state.lastRuleMessage = null;
+    },
+    hydrateOrnaments(state, action) {
+      const payload = action.payload || {};
+      state.items = Array.isArray(payload.items) ? payload.items : [];
+      state.selectedOrnamentId = null;
+      state.lights = {
+        ...defaultLights,
+        ...(payload.lights || {}),
+      };
+      state.lastRuleMessage = null;
+      state.past = [];
+      state.future = [];
       savePersistedOrnaments(state);
     },
     removeOrnament(state, action) {
@@ -220,6 +256,8 @@ export const {
   setLightsConfig,
   undoOrnaments,
   redoOrnaments,
+  clearOrnamentRuleMessage,
+  hydrateOrnaments,
 } = ornamentSlice.actions;
 
 export const selectOrnamentItems = (state) => state.ornaments.items;
@@ -229,6 +267,10 @@ export const selectActiveDecorCategory = (state) =>
   state.ornaments.activeCategory;
 export const selectActiveCatalogId = (state) => state.ornaments.activeCatalogId;
 export const selectLightsConfig = (state) => state.ornaments.lights;
+export const selectOrnamentRuleMessage = (state) =>
+  state.ornaments.lastRuleMessage;
+export const selectLastPlacedOrnamentSeq = (state) =>
+  state.ornaments.lastPlacedSeq || 0;
 export const selectCanUndoOrnaments = (state) =>
   state.ornaments.past.length > 0;
 export const selectCanRedoOrnaments = (state) =>

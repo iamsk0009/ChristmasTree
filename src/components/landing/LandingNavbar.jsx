@@ -59,22 +59,20 @@ export default function LandingNavbar() {
           </Link>
         </nav>
 
-        {/* Right: Visual Auth Entry Points */}
+        {/* Right: Auth Entry Points */}
         <div className="hidden md:flex items-center gap-3">
-          <button
-            type="button"
-            title="Account login coming in a future phase"
+          <Link
+            to="/login"
             className="rounded-full px-4 py-1.5 text-xs font-medium text-[#F7F3E9]/80 transition-colors hover:text-[#D6AD43]"
           >
             Log In
-          </button>
-          <button
-            type="button"
-            title="Account registration coming in a future phase"
+          </Link>
+          <Link
+            to="/signup"
             className="rounded-full border border-[#D6AD43]/45 bg-[#D6AD43]/12 px-4 py-1.5 text-xs font-semibold text-[#D6AD43] transition-all hover:border-[#D6AD43] hover:bg-[#D6AD43]/20"
           >
             Sign Up
-          </button>
+          </Link>
         </div>
 
         {/* Mobile Menu Button */}
@@ -110,18 +108,20 @@ export default function LandingNavbar() {
               My Trees
             </Link>
             <div className="mt-2 flex items-center gap-3 border-t border-[#F7F3E9]/10 pt-3">
-              <button
-                type="button"
-                className="flex-1 rounded-full border border-[#F7F3E9]/15 py-2 text-xs font-medium text-[#F7F3E9]/80"
+              <Link
+                to="/login"
+                onClick={() => setMobileOpen(false)}
+                className="flex-1 rounded-full border border-[#F7F3E9]/15 py-2 text-center text-xs font-medium text-[#F7F3E9]/80 transition-colors hover:border-[#D6AD43]/40 hover:text-[#D6AD43]"
               >
                 Log In
-              </button>
-              <button
-                type="button"
-                className="flex-1 rounded-full border border-[#D6AD43]/50 bg-[#D6AD43]/15 py-2 text-xs font-semibold text-[#D6AD43]"
+              </Link>
+              <Link
+                to="/signup"
+                onClick={() => setMobileOpen(false)}
+                className="flex-1 rounded-full border border-[#D6AD43]/50 bg-[#D6AD43]/15 py-2 text-center text-xs font-semibold text-[#D6AD43] transition-colors hover:bg-[#D6AD43]/25"
               >
                 Sign Up
-              </button>
+              </Link>
             </div>
           </nav>
         </div>

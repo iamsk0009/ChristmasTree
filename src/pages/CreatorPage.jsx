@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import gsap from 'gsap';
 import {
   AlertTriangle,
@@ -35,6 +35,7 @@ import {
 import { selectEnvironmentPreset } from '../features/environment/environmentSlice';
 import {
   selectActiveCatalogId,
+  selectLastPlacedOrnamentSeq,
   selectLightsConfig,
   selectOrnamentItems,
 } from '../features/ornaments/ornamentSlice';
@@ -61,10 +62,23 @@ import {
   syncLinkedPersonalTree,
 } from '../features/savedTrees/savedTreesSlice';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
+import { selectCurrentUser } from '../features/auth/authSlice';
+import {
+  createCloudPersonalTree,
+  loadCloudPersonalTree,
+  saveCloudPersonalTree,
+  selectActivePersonalTreeId,
+  selectCloudSaveStatus,
+  selectPersonalTreeLoading,
+  setCloudSaveLocalOnly,
+} from '../features/personalTrees/personalTreesSlice';
+import { isFirebaseConfigured } from '../services/firebase/firebase';
+import { validateSharedContribution } from '../utils/contributionRules';
 import { selectActiveSection, setActiveSection } from '../features/configurator/configuratorSlice';
 import ChristmasScene from '../components/canvas/ChristmasScene';
 import LoadingScreen from '../components/ui/LoadingScreen';
 import TopNav from '../components/ui/TopNav';
+import FestiveToast from '../components/ui/FestiveToast';
 import LeftSidebar from '../components/ui/LeftSidebar';
 import CustomizationPanel from '../components/ui/CustomizationPanel';
 import BottomDecorBar from '../components/ui/BottomDecorBar';
@@ -76,8 +90,38 @@ const DECOR_SECTIONS = new Set(['decorate', 'gifts', 'ornaments', 'lights']);
 export default function CreatorPage() {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const urlSharedTreeId = searchParams.get('sharedTreeId');
+  const urlPersonalTreeId = searchParams.get('treeId');
+  const authUser = useAppSelector(selectCurrentUser);
+  const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
+  const currentUserName = authUser?.name || SIMULATED_CURRENT_USER.name;
+  const activePersonalTreeId = useAppSelector(selectActivePersonalTreeId);
+  const isPersonalCloudLoading = useAppSelector(selectPersonalTreeLoading);
+  const cloudSaveStatus = useAppSelector(selectCloudSaveStatus);
+  const canUseCloudPersonal = Boolean(
+    isFirebaseConfigured &&
+      authUser?.id &&
+      authUser?.emailVerified &&
+      !authUser?.isPreviewSession
+  );
+  const loadedCloudIdRef = useRef(null);
+  const [festiveToast, setFestiveToast] = useState(null);
+  const handleDismissFestiveToast = useCallback(() => setFestiveToast(null), []);
+
+  useEffect(() => {
+    if (!location.state?.treeCreatedToast) return;
+    setFestiveToast({
+      title: 'Your Christmas tree is ready!',
+      message:
+        'Your tree has been created! Add your decoration and invite friends to make it magical together. 🎄',
+    });
+    navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: null,
+    });
+  }, [location.pathname, location.search, location.state, navigate]);
 
   const activeSection = useAppSelector(selectActiveSection);
   const canUndoPersonal = useAppSelector(selectCanUndoPersonal);
@@ -124,6 +168,18 @@ export default function CreatorPage() {
     setSelectedSharedDecorationId(null);
   }, [urlSharedTreeId, dispatch]);
 
+  useEffect(() => {
+    if (urlSharedTreeId || !urlPersonalTreeId || !canUseCloudPersonal) return;
+    if (loadedCloudIdRef.current === urlPersonalTreeId) return;
+    loadedCloudIdRef.current = urlPersonalTreeId;
+    dispatch(loadCloudPersonalTree(urlPersonalTreeId))
+      .unwrap()
+      .catch((err) => {
+        setSaveStatus('error');
+        setSaveError(err || 'Could not load cloud tree. Showing local workspace.');
+      });
+  }, [urlSharedTreeId, urlPersonalTreeId, canUseCloudPersonal, dispatch]);
+
   const effectiveSharedId = urlSharedTreeId || activeSharedTreeId;
 
   // Current workspace tree state for unlinked preview
@@ -139,6 +195,8 @@ export default function CreatorPage() {
   const treeRotation = useAppSelector(selectTreeRotation);
   const environmentPreset = useAppSelector(selectEnvironmentPreset);
   const ornamentItems = useAppSelector(selectOrnamentItems);
+  const lastPlacedOrnamentSeq = useAppSelector(selectLastPlacedOrnamentSeq);
+  const prevPlacedSeqRef = useRef(lastPlacedOrnamentSeq);
   const lightsConfig = useAppSelector(selectLightsConfig);
   const topperState = useAppSelector(selectTopperState);
 
@@ -146,11 +204,27 @@ export default function CreatorPage() {
     () =>
       effectiveSharedId
         ? savedTrees.find(
-            (t) => t.id === effectiveSharedId || t.sharedTreeId === effectiveSharedId
+            (t) =>
+              t.id === effectiveSharedId ||
+              t.sharedTreeId === effectiveSharedId ||
+              t.shareId === effectiveSharedId
           ) || null
         : null,
     [savedTrees, effectiveSharedId]
   );
+
+  useEffect(() => {
+    if (lastPlacedOrnamentSeq <= prevPlacedSeqRef.current) {
+      prevPlacedSeqRef.current = lastPlacedOrnamentSeq;
+      return;
+    }
+    prevPlacedSeqRef.current = lastPlacedOrnamentSeq;
+    if (activeSharedTree) return;
+    setFestiveToast({
+      title: 'Beautiful decoration!',
+      message: 'Your ornament has been added to your Christmas tree! 🎄',
+    });
+  }, [lastPlacedOrnamentSeq, activeSharedTree]);
 
   const linkedPersonalSharedTree = useMemo(
     () =>
@@ -167,16 +241,14 @@ export default function CreatorPage() {
     const used = Array.isArray(activeSharedTree.usedContributionUserIds)
       ? activeSharedTree.usedContributionUserIds
       : activeSharedTree.contributors || [];
-    return used.includes(SIMULATED_CURRENT_USER.id);
-  }, [activeSharedTree]);
+    return used.includes(currentUserId);
+  }, [activeSharedTree, currentUserId]);
 
   const isCurrentUserMember = useMemo(() => {
     if (!activeSharedTree) return false;
-    if (activeSharedTree.ownerId === SIMULATED_CURRENT_USER.id) return true;
-    return (activeSharedTree.members || []).some(
-      (m) => m.id === SIMULATED_CURRENT_USER.id
-    );
-  }, [activeSharedTree]);
+    if (activeSharedTree.ownerId === currentUserId) return true;
+    return (activeSharedTree.members || []).some((m) => m.id === currentUserId);
+  }, [activeSharedTree, currentUserId]);
 
   const handlePlaceSharedDecoration = (payload) => {
     if (!activeSharedTree) return;
@@ -184,14 +256,20 @@ export default function CreatorPage() {
       navigate(`/join/${activeSharedTree.shareId}`);
       return;
     }
+    const validation = validateSharedContribution({
+      tree: activeSharedTree,
+      contributorId: currentUserId,
+      catalogId: payload.catalogId || payload.shape,
+    });
     dispatch(
       addGroupContribution({
         sharedTreeId: activeSharedTree.sharedTreeId,
         decoration: {
           decorationId: payload.id,
           sharedTreeId: activeSharedTree.sharedTreeId,
-          contributorId: SIMULATED_CURRENT_USER.id,
-          contributorName: SIMULATED_CURRENT_USER.name,
+          contributorId: currentUserId,
+          contributorName: currentUserName,
+          catalogId: payload.catalogId || payload.shape,
           decorationType: payload.shape,
           name: payload.name,
           color: payload.color,
@@ -204,6 +282,13 @@ export default function CreatorPage() {
       })
     );
     setSelectedSharedDecorationId(payload.id);
+    if (validation.allowed) {
+      setFestiveToast({
+        title: 'Tree decorated successfully!',
+        message:
+          "You've added your one decoration! Invite friends so everyone can contribute to your Christmas tree. 🎄",
+      });
+    }
   };
 
   const unlinkedPreviewConfig = useMemo(
@@ -449,6 +534,58 @@ export default function CreatorPage() {
             }
           }
         }
+
+        if (canUseCloudPersonal) {
+          const cloudTreePayload = {
+            tree: {
+              type: treeStyleId.replace(/-tree$/, '') || 'classic',
+              styleId: treeStyleId,
+              color: treeColor,
+              colorModified,
+              trunkColor,
+              trunkColorModified,
+              scale: treeScale,
+              widthScale,
+              frostAmount,
+              showTrunk,
+              rotationY: treeRotation,
+            },
+            ornaments: {
+              items: ornamentItems,
+              lights: lightsConfig,
+            },
+            topper: topperState,
+            environment: {
+              preset: environmentPreset,
+              snowfallEnabled: false,
+            },
+          };
+
+          const targetCloudId = urlPersonalTreeId || activePersonalTreeId;
+          if (targetCloudId) {
+            await dispatch(
+              saveCloudPersonalTree({
+                treeId: targetCloudId,
+                ...cloudTreePayload,
+              })
+            ).unwrap();
+          } else {
+            const created = await dispatch(
+              createCloudPersonalTree({
+                uid: authUser.id,
+                ownerName: authUser.name,
+                treeName: 'My Christmas Tree',
+                ...cloudTreePayload,
+              })
+            ).unwrap();
+            loadedCloudIdRef.current = created.id;
+            navigate(`/create?treeId=${encodeURIComponent(created.id)}`, {
+              replace: true,
+            });
+          }
+        } else {
+          dispatch(setCloudSaveLocalOnly());
+        }
       }
 
       setSavedBaselineSignature(activeWorkspaceSignature);
@@ -559,9 +696,10 @@ export default function CreatorPage() {
 
   return (
     <div className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#061522]">
-      <LoadingScreen isReady={isSceneReady} error={loadError} />
+      <LoadingScreen isReady={isSceneReady && !isPersonalCloudLoading} error={loadError} />
 
       <TopNav />
+      <FestiveToast toast={festiveToast} onDismiss={handleDismissFestiveToast} />
 
       <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
         <LeftSidebar onSelectCategory={handleSelectCategory} />
@@ -697,12 +835,16 @@ export default function CreatorPage() {
                 ) : saveStatus === 'saved' ? (
                   <>
                     <Check className="h-3.5 w-3.5" />
-                    <span>Saved</span>
+                    <span>
+                      {!activeSharedTree && canUseCloudPersonal && cloudSaveStatus === 'saved_cloud'
+                        ? 'Saved to Cloud'
+                        : 'Saved Locally'}
+                    </span>
                   </>
                 ) : saveStatus === 'error' ? (
                   <>
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>Save Failed</span>
+                    <span>{canUseCloudPersonal ? 'Cloud Save Failed' : 'Save Failed'}</span>
                   </>
                 ) : (
                   <>
@@ -893,6 +1035,13 @@ export default function CreatorPage() {
         sharedTree={shareModalTree}
         unlinkedPreviewConfig={unlinkedPreviewConfig}
         onClose={() => setIsShareOpen(false)}
+        onTreeCreated={() =>
+          setFestiveToast({
+            title: 'Your Christmas tree is ready!',
+            message:
+              'Your tree has been created! Add your decoration and invite friends to make it magical together. 🎄',
+          })
+        }
       />
     </div>
   );

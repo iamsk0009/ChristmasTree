@@ -16,6 +16,7 @@ import {
   commitHistoryTransaction,
 } from '../../features/history/personalHistory';
 import { updateSharedTreeConfig } from '../../features/savedTrees/savedTreesSlice';
+import { selectCurrentUser } from '../../features/auth/authSlice';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 
 const TWO_PI = Math.PI * 2;
@@ -360,6 +361,8 @@ export default function ChristmasScene({
   onRendererReady = null,
 }) {
   const dispatch = useAppDispatch();
+  const activeUser = useAppSelector(selectCurrentUser);
+  const currentActorId = activeUser?.id || SIMULATED_CURRENT_USER.id;
   const controlsRef = useRef(null);
   const [graphicsTierOverride, setGraphicsTierOverride] = useState(null);
   const graphics = useMemo(
@@ -419,6 +422,7 @@ export default function ChristmasScene({
           dispatch(
             updateSharedTreeConfig({
               sharedTreeId: drag.sharedTreeId,
+              actorId: currentActorId,
               treeConfiguration: {
                 ...(drag.sharedTreeConfig || {}),
                 rotationY: nextRot,

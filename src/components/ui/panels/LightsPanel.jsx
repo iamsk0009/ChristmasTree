@@ -42,6 +42,7 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
       dispatch(
         updateSharedTreeConfig({
           sharedTreeId: sharedTree.id,
+          actorId: sharedTree.ownerId,
           lighting: { ...sharedLighting, ...patch },
         })
       );

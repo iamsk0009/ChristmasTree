@@ -23,6 +23,7 @@ export default function ThemePanel({ onCollapse, sharedTree = null }) {
       dispatch(
         updateSharedTreeConfig({
           sharedTreeId: sharedTree.id,
+          actorId: sharedTree.ownerId,
           themeId: theme.id,
           themeLabel: theme.name,
         })

@@ -1,6 +1,17 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { useAppDispatch } from './app/hooks';
+import {
+  setAuthError,
+  setFirebaseAuthUser,
+  setPendingRedirectTo,
+} from './features/auth/authSlice';
+import {
+  observeAuthState,
+  resolveGoogleRedirectResult,
+} from './services/firebase/authService';
 import ErrorBoundary from './components/ui/ErrorBoundary';
+import ProtectedRoute from './components/auth/ProtectedRoute';
 
 const LandingPage = lazy(() => import('./pages/LandingPage'));
 const SelectTreePage = lazy(() => import('./pages/SelectTreePage'));
@@ -12,6 +23,14 @@ const ExplorePage = lazy(() => import('./pages/ExplorePage'));
 const ARStudioPage = lazy(() =>
   import('./features/ar-studio/components/ARStudioPage')
 );
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const SignupPage = lazy(() => import('./pages/SignupPage'));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
+const MemoriesPage = lazy(() => import('./pages/MemoriesPage'));
 
 function RouteFallback() {
   return (
@@ -27,20 +46,106 @@ function RouteFallback() {
 }
 
 export default function App() {
+  const dispatch = useAppDispatch();
+
+  useEffect(() => {
+    let active = true;
+    resolveGoogleRedirectResult().then(({ user, redirectTo, error }) => {
+      if (!active) return;
+      if (error) dispatch(setAuthError(error));
+      if (user) {
+        dispatch(setFirebaseAuthUser(user));
+        if (redirectTo) dispatch(setPendingRedirectTo(redirectTo));
+      }
+    });
+
+    const unsubscribe = observeAuthState((user) => {
+      dispatch(setFirebaseAuthUser(user));
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [dispatch]);
+
   return (
     <ErrorBoundary>
       <BrowserRouter>
         <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/" element={<LandingPage />} />
-            <Route path="/select-tree" element={<SelectTreePage />} />
-            <Route path="/create" element={<CreatorPage />} />
-            <Route path="/my-trees" element={<MySharedTreesPage />} />
-            <Route path="/join/:shareId" element={<JoinSharedTreePage />} />
+            <Route
+              path="/select-tree"
+              element={
+                <ProtectedRoute>
+                  <SelectTreePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/create"
+              element={
+                <ProtectedRoute>
+                  <CreatorPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/my-trees"
+              element={
+                <ProtectedRoute>
+                  <MySharedTreesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/join/:shareId"
+              element={
+                <ProtectedRoute>
+                  <JoinSharedTreePage />
+                </ProtectedRoute>
+              }
+            />
             <Route path="/tree/:shareId" element={<SharedTreePage />} />
             <Route path="/explore" element={<ExplorePage />} />
             <Route path="/ar" element={<ARStudioPage />} />
             <Route path="/ar/:shareId" element={<ARStudioPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/signup" element={<SignupPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
+            <Route
+              path="/profile"
+              element={
+                <ProtectedRoute>
+                  <ProfilePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/settings"
+              element={
+                <ProtectedRoute>
+                  <SettingsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/notifications"
+              element={
+                <ProtectedRoute>
+                  <NotificationsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/memories"
+              element={
+                <ProtectedRoute>
+                  <MemoriesPage />
+                </ProtectedRoute>
+              }
+            />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>

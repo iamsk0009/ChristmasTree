@@ -220,6 +220,42 @@ const treeSlice = createSlice({
       });
       savePersistedTree(state);
     },
+    hydrateTree(state, action) {
+      const incoming = action.payload || {};
+      Object.assign(state, {
+        ...baseState,
+        type: incoming.type || baseState.type,
+        styleId: incoming.styleId || baseState.styleId,
+        color: incoming.color || baseState.color,
+        colorModified: Boolean(incoming.colorModified),
+        trunkColor: incoming.trunkColor || baseState.trunkColor,
+        trunkColorModified: Boolean(incoming.trunkColorModified),
+        scale: typeof incoming.scale === 'number' ? incoming.scale : baseState.scale,
+        widthScale:
+          typeof incoming.widthScale === 'number'
+            ? incoming.widthScale
+            : baseState.widthScale,
+        frostAmount:
+          typeof incoming.frostAmount === 'number'
+            ? incoming.frostAmount
+            : baseState.frostAmount,
+        branchDensity:
+          typeof incoming.branchDensity === 'number'
+            ? incoming.branchDensity
+            : baseState.branchDensity,
+        showTrunk:
+          typeof incoming.showTrunk === 'boolean'
+            ? incoming.showTrunk
+            : baseState.showTrunk,
+        rotationY:
+          typeof incoming.rotationY === 'number'
+            ? incoming.rotationY
+            : baseState.rotationY,
+        past: [],
+        future: [],
+      });
+      savePersistedTree(state);
+    },
   },
 });
 
@@ -238,6 +274,7 @@ export const {
   undoTree,
   redoTree,
   resetTreeAll,
+  hydrateTree,
 } = treeSlice.actions;
 
 export const selectTreeType = (state) => state.tree.type;
