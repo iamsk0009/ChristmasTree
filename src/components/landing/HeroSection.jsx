@@ -12,13 +12,6 @@ const HIGHLIGHTS = [
 export default function HeroSection() {
   const navigate = useNavigate();
 
-  const scrollToExplore = () => {
-    const el = document.getElementById('explore');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
-
   return (
     <section
       id="hero"
@@ -73,7 +66,7 @@ export default function HeroSection() {
 
             <button
               type="button"
-              onClick={scrollToExplore}
+              onClick={() => navigate('/explore')}
               className="inline-flex items-center gap-2 rounded-full border border-[#D6AD43]/40 bg-[#061812]/65 px-6 py-3 text-xs font-medium text-[#F7F3E9] backdrop-blur-md transition-all duration-200 hover:border-[#D6AD43] hover:bg-[#0B291F]/80 sm:text-sm"
             >
               Explore Trees

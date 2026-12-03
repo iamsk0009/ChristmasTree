@@ -461,6 +461,8 @@ export async function createSharedTree({
   themeLabel,
   visibility = 'private',
   treeConfiguration = null,
+  decorations = [],
+  topper = null,
   lighting = null,
   environment = null,
   linkedFromPersonal = false,
@@ -491,7 +493,99 @@ export async function createSharedTree({
     joinedAt: nowIso,
   };
 
-  // Bare tree enforcement: 0 ornaments, 0 gifts, no topper.
+  const resolvedTopper = sanitizeFirestorePayload(
+    topper && typeof topper === 'object'
+      ? {
+          type: topper.type || 'none',
+          color: topper.color || '#FFD700',
+          scale: typeof topper.scale === 'number' ? topper.scale : 1,
+          ...(typeof topper.rotationY === 'number' ? { rotationY: topper.rotationY } : {}),
+          ...(typeof topper.glowIntensity === 'number'
+            ? { glowIntensity: topper.glowIntensity }
+            : {}),
+        }
+      : { type: 'none', color: '#FFD700', scale: 1 }
+  );
+  const resolvedLighting = sanitizeFirestorePayload(lighting || themeDef.lighting);
+
+  const initialOrnamentDocs = [];
+  const typeCountMap = new Map();
+  if (Array.isArray(decorations)) {
+    decorations.forEach((raw, idx) => {
+      if (!raw || typeof raw !== 'object') return;
+      const catalogId = String(
+        raw.catalogId || raw.type || raw.shape || raw.decorationType || 'classic-bauble'
+      ).trim();
+      if (!catalogId || catalogId === 'lights' || catalogId === 'topper') return;
+      const currentCount = typeCountMap.get(catalogId) || 0;
+      if (currentCount >= 5) return;
+      typeCountMap.set(catalogId, currentCount + 1);
+
+      const ornamentRef = doc(collection(firestoreDb, TREES_COLLECTION, treeRef.id, 'ornaments'));
+      const shape = raw.shape || raw.decorationType || 'bauble';
+      initialOrnamentDocs.push({
+        ref: ornamentRef,
+        data: sanitizeFirestorePayload({
+          id: ornamentRef.id,
+          decorationId: ornamentRef.id,
+          treeId: treeRef.id,
+          sharedTreeId: treeRef.id,
+          catalogId,
+          decorationType: raw.decorationType || shape,
+          shape,
+          category: raw.category || (shape === 'gift' ? 'gifts' : 'balls'),
+          name: String(raw.name || 'Ornament').slice(0, 60),
+          color: typeof raw.color === 'string' ? raw.color.slice(0, 24) : '#D92626',
+          position: Array.isArray(raw.position) ? raw.position : [0, 1.5, 0.8],
+          rotation: Array.isArray(raw.rotation) ? raw.rotation : [0, 0, 0],
+          scale: typeof raw.scale === 'number' && Number.isFinite(raw.scale) ? raw.scale : 0.16,
+          metalness: typeof raw.metalness === 'number' ? raw.metalness : 0.45,
+          roughness: typeof raw.roughness === 'number' ? raw.roughness : 0.25,
+          isInitialDecoration: true,
+          contributorId: null,
+          contributionId: null,
+          contributorName: null,
+          status: 'active',
+          orderIndex: idx,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        localSerialized: {
+          id: ornamentRef.id,
+          decorationId: ornamentRef.id,
+          treeId: treeRef.id,
+          sharedTreeId: treeRef.id,
+          catalogId,
+          decorationType: raw.decorationType || shape,
+          shape,
+          category: raw.category || (shape === 'gift' ? 'gifts' : 'balls'),
+          name: String(raw.name || 'Ornament').slice(0, 60),
+          color: typeof raw.color === 'string' ? raw.color.slice(0, 24) : '#D92626',
+          position: Array.isArray(raw.position) ? raw.position : [0, 1.5, 0.8],
+          rotation: Array.isArray(raw.rotation) ? raw.rotation : [0, 0, 0],
+          scale: typeof raw.scale === 'number' && Number.isFinite(raw.scale) ? raw.scale : 0.16,
+          metalness: typeof raw.metalness === 'number' ? raw.metalness : 0.45,
+          roughness: typeof raw.roughness === 'number' ? raw.roughness : 0.25,
+          isInitialDecoration: true,
+          contributorId: null,
+          contributionId: null,
+          contributorName: null,
+          status: 'active',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      });
+    });
+  }
+
+  if (resolvedLighting?.enabled === true) {
+    typeCountMap.set('lights', 1);
+  }
+  if (resolvedTopper?.type && resolvedTopper.type !== 'none') {
+    typeCountMap.set('topper', 1);
+  }
+
+  // Preserve starting appearance & decorations without consuming any contribution slots.
   const payload = {
     ownerId,
     ownerName: ownerName || 'You',
@@ -528,9 +622,9 @@ export async function createSharedTree({
       },
       { includeDefaults: true }
     ),
-    topper: sanitizeFirestorePayload({ type: 'none', color: '#FFD700', scale: 1 }),
-    lighting: sanitizeFirestorePayload(lighting || themeDef.lighting),
-    ornamentCount: 0,
+    topper: resolvedTopper,
+    lighting: resolvedLighting,
+    ornamentCount: initialOrnamentDocs.length,
     memberIds: [ownerId],
     members: [initialMember],
     contributorIds: [],
@@ -568,6 +662,19 @@ export async function createSharedTree({
     active: true,
     createdAt: serverTimestamp(),
   });
+  for (const [catalogId, count] of typeCountMap.entries()) {
+    batch.set(
+      doc(firestoreDb, TREES_COLLECTION, treeRef.id, 'typeCounts', catalogId),
+      {
+        catalogId,
+        count,
+        updatedAt: serverTimestamp(),
+      }
+    );
+  }
+  for (const item of initialOrnamentDocs) {
+    batch.set(item.ref, item.data);
+  }
   await batch.commit();
 
   return serializeSharedTreeForRedux(
@@ -577,7 +684,7 @@ export async function createSharedTree({
       createdAt: nowIso,
       updatedAt: nowIso,
     },
-    []
+    initialOrnamentDocs.map((item) => item.localSerialized)
   );
 }
 

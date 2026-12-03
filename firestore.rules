@@ -273,13 +273,25 @@ service cloud.firestore {
         allow read: if getTree(treeId).visibility == 'public'
           || isTreeMember(getTree(treeId));
 
-        allow create: if isVerifiedUser()
-          && isTreeMember(getTree(treeId))
-          && request.resource.data.catalogId == catalogId
-          && request.resource.data.count == 1
-          && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
-          && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
-          && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == catalogId;
+        allow create: if isVerifiedUser() && (
+          (
+            isTreeMember(getTree(treeId))
+            && request.resource.data.catalogId == catalogId
+            && request.resource.data.count == 1
+            && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == catalogId
+          )
+          || (
+            !exists(/databases/$(database)/documents/trees/$(treeId))
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.ownerId == uid()
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.isShared == true
+            && request.resource.data.catalogId == catalogId
+            && request.resource.data.count is int
+            && request.resource.data.count >= 1
+            && request.resource.data.count <= maxTypeLimit(catalogId)
+          )
+        );
 
         allow update: if isVerifiedUser()
           && isTreeMember(getTree(treeId))
@@ -311,7 +323,16 @@ service cloud.firestore {
           || isTreeMember(getTree(treeId));
 
         allow create: if isVerifiedUser() && (
-          (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
+          (
+            !exists(/databases/$(database)/documents/trees/$(treeId))
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.ownerId == uid()
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.isShared == true
+            && request.resource.data.isInitialDecoration == true
+            && request.resource.data.contributorId == null
+            && request.resource.data.contributionId == null
+            && existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId))
+          )
+          || (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
           || (
             isTreeMember(getTree(treeId))
             && getTree(treeId).isShared == true

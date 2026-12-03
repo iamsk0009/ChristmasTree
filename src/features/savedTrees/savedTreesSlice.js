@@ -431,14 +431,26 @@ const savedTreesSlice = createSlice({
 
       const preset = themeDefaults[themeId] || themeDefaults['classic-red'];
       const normalizedDecorations = Array.isArray(decorations)
-        ? decorations.map((d, idx) => ({
-            ...d,
-            decorationId: d.decorationId || d.id || `${id}-dec-${idx + 1}`,
-            sharedTreeId: id,
-            contributorId: d.contributorId || SIMULATED_CURRENT_USER.id,
-            contributorName: d.contributorName || SIMULATED_CURRENT_USER.name,
-          }))
+        ? decorations.map((d, idx) => {
+            const isInitial = Boolean(d.isInitialDecoration || !d.contributorId);
+            return {
+              ...d,
+              decorationId: d.decorationId || d.id || `${id}-dec-${idx + 1}`,
+              catalogId: d.catalogId || d.type || d.shape || d.decorationType || 'classic-bauble',
+              sharedTreeId: id,
+              isInitialDecoration: isInitial,
+              contributorId: isInitial ? null : d.contributorId || SIMULATED_CURRENT_USER.id,
+              contributorName: isInitial ? null : d.contributorName || SIMULATED_CURRENT_USER.name,
+            };
+          })
         : [];
+      const activeContributorIds = Array.from(
+        new Set(
+          normalizedDecorations
+            .filter((d) => !d.isInitialDecoration && d.contributorId)
+            .map((d) => d.contributorId)
+        )
+      );
 
       const newTree = {
         id,
@@ -468,9 +480,8 @@ const savedTreesSlice = createSlice({
             },
         topper: topper ? { ...topper } : preset.topper,
         lighting: lighting ? { ...lighting } : preset.lighting,
-        contributors: normalizedDecorations.length > 0 ? [SIMULATED_CURRENT_USER.id] : [],
-        usedContributionUserIds:
-          normalizedDecorations.length > 0 ? [SIMULATED_CURRENT_USER.id] : [],
+        contributors: activeContributorIds,
+        usedContributionUserIds: activeContributorIds,
         members: [
           {
             id: SIMULATED_CURRENT_USER.id,

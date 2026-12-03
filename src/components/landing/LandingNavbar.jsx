@@ -4,7 +4,7 @@ import { Menu, TreePine, X } from 'lucide-react';
 
 const NAV_LINKS = [
   { label: 'Home', target: 'hero' },
-  { label: 'Explore', target: 'explore' },
+  { label: 'Explore', to: '/explore' },
   { label: 'About', target: 'about' },
 ];
 
@@ -41,16 +41,26 @@ export default function LandingNavbar() {
           aria-label="Primary navigation"
           className="hidden md:flex items-center gap-8"
         >
-          {NAV_LINKS.map((item) => (
-            <button
-              key={item.target}
-              type="button"
-              onClick={() => scrollToSection(item.target)}
-              className="text-xs font-medium tracking-[0.12em] uppercase text-[#F7F3E9]/75 transition-colors duration-200 hover:text-[#D6AD43]"
-            >
-              {item.label}
-            </button>
-          ))}
+          {NAV_LINKS.map((item) =>
+            item.to ? (
+              <Link
+                key={item.label}
+                to={item.to}
+                className="text-xs font-medium tracking-[0.12em] uppercase text-[#F7F3E9]/75 transition-colors duration-200 hover:text-[#D6AD43]"
+              >
+                {item.label}
+              </Link>
+            ) : (
+              <button
+                key={item.target}
+                type="button"
+                onClick={() => scrollToSection(item.target)}
+                className="text-xs font-medium tracking-[0.12em] uppercase text-[#F7F3E9]/75 transition-colors duration-200 hover:text-[#D6AD43]"
+              >
+                {item.label}
+              </button>
+            )
+          )}
           <Link
             to="/my-trees"
             className="text-xs font-medium tracking-[0.12em] uppercase text-[#D6AD43]/90 transition-colors duration-200 hover:text-[#D6AD43]"
@@ -90,16 +100,27 @@ export default function LandingNavbar() {
       {mobileOpen && (
         <div className="border-t border-[#D6AD43]/15 bg-[#061812]/95 px-5 py-4 backdrop-blur-xl md:hidden">
           <nav className="flex flex-col gap-3">
-            {NAV_LINKS.map((item) => (
-              <button
-                key={item.target}
-                type="button"
-                onClick={() => scrollToSection(item.target)}
-                className="py-1.5 text-left text-xs font-medium tracking-[0.12em] uppercase text-[#F7F3E9]/80 hover:text-[#D6AD43]"
-              >
-                {item.label}
-              </button>
-            ))}
+            {NAV_LINKS.map((item) =>
+              item.to ? (
+                <Link
+                  key={item.label}
+                  to={item.to}
+                  onClick={() => setMobileOpen(false)}
+                  className="py-1.5 text-left text-xs font-medium tracking-[0.12em] uppercase text-[#F7F3E9]/80 hover:text-[#D6AD43]"
+                >
+                  {item.label}
+                </Link>
+              ) : (
+                <button
+                  key={item.target}
+                  type="button"
+                  onClick={() => scrollToSection(item.target)}
+                  className="py-1.5 text-left text-xs font-medium tracking-[0.12em] uppercase text-[#F7F3E9]/80 hover:text-[#D6AD43]"
+                >
+                  {item.label}
+                </button>
+              )
+            )}
             <Link
               to="/my-trees"
               onClick={() => setMobileOpen(false)}

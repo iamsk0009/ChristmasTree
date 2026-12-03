@@ -532,4 +532,81 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
     await assertFails(deleteDoc(doc(dbC, 'trees', 'tree-1', 'ornaments', 'legacy-orn-b')));
     await assertSucceeds(deleteDoc(doc(dbB, 'trees', 'tree-1', 'ornaments', 'legacy-orn-b')));
   });
+
+  it('24. Owner can seed initial copied decorations on shared tree creation without consuming contribution slots', async () => {
+    const dbOwner = authedDb('owner-1', 'owner1@example.com');
+    const batch = writeBatch(dbOwner);
+    const treeRef = doc(dbOwner, 'trees', 'shared-copied-tree');
+    batch.set(treeRef, {
+      ownerId: 'owner-1',
+      ownerName: 'Owner',
+      isShared: true,
+      visibility: 'private',
+      shareId: 'copied-tree-slug',
+      memberIds: ['owner-1'],
+      contributorIds: [],
+      usedContributionUserIds: [],
+      ornamentCount: 2,
+      topper: { type: 'golden-star', color: '#FACC15', scale: 1 },
+      lighting: { enabled: true, style: 'warm-white' },
+    });
+    batch.set(doc(dbOwner, 'trees', 'shared-copied-tree', 'members', 'owner-1'), {
+      uid: 'owner-1',
+      id: 'owner-1',
+      name: 'Owner',
+      role: 'owner',
+    });
+    batch.set(doc(dbOwner, 'shareLinks', 'copied-tree-slug'), {
+      shareId: 'copied-tree-slug',
+      treeId: 'shared-copied-tree',
+      ownerId: 'owner-1',
+      active: true,
+    });
+    batch.set(doc(dbOwner, 'trees', 'shared-copied-tree', 'typeCounts', 'classic-bauble'), {
+      catalogId: 'classic-bauble',
+      count: 2,
+    });
+    batch.set(doc(dbOwner, 'trees', 'shared-copied-tree', 'ornaments', 'init-1'), {
+      id: 'init-1',
+      treeId: 'shared-copied-tree',
+      catalogId: 'classic-bauble',
+      isInitialDecoration: true,
+      contributorId: null,
+      contributionId: null,
+    });
+    batch.set(doc(dbOwner, 'trees', 'shared-copied-tree', 'ornaments', 'init-2'), {
+      id: 'init-2',
+      treeId: 'shared-copied-tree',
+      catalogId: 'classic-bauble',
+      isInitialDecoration: true,
+      contributorId: null,
+      contributionId: null,
+    });
+    await assertSucceeds(batch.commit());
+
+    // Owner still has their 1 contribution slot available
+    await assertSucceeds(performSparkContribution(dbOwner, 'shared-copied-tree', 'owner-1', 'classic-bauble'));
+    // Owner cannot contribute a 2nd item from another category
+    await assertFails(performSparkContribution(dbOwner, 'shared-copied-tree', 'owner-1', 'golden-bell'));
+
+    // Friend joins and gets 1 contribution slot; initial topper/lights remain protected
+    await addMemberWithRulesDisabled('shared-copied-tree', 'friend-2', 'Friend');
+    const dbFriend = authedDb('friend-2', 'friend2@example.com');
+    await assertFails(performSparkContribution(dbFriend, 'shared-copied-tree', 'friend-2', 'topper'));
+    await assertSucceeds(performSparkContribution(dbFriend, 'shared-copied-tree', 'friend-2', 'golden-bell'));
+  });
+
+  it('25. Initial decoration creation rule cannot be used after tree creation', async () => {
+    const dbOwner = authedDb('owner-1', 'owner1@example.com');
+    await assertFails(
+      setDoc(doc(dbOwner, 'trees', 'tree-1', 'ornaments', 'post-create-init'), {
+        id: 'post-create-init',
+        treeId: 'tree-1',
+        catalogId: 'classic-bauble',
+        isInitialDecoration: true,
+        contributorId: null,
+        contributionId: null,
+      })
+    );
+  });
 });

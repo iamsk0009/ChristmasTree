@@ -443,7 +443,11 @@ export default function CreatorPage() {
       },
       decorations: ornamentItems.map((o) => ({
         decorationId: o.id,
-        decorationType: o.shape,
+        catalogId: o.catalogId || o.type || o.shape || 'classic-bauble',
+        decorationType: o.shape || o.decorationType || 'bauble',
+        shape: o.shape || o.decorationType || 'bauble',
+        category:
+          o.category || ((o.shape || o.decorationType) === 'gift' ? 'gifts' : 'balls'),
         name: o.name,
         color: o.color,
         position: o.position,
@@ -451,8 +455,9 @@ export default function CreatorPage() {
         scale: o.scale,
         metalness: o.metalness,
         roughness: o.roughness,
-        contributorId: currentUserId,
-        contributorName: currentUserName,
+        isInitialDecoration: true,
+        contributorId: null,
+        contributorName: null,
       })),
       topper: topperState,
       lighting: lightsConfig,
@@ -1298,13 +1303,19 @@ export default function CreatorPage() {
         sharedTree={shareModalTree}
         unlinkedPreviewConfig={unlinkedPreviewConfig}
         onClose={() => setIsShareOpen(false)}
-        onTreeCreated={() =>
+        onTreeCreated={(createdTree) => {
+          if (createdTree?.id) {
+            dispatch(setActiveSharedTree(createdTree.id));
+            navigate(`/create?sharedTreeId=${encodeURIComponent(createdTree.id)}`, {
+              replace: true,
+            });
+          }
           setFestiveToast({
             title: 'Your Christmas tree is ready!',
             message:
               'Your tree has been created! Add your decoration and invite friends to make it magical together. 🎄',
-          })
-        }
+          });
+        }}
       />
     </div>
   );
