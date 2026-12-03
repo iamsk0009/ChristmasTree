@@ -15,6 +15,10 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
+import {
+  sanitizeFirestorePayload,
+  sanitizeTreeConfiguration,
+} from '../../utils/firestoreSanitizer';
 
 export const TREES_COLLECTION = 'trees';
 export const MEMBERS_SUBCOLLECTION = 'members';
@@ -104,20 +108,9 @@ export async function createTreeDocument(ownerUid, treeInput) {
       preset: treeInput?.themeId || 'classic-red',
       snowfallEnabled: false,
     },
-    treeConfiguration: treeInput?.treeConfiguration || {
-      type: 'classic',
-      styleId: 'classic-tree',
-      color: '#176B38',
-      colorModified: false,
-      trunkColor: '#4e3524',
-      trunkColorModified: false,
-      scale: 1,
-      widthScale: 1,
-      frostAmount: 0,
-      branchDensity: 1,
-      showTrunk: true,
-      rotationY: 0,
-    },
+    treeConfiguration: sanitizeTreeConfiguration(treeInput?.treeConfiguration, {
+      includeDefaults: true,
+    }),
     topper: treeInput?.topper || {
       type: 'none',
       color: '#FACC15',
@@ -143,9 +136,10 @@ export async function createTreeDocument(ownerUid, treeInput) {
     updatedAt: serverTimestamp(),
   };
 
-  await setDoc(docRef, payload);
+  const sanitizedPayload = sanitizeFirestorePayload(payload);
+  await setDoc(docRef, sanitizedPayload);
   return {
-    ...payload,
+    ...sanitizedPayload,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     updatedTs: Date.now(),
@@ -256,28 +250,34 @@ export async function updateTreeDocument(treeId, updates) {
     allowed.environment = updates.environment;
   }
   if (updates?.treeConfiguration && typeof updates.treeConfiguration === 'object') {
-    allowed.treeConfiguration = updates.treeConfiguration;
+    const cleanedConfig = sanitizeTreeConfiguration(updates.treeConfiguration, {
+      includeDefaults: false,
+    });
+    if (Object.keys(cleanedConfig).length > 0) {
+      allowed.treeConfiguration = cleanedConfig;
+    }
   }
   if (updates?.topper && typeof updates.topper === 'object') {
-    allowed.topper = updates.topper;
+    allowed.topper = sanitizeFirestorePayload(updates.topper);
   }
   if (updates?.lighting && typeof updates.lighting === 'object') {
-    allowed.lighting = updates.lighting;
+    allowed.lighting = sanitizeFirestorePayload(updates.lighting);
   }
   if (typeof updates?.previewImageUrl === 'string' || updates?.previewImageUrl === null) {
     allowed.previewImageUrl = updates.previewImageUrl;
   }
 
-  if (Object.keys(allowed).length === 0) {
+  const sanitizedAllowed = sanitizeFirestorePayload(allowed);
+  if (!sanitizedAllowed || Object.keys(sanitizedAllowed).length === 0) {
     throw new Error('No valid tree fields provided for update.');
   }
 
-  allowed.updatedAt = serverTimestamp();
+  sanitizedAllowed.updatedAt = serverTimestamp();
   const ref = doc(firestoreDb, TREES_COLLECTION, treeId);
-  await updateDoc(ref, allowed);
+  await updateDoc(ref, sanitizedAllowed);
   return {
     id: treeId,
-    ...allowed,
+    ...sanitizedAllowed,
     updatedAt: new Date().toISOString(),
     updatedTs: Date.now(),
   };
@@ -510,23 +510,26 @@ export async function createSharedTree({
       preset: themeId,
       snowfallEnabled: themeId === 'winter-snow',
     },
-    treeConfiguration: {
-      type: 'classic',
-      styleId: 'classic-tree',
-      color: themeDef.foliageColor,
-      colorModified: themeDef.colorModified,
-      trunkColor: '#4e3524',
-      trunkColorModified: false,
-      scale: 1,
-      widthScale: 1,
-      frostAmount: themeDef.frostAmount,
-      branchDensity: 1,
-      showTrunk: true,
-      rotationY: 0,
-      ...(treeConfiguration || {}),
-    },
-    topper: { type: 'none', color: '#FFD700', scale: 1 },
-    lighting: lighting || themeDef.lighting,
+    treeConfiguration: sanitizeTreeConfiguration(
+      {
+        type: 'classic',
+        styleId: 'classic-tree',
+        color: themeDef.foliageColor,
+        colorModified: themeDef.colorModified,
+        trunkColor: '#4e3524',
+        trunkColorModified: false,
+        scale: 1,
+        widthScale: 1,
+        frostAmount: themeDef.frostAmount,
+        branchDensity: 1,
+        showTrunk: true,
+        rotationY: 0,
+        ...(treeConfiguration || {}),
+      },
+      { includeDefaults: true }
+    ),
+    topper: sanitizeFirestorePayload({ type: 'none', color: '#FFD700', scale: 1 }),
+    lighting: sanitizeFirestorePayload(lighting || themeDef.lighting),
     ornamentCount: 0,
     memberIds: [ownerId],
     members: [initialMember],
@@ -536,8 +539,9 @@ export async function createSharedTree({
     updatedAt: serverTimestamp(),
   };
 
+  const sanitizedSharedPayload = sanitizeFirestorePayload(payload);
   const batch = writeBatch(firestoreDb);
-  batch.set(treeRef, payload);
+  batch.set(treeRef, sanitizedSharedPayload);
   batch.set(
     doc(firestoreDb, TREES_COLLECTION, treeRef.id, MEMBERS_SUBCOLLECTION, ownerId),
     {
@@ -732,19 +736,29 @@ export async function updateSharedTreeMetadata(treeId, actorId, updates = {}) {
     allowed.published = updates.visibility === 'public';
   }
   if (updates.treeConfiguration && typeof updates.treeConfiguration === 'object') {
-    allowed.treeConfiguration = updates.treeConfiguration;
+    const cleanedConfig = sanitizeTreeConfiguration(updates.treeConfiguration, {
+      includeDefaults: false,
+    });
+    if (Object.keys(cleanedConfig).length > 0) {
+      allowed.treeConfiguration = cleanedConfig;
+    }
   }
   if (updates.topper && typeof updates.topper === 'object') {
-    allowed.topper = updates.topper;
+    allowed.topper = sanitizeFirestorePayload(updates.topper);
   }
   if (updates.lighting && typeof updates.lighting === 'object') {
-    allowed.lighting = updates.lighting;
+    allowed.lighting = sanitizeFirestorePayload(updates.lighting);
   }
   if (typeof updates.themeId === 'string') allowed.themeId = updates.themeId;
   if (typeof updates.themeLabel === 'string') allowed.themeLabel = updates.themeLabel;
 
-  allowed.updatedAt = serverTimestamp();
-  await updateDoc(treeRef, allowed);
+  const sanitizedAllowed = sanitizeFirestorePayload(allowed);
+  if (!sanitizedAllowed || Object.keys(sanitizedAllowed).length === 0) {
+    return true;
+  }
+
+  sanitizedAllowed.updatedAt = serverTimestamp();
+  await updateDoc(treeRef, sanitizedAllowed);
   return true;
 }
 

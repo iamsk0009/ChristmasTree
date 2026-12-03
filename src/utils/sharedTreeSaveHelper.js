@@ -1,3 +1,5 @@
+import { sanitizeTreeConfiguration } from './firestoreSanitizer.js';
+
 /**
  * Helpers for persisting active shared-tree configuration metadata to Firestore
  * when Save Changes is clicked in CreatorPage.
@@ -25,7 +27,12 @@ export function buildSharedTreeSaveMetadataPayload(sharedTree) {
     sharedTree.treeConfiguration &&
     typeof sharedTree.treeConfiguration === 'object'
   ) {
-    payload.treeConfiguration = sharedTree.treeConfiguration;
+    const cleanedConfig = sanitizeTreeConfiguration(sharedTree.treeConfiguration, {
+      includeDefaults: false,
+    });
+    if (Object.keys(cleanedConfig).length > 0) {
+      payload.treeConfiguration = cleanedConfig;
+    }
   }
   if (typeof sharedTree.themeId === 'string' && sharedTree.themeId) {
     payload.themeId = sharedTree.themeId;

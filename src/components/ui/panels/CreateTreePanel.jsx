@@ -157,15 +157,15 @@ export default function CreateTreePanel({
             disabled={!isOwner}
             onClick={() => {
               if (isSharedMode) {
-                const classic = TREE_STYLE_PRESETS.classic;
+                const classic = TREE_STYLE_PRESETS['classic-tree'];
                 updateSharedConfig({
-                  styleId: 'classic',
+                  styleId: 'classic-tree',
                   foliageColor: classic.color,
                   colorModified: false,
                   frostAmount: classic.frostAmount,
-                  scale: classic.scale,
+                  scale: 1,
                   widthScale: classic.widthScale,
-                  trunkColor: undefined,
+                  trunkColor: classic.trunkColor,
                   trunkColorModified: false,
                   showTrunk: true,
                   rotationY: 0,
@@ -220,9 +220,9 @@ export default function CreateTreePanel({
                     ? updateSharedConfig({
                         styleId: id,
                         foliageColor: preset.color,
-                        colorModified: id !== 'classic',
+                        colorModified: id !== 'classic-tree',
                         frostAmount: preset.frostAmount,
-                        scale: preset.scale,
+                        scale: preset.scale ?? scale ?? 1,
                         widthScale: preset.widthScale,
                       })
                     : dispatch(applyTreeStylePreset(id))

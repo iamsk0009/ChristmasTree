@@ -16,29 +16,37 @@ export function useTreeAnimation(groupRef, targetScale, widthScale = 1) {
     const targetY = targetScale;
     const targetZ = targetScale * widthScale;
 
-    const ctx = gsap.context(() => {
-      if (!hasMountedRef.current) {
-        hasMountedRef.current = true;
-        group.scale.set(targetX * 0.92, targetY * 0.92, targetZ * 0.92);
-        gsap.to(group.scale, {
-          x: targetX,
-          y: targetY,
-          z: targetZ,
-          duration: 0.85,
-          ease: 'power3.out',
-        });
-      } else {
-        gsap.to(group.scale, {
-          x: targetX,
-          y: targetY,
-          z: targetZ,
-          duration: 0.42,
-          ease: 'power2.out',
-          overwrite: 'auto',
-        });
-      }
-    }, groupRef);
+    gsap.killTweensOf(group.scale);
 
-    return () => ctx.revert();
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      group.scale.set(targetX * 0.92, targetY * 0.92, targetZ * 0.92);
+      gsap.to(group.scale, {
+        x: targetX,
+        y: targetY,
+        z: targetZ,
+        duration: 0.85,
+        ease: 'power3.out',
+        overwrite: true,
+      });
+    } else {
+      gsap.to(group.scale, {
+        x: targetX,
+        y: targetY,
+        z: targetZ,
+        duration: 0.42,
+        ease: 'power2.out',
+        overwrite: true,
+      });
+    }
   }, [groupRef, targetScale, widthScale]);
+
+  useEffect(() => {
+    const scaleTarget = groupRef.current?.scale;
+    return () => {
+      if (scaleTarget) {
+        gsap.killTweensOf(scaleTarget);
+      }
+    };
+  }, [groupRef]);
 }

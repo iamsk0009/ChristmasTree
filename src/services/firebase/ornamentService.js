@@ -106,7 +106,7 @@ export async function syncPersonalTreeOrnaments(treeId, items = []) {
       {
         id: item.id,
         treeId,
-        catalogId: item.catalogId || item.shape || 'classic-bauble',
+        catalogId: item.catalogId || item.type || item.shape || 'classic-bauble',
         shape: item.shape || 'bauble',
         category: item.category || 'balls',
         name: item.name || 'Ornament',

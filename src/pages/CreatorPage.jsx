@@ -102,11 +102,13 @@ import TopNav from '../components/ui/TopNav';
 import FestiveToast from '../components/ui/FestiveToast';
 import LeftSidebar from '../components/ui/LeftSidebar';
 import CustomizationPanel from '../components/ui/CustomizationPanel';
-import BottomDecorBar from '../components/ui/BottomDecorBar';
 import MobileDecorBottomSheet from '../components/ui/MobileDecorBottomSheet';
 import MobileExpandableDrawer from '../components/ui/MobileExpandableDrawer';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
-import ARLaunchButton from '../features/ar-studio/components/ARLaunchButton';
+// AR TEMPORARILY DISABLED
+// AR will be re-enabled after the main Christmas Tree Creator project is completed.
+// Preserve the original implementation. Do not delete.
+// import ARLaunchButton from '../features/ar-studio/components/ARLaunchButton';
 
 const DECOR_SECTIONS = new Set(['decorate', 'gifts', 'ornaments', 'lights']);
 
@@ -355,7 +357,7 @@ export default function CreatorPage() {
     const validation = validateSharedContribution({
       tree: activeSharedTree,
       contributorId: currentUserId,
-      catalogId: payload.catalogId || payload.shape,
+      catalogId: payload.catalogId || payload.type || payload.shape,
     });
 
     if (!validation.allowed) {
@@ -368,7 +370,7 @@ export default function CreatorPage() {
       sharedTreeId: activeSharedTree.sharedTreeId,
       contributorId: currentUserId,
       contributorName: currentUserName,
-      catalogId: payload.catalogId || payload.shape,
+      catalogId: payload.catalogId || payload.type || payload.shape,
       decorationType: payload.shape,
       name: payload.name,
       color: payload.color,
@@ -1053,7 +1055,10 @@ export default function CreatorPage() {
                 </button>
               )}
 
-              <ARLaunchButton sharedTree={activeSharedTree} />
+              {/* AR TEMPORARILY DISABLED
+                  AR will be re-enabled after the main Christmas Tree Creator project is completed.
+                  Preserve the original implementation. Do not delete.
+                  <ARLaunchButton sharedTree={activeSharedTree} /> */}
             </div>
 
             {/* Shared Tree Context Banner */}
@@ -1147,7 +1152,7 @@ export default function CreatorPage() {
           {(placementFeedback || (activeSharedTree && ruleMessage)) && (
             <div
               className={`pointer-events-none absolute left-1/2 z-30 flex w-max max-w-[92vw] -translate-x-1/2 flex-col items-center gap-2 ${
-                isSidebarOpen ? 'bottom-4 lg:bottom-28 lg:pr-[330px]' : 'bottom-24 lg:bottom-28'
+                isSidebarOpen ? 'bottom-4 lg:bottom-6 lg:pr-[330px]' : 'bottom-24 lg:bottom-6'
               }`}
             >
               {placementFeedback && (
@@ -1185,7 +1190,7 @@ export default function CreatorPage() {
             className={`
               hidden lg:flex
               absolute right-4 top-4 z-20
-              w-[306px] max-h-[calc(100%-128px)] flex-col overflow-hidden
+              w-[306px] max-h-[calc(100%-32px)] flex-col overflow-hidden
               rounded-2xl border border-[#D6AD43]/25
               bg-[#071C16]/88 backdrop-blur-xl
               shadow-[0_20px_50px_rgba(0,0,0,0.45)]
@@ -1235,11 +1240,6 @@ export default function CreatorPage() {
                 </div>
               </div>
             )}
-
-          <BottomDecorBar
-            isSidebarOpen={isSidebarOpen}
-            onOpenDecorate={() => setIsSidebarOpen(true)}
-          />
         </div>
 
         {/* Mobile Contextual Peek Bar (when Customize drawer is closed) */}

@@ -330,15 +330,18 @@ service cloud.firestore {
                 && getAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId)).data.count == 1
                 && (
                   request.resource.data.catalogId != 'lights'
-                  || !(getTree(treeId).lighting is map && getTree(treeId).lighting.enabled == true)
+                  || !(
+                    getTree(treeId).get('lighting', null) is map
+                    && getTree(treeId).get('lighting', {}).get('enabled', false) == true
+                  )
                 )
                 && (
                   request.resource.data.catalogId != 'topper'
                   || !(
-                    getTree(treeId).topper is map
-                    && getTree(treeId).topper.type is string
-                    && getTree(treeId).topper.type != 'none'
-                    && getTree(treeId).topper.type != ''
+                    getTree(treeId).get('topper', null) is map
+                    && getTree(treeId).get('topper', {}).get('type', '') is string
+                    && getTree(treeId).get('topper', {}).get('type', '') != 'none'
+                    && getTree(treeId).get('topper', {}).get('type', '') != ''
                   )
                 )
               )

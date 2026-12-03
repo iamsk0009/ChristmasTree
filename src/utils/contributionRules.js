@@ -25,7 +25,14 @@ export function getCatalogItemLimit(catalogId) {
 
 export function getDecorationCatalogId(item) {
   if (!item) return '';
-  return item.catalogId || item.ornamentId || item.shape || item.decorationType || '';
+  return (
+    item.catalogId ||
+    item.ornamentId ||
+    item.type ||
+    item.shape ||
+    item.decorationType ||
+    ''
+  );
 }
 
 export function countDecorationType(items, catalogId) {

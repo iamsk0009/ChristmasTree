@@ -175,6 +175,7 @@ export function computeSmartPlacement({
       ok: true,
       ornament: {
         id: `orn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        catalogId: catalogItem.id,
         type: catalogItem.id,
         shape: catalogItem.shape,
         category: catalogItem.category,
@@ -268,6 +269,7 @@ export function computeSmartPlacement({
     ok: true,
     ornament: {
       id: `orn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      catalogId: catalogItem.id,
       type: catalogItem.id,
       shape: catalogItem.shape,
       category: catalogItem.category,

@@ -274,9 +274,12 @@ export default function MobileDecorBottomSheet({
                           ...(sharedTree?.treeConfiguration || {}),
                           styleId: id,
                           foliageColor: preset.color,
-                          colorModified: id !== 'classic',
+                          colorModified: id !== 'classic-tree',
                           frostAmount: preset.frostAmount,
-                          scale: preset.scale,
+                          scale:
+                            preset.scale ??
+                            sharedTree?.treeConfiguration?.scale ??
+                            1,
                           widthScale: preset.widthScale,
                         },
                       })

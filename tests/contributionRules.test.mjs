@@ -218,4 +218,29 @@ describe('Shared Christmas Tree Contribution Rules', () => {
       false
     );
   });
+
+  it('19. Tracks availability accurately across 0 to 5 placements, deletion, and tree switching (including type-only personal items)', () => {
+    const items = [];
+    assert.equal(getRemainingTypeSlots(items, 'classic-bauble'), 5);
+
+    for (let placed = 1; placed <= 5; placed += 1) {
+      items.push({
+        id: `orn-${placed}`,
+        type: 'classic-bauble',
+        shape: 'bauble',
+      });
+      assert.equal(getRemainingTypeSlots(items, 'classic-bauble'), 5 - placed);
+    }
+
+    // Independent catalog item remains 5/5
+    assert.equal(getRemainingTypeSlots(items, 'champagne-bauble'), 5);
+
+    // Deleting one restores availability from 0 to 1
+    items.pop();
+    assert.equal(getRemainingTypeSlots(items, 'classic-bauble'), 1);
+
+    // Switching to another tree's item list reflects that tree's own counts
+    const secondTreeItems = [{ id: 't2-1', catalogId: 'classic-bauble' }];
+    assert.equal(getRemainingTypeSlots(secondTreeItems, 'classic-bauble'), 4);
+  });
 });
