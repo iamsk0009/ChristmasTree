@@ -73,7 +73,13 @@ import {
   serializeSharedTreeForRedux,
   subscribeToTree,
   subscribeToTreeMembers,
+  updateSharedTreeMetadata,
 } from '../services/firebase/treeService';
+import {
+  buildSharedTreeSaveMetadataPayload,
+  canOwnerSyncSharedTreeToCloud,
+  getSharedTreeCloudDocId,
+} from '../utils/sharedTreeSaveHelper';
 import {
   subscribeToTreeContributions,
   subscribeToTreeOrnaments,
@@ -558,6 +564,7 @@ export default function CreatorPage() {
   });
 
   const [saveStatus, setSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
+  const [sharedCloudSaveStatus, setSharedCloudSaveStatus] = useState('idle');
   const [saveError, setSaveError] = useState(null);
   const [savedBaselineSignature, setSavedBaselineSignature] = useState('');
   const savedNoticeTimerRef = useRef(null);
@@ -565,6 +572,7 @@ export default function CreatorPage() {
   useEffect(() => {
     setSavedBaselineSignature(activeWorkspaceSignature);
     setSaveStatus('idle');
+    setSharedCloudSaveStatus('idle');
     setSaveError(null);
     prevDecorationsRef.current = {
       modeKey: activeModeKey,
@@ -607,9 +615,31 @@ export default function CreatorPage() {
         if (isSceneReady && rendererGetterRef.current) {
           const captured = await captureShareTreeWebP(rendererGetterRef.current());
           if (captured) {
-            const key = activeSharedTree.id || activeSharedTree.sharedTreeId;
+            const key = getSharedTreeCloudDocId(activeSharedTree);
             await saveShareTreePreview(key, captured);
           }
+        }
+
+        if (
+          canOwnerSyncSharedTreeToCloud({
+            sharedTree: activeSharedTree,
+            canUseCloud: canUseCloudPersonal,
+            actorId: authUser?.id,
+          })
+        ) {
+          const targetSharedId = getSharedTreeCloudDocId(activeSharedTree);
+          const metadataPayload = buildSharedTreeSaveMetadataPayload(activeSharedTree);
+          if (!targetSharedId || !metadataPayload) {
+            throw new Error('Shared tree ID or configuration is missing.');
+          }
+          await updateSharedTreeMetadata(
+            targetSharedId,
+            authUser.id,
+            metadataPayload
+          );
+          setSharedCloudSaveStatus('saved_cloud');
+        } else {
+          setSharedCloudSaveStatus('local_only');
         }
       } else {
         localStorage.setItem(
@@ -725,6 +755,9 @@ export default function CreatorPage() {
         setSaveStatus((prev) => (prev === 'saved' ? 'idle' : prev));
       }, 3500);
     } catch (err) {
+      if (activeSharedTree) {
+        setSharedCloudSaveStatus('error');
+      }
       setSaveStatus('error');
       setSaveError(err?.message || 'Could not save changes.');
     } finally {
@@ -752,6 +785,12 @@ export default function CreatorPage() {
     lightsConfig,
     topperState,
     environmentPreset,
+    canUseCloudPersonal,
+    authUser?.id,
+    authUser?.name,
+    urlPersonalTreeId,
+    activePersonalTreeId,
+    navigate,
   ]);
 
   // Automatically save & sync linked shared preview after decoration placement/removal
@@ -971,9 +1010,13 @@ export default function CreatorPage() {
                   <>
                     <Check className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">
-                      {!activeSharedTree && canUseCloudPersonal && cloudSaveStatus === 'saved_cloud'
-                        ? 'Saved to Cloud'
-                        : 'Saved Locally'}
+                      {activeSharedTree
+                        ? sharedCloudSaveStatus === 'saved_cloud'
+                          ? 'Saved to Cloud'
+                          : 'Saved Locally'
+                        : canUseCloudPersonal && cloudSaveStatus === 'saved_cloud'
+                          ? 'Saved to Cloud'
+                          : 'Saved Locally'}
                     </span>
                     <span className="sm:hidden">Saved</span>
                   </>
