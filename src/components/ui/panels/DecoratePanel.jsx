@@ -30,9 +30,16 @@ import {
   updateOrnament,
 } from '../../../features/ornaments/ornamentSlice';
 import {
+  removeCloudSharedContribution,
   removeOwnContribution,
+  updateCloudSharedContribution,
   updateOwnContribution,
 } from '../../../features/savedTrees/savedTreesSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../../services/firebase/firebase';
 import { setActiveSection } from '../../../features/configurator/configuratorSlice';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
@@ -73,6 +80,12 @@ export default function DecoratePanel({
   onSelectSharedDecoration = null,
 }) {
   const dispatch = useAppDispatch();
+  const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
+  const useCloudShared = Boolean(
+    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
+  );
   const activeCategory = useAppSelector(selectActiveDecorCategory);
   const activeCatalogId = useAppSelector(selectActiveCatalogId);
   const personalItems = useAppSelector(selectOrnamentItems);
@@ -85,7 +98,10 @@ export default function DecoratePanel({
   const usedIds = isSharedMode
     ? sharedTree.usedContributionUserIds || sharedTree.contributors || []
     : [];
-  const hasUsedSharedSlot = isSharedMode && usedIds.includes(SIMULATED_CURRENT_USER.id);
+  const hasUsedSharedSlot = isSharedMode && usedIds.includes(currentUserId);
+  const myActiveContribution = isSharedMode
+    ? sharedDecorations.find((d) => d.contributorId === currentUserId) || null
+    : null;
 
   const selectedSharedItem = isSharedMode
     ? sharedDecorations.find((d) => d.decorationId === selectedSharedDecorationId) || null
@@ -117,7 +133,7 @@ export default function DecoratePanel({
 
   const canEditSelected =
     !isSharedMode ||
-    (selectedItem && selectedItem.contributorId === SIMULATED_CURRENT_USER.id);
+    (selectedItem && selectedItem.contributorId === currentUserId);
 
   useEffect(() => {
     if (selectedItem?.id && inspectorRef.current) {
@@ -140,14 +156,25 @@ export default function DecoratePanel({
   const updateSelectedItem = (changes) => {
     if (!selectedItem || !canEditSelected) return;
     if (isSharedMode) {
-      dispatch(
-        updateOwnContribution({
-          sharedTreeId: sharedTree.sharedTreeId,
-          decorationId: selectedItem.id,
-          contributorId: SIMULATED_CURRENT_USER.id,
-          updates: changes,
-        })
-      );
+      if (useCloudShared) {
+        dispatch(
+          updateCloudSharedContribution({
+            treeId: sharedTree.id,
+            decorationId: selectedItem.id,
+            contributorId: currentUserId,
+            updates: changes,
+          })
+        );
+      } else {
+        dispatch(
+          updateOwnContribution({
+            sharedTreeId: sharedTree.sharedTreeId,
+            decorationId: selectedItem.id,
+            contributorId: currentUserId,
+            updates: changes,
+          })
+        );
+      }
     } else {
       dispatch(updateOrnament({ id: selectedItem.id, changes }));
     }
@@ -165,11 +192,13 @@ export default function DecoratePanel({
       <div className="mb-3 flex items-start justify-between gap-2 border-b border-[#F7F3E9]/8 pb-3">
         <div>
           <h2 className="font-editorial text-xl font-semibold text-[#F7F3E9]">
-            Decoration
+            {isSharedMode && !hasUsedSharedSlot ? 'Add Your Decoration' : 'Decoration'}
           </h2>
           <p className="mt-0.5 text-[10.5px] text-[#8BA399]">
             {isSharedMode
-              ? 'One friend = one decoration on this shared tree.'
+              ? hasUsedSharedSlot
+                ? "You've already decorated this tree!"
+                : 'Select one decoration, then click the tree to place.'
               : 'Select an item, then click the tree to place.'}
           </p>
         </div>
@@ -188,9 +217,16 @@ export default function DecoratePanel({
       {isSharedMode && hasUsedSharedSlot && (
         <div className="mb-3 flex items-start gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#D6AD43]/10 p-2.5 text-[11px] text-[#F5D78E]">
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
-          <span>
-            You&apos;ve already added your decoration to this tree. Select your ornament on the tree to adjust or remove it.
-          </span>
+          <div className="space-y-1">
+            <p className="font-semibold text-[#F7F3E9]">
+              You&apos;ve already decorated this tree!
+            </p>
+            <p className="text-[10.5px] text-[#F5D78E]/90">
+              {myActiveContribution
+                ? `Your ornament (${myActiveContribution.name || 'Decoration'}) is on the tree. Invite friends so everyone can add theirs!`
+                : 'Your contribution slot for this tree has already been used. Invite friends to add theirs!'}
+            </p>
+          </div>
         </div>
       )}
 
@@ -300,16 +336,31 @@ export default function DecoratePanel({
                 )}
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     if (isSharedMode) {
-                      dispatch(
-                        removeOwnContribution({
-                          sharedTreeId: sharedTree.sharedTreeId,
-                          decorationId: selectedItem.id,
-                          contributorId: SIMULATED_CURRENT_USER.id,
-                        })
-                      );
-                      onSelectSharedDecoration?.(null);
+                      if (useCloudShared) {
+                        try {
+                          await dispatch(
+                            removeCloudSharedContribution({
+                              treeId: sharedTree.id,
+                              decorationId: selectedItem.id,
+                              contributorId: currentUserId,
+                            })
+                          ).unwrap();
+                          onSelectSharedDecoration?.(null);
+                        } catch {
+                          // Error surfaced via lastRuleMessage
+                        }
+                      } else {
+                        dispatch(
+                          removeOwnContribution({
+                            sharedTreeId: sharedTree.sharedTreeId,
+                            decorationId: selectedItem.id,
+                            contributorId: currentUserId,
+                          })
+                        );
+                        onSelectSharedDecoration?.(null);
+                      }
                     } else {
                       dispatch(removeOrnament(selectedItem.id));
                     }

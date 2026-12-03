@@ -22,9 +22,16 @@ import {
   updateOrnament,
 } from '../../../features/ornaments/ornamentSlice';
 import {
+  removeCloudSharedContribution,
   removeOwnContribution,
+  updateCloudSharedContribution,
   updateOwnContribution,
 } from '../../../features/savedTrees/savedTreesSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../../services/firebase/firebase';
 import { setActiveSection } from '../../../features/configurator/configuratorSlice';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
@@ -55,6 +62,12 @@ export default function GiftsPanel({
   onSelectSharedDecoration = null,
 }) {
   const dispatch = useAppDispatch();
+  const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
+  const useCloudShared = Boolean(
+    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
+  );
   const activeCatalogId = useAppSelector(selectActiveCatalogId);
   const personalItems = useAppSelector(selectOrnamentItems);
   const personalSelectedId = useAppSelector(selectSelectedOrnamentId);
@@ -66,8 +79,10 @@ export default function GiftsPanel({
   const usedIds = isSharedMode
     ? sharedTree.usedContributionUserIds || sharedTree.contributors || []
     : [];
-  const hasUsedSharedSlot =
-    isSharedMode && usedIds.includes(SIMULATED_CURRENT_USER.id);
+  const hasUsedSharedSlot = isSharedMode && usedIds.includes(currentUserId);
+  const myActiveContribution = isSharedMode
+    ? sharedDecorations.find((d) => d.contributorId === currentUserId) || null
+    : null;
 
   const selectedSharedItem = isSharedMode
     ? sharedDecorations.find(
@@ -98,7 +113,7 @@ export default function GiftsPanel({
 
   const canEditSelected =
     !isSharedMode ||
-    (selectedGift && selectedGift.contributorId === SIMULATED_CURRENT_USER.id);
+    (selectedGift && selectedGift.contributorId === currentUserId);
 
   useEffect(() => {
     if (selectedGift?.id && inspectorRef.current) {
@@ -112,14 +127,25 @@ export default function GiftsPanel({
   const updateSelectedGift = (changes) => {
     if (!selectedGift || !canEditSelected) return;
     if (isSharedMode) {
-      dispatch(
-        updateOwnContribution({
-          sharedTreeId: sharedTree.sharedTreeId,
-          decorationId: selectedGift.id,
-          contributorId: SIMULATED_CURRENT_USER.id,
-          updates: changes,
-        })
-      );
+      if (useCloudShared) {
+        dispatch(
+          updateCloudSharedContribution({
+            treeId: sharedTree.id,
+            decorationId: selectedGift.id,
+            contributorId: currentUserId,
+            updates: changes,
+          })
+        );
+      } else {
+        dispatch(
+          updateOwnContribution({
+            sharedTreeId: sharedTree.sharedTreeId,
+            decorationId: selectedGift.id,
+            contributorId: currentUserId,
+            updates: changes,
+          })
+        );
+      }
     } else {
       dispatch(updateOrnament({ id: selectedGift.id, changes }));
     }
@@ -165,9 +191,16 @@ export default function GiftsPanel({
       {isSharedMode && hasUsedSharedSlot && (
         <div className="mb-3 flex items-start gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#D6AD43]/10 p-2.5 text-[11px] text-[#F5D78E]">
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
-          <span>
-            You&apos;ve already added your decoration to this tree. Select your gift to adjust or remove it.
-          </span>
+          <div className="space-y-1">
+            <p className="font-semibold text-[#F7F3E9]">
+              You&apos;ve already decorated this tree!
+            </p>
+            <p className="text-[10.5px] text-[#F5D78E]/90">
+              {myActiveContribution
+                ? `Your ornament (${myActiveContribution.name || 'Decoration'}) is on the tree. Invite friends so everyone can add theirs!`
+                : 'Your contribution slot for this tree has already been used. Invite friends to add theirs!'}
+            </p>
+          </div>
         </div>
       )}
 
@@ -255,16 +288,31 @@ export default function GiftsPanel({
                 )}
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     if (isSharedMode) {
-                      dispatch(
-                        removeOwnContribution({
-                          sharedTreeId: sharedTree.sharedTreeId,
-                          decorationId: selectedGift.id,
-                          contributorId: SIMULATED_CURRENT_USER.id,
-                        })
-                      );
-                      onSelectSharedDecoration?.(null);
+                      if (useCloudShared) {
+                        try {
+                          await dispatch(
+                            removeCloudSharedContribution({
+                              treeId: sharedTree.id,
+                              decorationId: selectedGift.id,
+                              contributorId: currentUserId,
+                            })
+                          ).unwrap();
+                          onSelectSharedDecoration?.(null);
+                        } catch {
+                          // Error surfaced via lastRuleMessage
+                        }
+                      } else {
+                        dispatch(
+                          removeOwnContribution({
+                            sharedTreeId: sharedTree.sharedTreeId,
+                            decorationId: selectedGift.id,
+                            contributorId: currentUserId,
+                          })
+                        );
+                        onSelectSharedDecoration?.(null);
+                      }
                     } else {
                       dispatch(removeOrnament(selectedGift.id));
                     }

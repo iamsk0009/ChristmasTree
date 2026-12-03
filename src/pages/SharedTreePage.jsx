@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Eye,
   Heart,
   Lock,
   LogIn,
+  LogOut,
   RotateCcw,
   Sparkles,
   TreePine,
@@ -17,15 +18,35 @@ import {
   selectIsAuthenticated,
 } from '../features/auth/authSlice';
 import {
+  leaveCloudSharedTree,
   removeWishOrnament,
   selectSavedTrees,
   setActiveSharedTree,
+  setCloudTreeContributions,
+  setCloudTreeMembers,
+  setCloudTreeOrnaments,
+  upsertCloudSharedTree,
 } from '../features/savedTrees/savedTreesSlice';
+import { isFirebaseConfigured } from '../services/firebase/firebase';
 import {
+  getSharedTreeByShareIdOrToken,
+  serializeSharedTreeForRedux,
+  subscribeToTree,
+  subscribeToTreeMembers,
+} from '../services/firebase/treeService';
+import {
+  subscribeToTreeContributions,
+  subscribeToTreeOrnaments,
+} from '../services/firebase/ornamentService';
+import {
+  deleteCloudWish,
   deleteWish,
   makeSelectAuthorizedTreeWishes,
+  setCloudTreeWishes,
+  setCloudTreeWishesError,
   selectWishCountForTree,
 } from '../features/wishes/wishesSlice';
+import { subscribeToTreeWishes } from '../services/firebase/wishService';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { canViewTreeWishes } from '../utils/wishHelpers';
 import TopNav from '../components/ui/TopNav';
@@ -73,11 +94,124 @@ export default function SharedTreePage() {
 
   const [isSceneReady, setIsSceneReady] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const [isLoadingCloudTree, setIsLoadingCloudTree] = useState(false);
+  const [cloudAccessDenied, setCloudAccessDenied] = useState(false);
+  const [isLeavingGroup, setIsLeavingGroup] = useState(false);
   const [cameraAction, setCameraAction] = useState({ type: 'reset', seq: 0 });
   const [visitorRotationY, setVisitorRotationY] = useState(null);
   const [isWishEditorOpen, setIsWishEditorOpen] = useState(false);
   const [editingWish, setEditingWish] = useState(null);
   const [selectedWish, setSelectedWish] = useState(null);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !shareId) return undefined;
+    let active = true;
+    setCloudAccessDenied(false);
+    if (!tree) setIsLoadingCloudTree(true);
+
+    getSharedTreeByShareIdOrToken(shareId)
+      .then((cloudTree) => {
+        if (!active) return;
+        if (cloudTree) {
+          dispatch(upsertCloudSharedTree(cloudTree));
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err?.code === 'permission-denied') {
+          setCloudAccessDenied(true);
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoadingCloudTree(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [shareId, tree?.id, dispatch]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !tree?.id) return undefined;
+    const treeId = tree.id;
+
+    const unsubTree = subscribeToTree(
+      treeId,
+      (docTree) => {
+        if (docTree) {
+          dispatch(
+            upsertCloudSharedTree(serializeSharedTreeForRedux(docTree.id, docTree))
+          );
+        }
+      },
+      () => {}
+    );
+
+    const unsubMembers = subscribeToTreeMembers(
+      treeId,
+      (members) => {
+        if (Array.isArray(members) && members.length > 0) {
+          dispatch(setCloudTreeMembers({ treeId, members }));
+        }
+      },
+      () => {}
+    );
+
+    const unsubOrnaments = subscribeToTreeOrnaments(
+      treeId,
+      (ornaments) => {
+        if (Array.isArray(ornaments)) {
+          dispatch(setCloudTreeOrnaments({ treeId, ornaments }));
+        }
+      },
+      () => {}
+    );
+
+    const unsubContributions = subscribeToTreeContributions(
+      treeId,
+      (contributions) => {
+        if (Array.isArray(contributions)) {
+          dispatch(setCloudTreeContributions({ treeId, contributions }));
+        }
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubTree();
+      unsubMembers();
+      unsubOrnaments();
+      unsubContributions();
+    };
+  }, [tree?.id, dispatch]);
+
+  const useCloudWishes = Boolean(
+    isFirebaseConfigured &&
+      isAuthenticated &&
+      currentUser?.id &&
+      !currentUser?.isPreviewSession
+  );
+
+  useEffect(() => {
+    if (!useCloudWishes || !tree?.id || !isMember) return undefined;
+    const treeId = tree.id;
+    const unsubWishes = subscribeToTreeWishes(
+      treeId,
+      (wishes) => {
+        dispatch(setCloudTreeWishes({ treeId, wishes }));
+      },
+      (err) => {
+        dispatch(
+          setCloudTreeWishesError({
+            treeId,
+            message: err?.message || 'Could not sync wishes.',
+          })
+        );
+      },
+      { uid: currentUser.id }
+    );
+    return () => unsubWishes();
+  }, [useCloudWishes, tree?.id, isMember, currentUser?.id, dispatch]);
 
   const handleSceneReady = useCallback(() => setIsSceneReady(true), []);
   const handleSceneError = useCallback((msg) => setLoadError(msg), []);
@@ -120,33 +254,62 @@ export default function SharedTreePage() {
     [isMember, authorizedWishes]
   );
 
+  if (isLoadingCloudTree && !tree) {
+    return (
+      <div className="flex min-h-dvh flex-col bg-[#041418] text-[#F7F3E9]">
+        <TopNav />
+        <main className="mx-auto flex flex-1 flex-col items-center justify-center px-4 text-center">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#D6AD43]/25 border-t-[#D6AD43]" />
+          <p className="mt-3 text-xs text-[#F5D78E]/80">Loading shared Christmas tree...</p>
+        </main>
+      </div>
+    );
+  }
+
   if (!tree) {
     return (
       <div className="flex min-h-dvh flex-col bg-[#041418] text-[#F7F3E9]">
         <TopNav />
         <main className="mx-auto flex flex-1 flex-col items-center justify-center px-4 text-center">
           <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[#D6AD43]/30 bg-[#071C16]">
-            <TreePine className="h-7 w-7 text-[#D6AD43]" />
+            {cloudAccessDenied ? (
+              <Lock className="h-7 w-7 text-[#D6AD43]" />
+            ) : (
+              <TreePine className="h-7 w-7 text-[#D6AD43]" />
+            )}
           </div>
           <h1 className="font-editorial text-2xl font-semibold">
-            Shared Tree Not Found
+            {cloudAccessDenied ? 'Private Shared Tree' : 'Shared Tree Not Found'}
           </h1>
           <p className="mt-2 max-w-md text-xs leading-relaxed text-[#8BA399]">
-            This holiday tree link may have expired or been removed.
+            {cloudAccessDenied
+              ? 'This shared Christmas tree is private. Sign in with your verified account to view or join it.'
+              : 'This holiday tree link may have expired or been removed.'}
           </p>
           <div className="mt-6 flex gap-3">
+            {cloudAccessDenied && (
+              <Link
+                to="/login"
+                state={{ from: `/tree/${shareId}`, authRequired: true }}
+                className="rounded-xl bg-[#D6AD43] px-4 py-2 text-xs font-semibold text-[#061812] hover:bg-[#E7C66E]"
+              >
+                Sign In
+              </Link>
+            )}
             <Link
               to="/explore"
               className="rounded-xl border border-[#F7F3E9]/20 px-4 py-2 text-xs font-medium text-[#F7F3E9] hover:border-[#D6AD43]/50"
             >
               Explore Trees
             </Link>
-            <Link
-              to="/select-tree"
-              className="rounded-xl bg-[#D6AD43] px-4 py-2 text-xs font-semibold text-[#061812] hover:bg-[#E7C66E]"
-            >
-              Create My Tree
-            </Link>
+            {!cloudAccessDenied && (
+              <Link
+                to="/select-tree"
+                className="rounded-xl bg-[#D6AD43] px-4 py-2 text-xs font-semibold text-[#061812] hover:bg-[#E7C66E]"
+              >
+                Create My Tree
+              </Link>
+            )}
           </div>
         </main>
       </div>
@@ -163,8 +326,16 @@ export default function SharedTreePage() {
     setIsWishEditorOpen(true);
   };
 
-  const handleDeleteWish = (wishId) => {
-    dispatch(deleteWish({ id: wishId, actorId: currentUser.id }));
+  const handleDeleteWish = async (wishId) => {
+    if (useCloudWishes && tree?.id) {
+      try {
+        await dispatch(deleteCloudWish({ treeId: tree.id, wishId })).unwrap();
+      } catch {
+        return;
+      }
+    } else {
+      dispatch(deleteWish({ id: wishId, actorId: currentUser.id }));
+    }
     dispatch(
       removeWishOrnament({
         sharedTreeId: tree.sharedTreeId || tree.id,
@@ -326,6 +497,35 @@ export default function SharedTreePage() {
               <div className="mt-2.5">
                 <ARLaunchButton sharedTree={tree} className="w-full min-h-[40px]" />
               </div>
+              {isMember &&
+                tree.ownerId !== currentUser.id &&
+                isFirebaseConfigured &&
+                !currentUser.isPreview && (
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      disabled={isLeavingGroup}
+                      onClick={async () => {
+                        setIsLeavingGroup(true);
+                        try {
+                          await dispatch(
+                            leaveCloudSharedTree({
+                              treeId: tree.id,
+                              memberUid: currentUser.id,
+                            })
+                          ).unwrap();
+                          navigate('/my-trees');
+                        } catch {
+                          setIsLeavingGroup(false);
+                        }
+                      }}
+                      className="inline-flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-xl border border-rose-400/25 bg-rose-500/10 px-3 py-1.5 text-[11px] font-medium text-rose-200 transition-colors hover:bg-rose-500/20 disabled:opacity-60"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      {isLeavingGroup ? 'Leaving Group...' : 'Leave Shared Tree'}
+                    </button>
+                  </div>
+                )}
             </div>
 
             {/* Contributors */}

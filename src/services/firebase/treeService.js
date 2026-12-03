@@ -4,17 +4,41 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { firestoreDb, isFirebaseConfigured } from './firebase';
+import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
 
 export const TREES_COLLECTION = 'trees';
+export const MEMBERS_SUBCOLLECTION = 'members';
+export const SHARE_LINKS_COLLECTION = 'shareLinks';
+
+export function generateShareToken(length = 16) {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(length);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+  }
+  return Array.from({ length }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
+}
+
+function buildShareSlug(name) {
+  const slug = String(name || 'tree')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 20);
+  return `${slug || 'tree'}-${generateShareToken(12)}`;
+}
 
 function assertDbReady() {
   if (!isFirebaseConfigured || !firestoreDb) {
@@ -298,4 +322,551 @@ export function subscribeToTree(treeId, onData, onError) {
       onError?.(error);
     }
   );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: Shared Trees, Membership & Real-time Collaboration
+// ---------------------------------------------------------------------------
+
+const THEME_DEFAULTS = {
+  'winter-snow': {
+    label: 'Winter Snow',
+    foliageColor: '#1C4D3E',
+    colorModified: true,
+    frostAmount: 0.82,
+    lighting: {
+      enabled: true,
+      style: 'cool-white',
+      colors: ['#E0F2FE', '#BAE6FD'],
+      color: '#BAE6FD',
+      brightness: 1.6,
+    },
+  },
+  'golden-glow': {
+    label: 'Golden Glow',
+    foliageColor: '#1E5631',
+    colorModified: true,
+    frostAmount: 0.08,
+    lighting: {
+      enabled: true,
+      style: 'golden-glow',
+      colors: ['#FFD166', '#F59E0B'],
+      color: '#FFD166',
+      brightness: 1.7,
+    },
+  },
+  'candy-land': {
+    label: 'Candy Land',
+    foliageColor: '#1F6342',
+    colorModified: true,
+    frostAmount: 0.14,
+    lighting: {
+      enabled: true,
+      style: 'festive-multi',
+      colors: ['#F43F5E', '#38BDF8', '#FACC15'],
+      color: '#F43F5E',
+      brightness: 1.5,
+    },
+  },
+  'classic-red': {
+    label: 'Classic Red & Gold',
+    foliageColor: '#176B38',
+    colorModified: true,
+    frostAmount: 0.05,
+    lighting: {
+      enabled: true,
+      style: 'warm-white',
+      colors: ['#FFF4D6', '#FDE68A'],
+      color: '#FFF4D6',
+      brightness: 1.5,
+    },
+  },
+};
+
+export function serializeSharedTreeForRedux(docId, data = {}, ornaments = null, membersOverride = null) {
+  const base = serializeTreeDoc(docId, data);
+  const rawMembers = Array.isArray(membersOverride)
+    ? membersOverride
+    : Array.isArray(data.members)
+      ? data.members
+      : [];
+
+  const members =
+    rawMembers.length > 0
+      ? rawMembers.map((m) => ({
+          id: m.id || m.uid,
+          uid: m.uid || m.id,
+          name: m.name || 'Friend',
+          email: m.email || null,
+          role: m.role || (m.id === base.ownerId ? 'owner' : 'member'),
+          joinedAt: m.joinedAt || base.createdAt || new Date().toISOString(),
+        }))
+      : [
+          {
+            id: base.ownerId,
+            uid: base.ownerId,
+            name: base.ownerName || 'Owner',
+            role: 'owner',
+            joinedAt: base.createdAt || new Date().toISOString(),
+          },
+        ];
+
+  const decorations = Array.isArray(ornaments)
+    ? ornaments
+    : Array.isArray(data.decorations)
+      ? data.decorations
+      : [];
+
+  const contributorIds = Array.isArray(data.contributorIds)
+    ? data.contributorIds
+    : decorations.map((d) => d.contributorId).filter(Boolean);
+
+  const usedContributionUserIds = Array.isArray(data.usedContributionUserIds)
+    ? data.usedContributionUserIds
+    : [...contributorIds];
+
+  return {
+    ...base,
+    id: docId,
+    sharedTreeId: docId,
+    shareId: data.shareId || docId,
+    shareToken: data.shareToken || null,
+    groupName: data.groupName || data.treeName || 'Shared Christmas Tree',
+    treeName: data.treeName || data.groupName || 'Shared Christmas Tree',
+    isShared: true,
+    visibility: data.visibility === 'public' ? 'public' : 'private',
+    published: data.visibility === 'public',
+    linkedFromPersonal: Boolean(data.linkedFromPersonal),
+    memberIds: Array.isArray(data.memberIds) ? data.memberIds : [base.ownerId].filter(Boolean),
+    members,
+    contributors: contributorIds,
+    contributorIds,
+    usedContributionUserIds,
+    decorations,
+    wishDecorations: Array.isArray(data.wishDecorations) ? data.wishDecorations : [],
+    lastUpdated: 'Synced',
+  };
+}
+
+/**
+ * Creates a brand-new bare shared Christmas tree in Firestore.
+ * New shared trees always start with 0 ornaments, 0 gifts, and no topper.
+ */
+export async function createSharedTree({
+  ownerId,
+  ownerName,
+  ownerEmail = null,
+  groupName,
+  themeId = 'classic-red',
+  themeLabel,
+  visibility = 'private',
+  treeConfiguration = null,
+  lighting = null,
+  environment = null,
+  linkedFromPersonal = false,
+}) {
+  assertDbReady();
+  if (!ownerId || typeof ownerId !== 'string') {
+    throw new Error('Authenticated owner UID is required to create a shared tree.');
+  }
+  const trimmedName = String(groupName || '').trim().slice(0, 60);
+  if (!trimmedName) {
+    throw new Error('Tree name is required.');
+  }
+
+  const themeDef = THEME_DEFAULTS[themeId] || THEME_DEFAULTS['classic-red'];
+  const resolvedThemeLabel = themeLabel || themeDef.label;
+  const resolvedVisibility = visibility === 'public' ? 'public' : 'private';
+  const shareId = buildShareSlug(trimmedName);
+  const shareToken = generateShareToken(20);
+  const treeRef = doc(collection(firestoreDb, TREES_COLLECTION));
+  const nowIso = new Date().toISOString();
+
+  const initialMember = {
+    id: ownerId,
+    uid: ownerId,
+    name: ownerName || 'You',
+    email: ownerEmail || null,
+    role: 'owner',
+    joinedAt: nowIso,
+  };
+
+  // Bare tree enforcement: 0 ornaments, 0 gifts, no topper.
+  const payload = {
+    ownerId,
+    ownerName: ownerName || 'You',
+    isShared: true,
+    visibility: resolvedVisibility,
+    published: resolvedVisibility === 'public',
+    linkedFromPersonal: Boolean(linkedFromPersonal),
+    groupName: trimmedName,
+    treeName: trimmedName,
+    shareId,
+    shareToken,
+    treeType: treeConfiguration?.type || 'classic',
+    themeId,
+    themeLabel: resolvedThemeLabel,
+    environment: environment || {
+      preset: themeId,
+      snowfallEnabled: themeId === 'winter-snow',
+    },
+    treeConfiguration: {
+      type: 'classic',
+      styleId: 'classic-tree',
+      color: themeDef.foliageColor,
+      colorModified: themeDef.colorModified,
+      trunkColor: '#4e3524',
+      trunkColorModified: false,
+      scale: 1,
+      widthScale: 1,
+      frostAmount: themeDef.frostAmount,
+      branchDensity: 1,
+      showTrunk: true,
+      rotationY: 0,
+      ...(treeConfiguration || {}),
+    },
+    topper: { type: 'none', color: '#FFD700', scale: 1 },
+    lighting: lighting || themeDef.lighting,
+    ornamentCount: 0,
+    memberIds: [ownerId],
+    members: [initialMember],
+    contributorIds: [],
+    usedContributionUserIds: [],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(firestoreDb);
+  batch.set(treeRef, payload);
+  batch.set(
+    doc(firestoreDb, TREES_COLLECTION, treeRef.id, MEMBERS_SUBCOLLECTION, ownerId),
+    {
+      uid: ownerId,
+      id: ownerId,
+      name: ownerName || 'You',
+      email: ownerEmail || null,
+      role: 'owner',
+      joinedAt: serverTimestamp(),
+      invitedBy: ownerId,
+    }
+  );
+  batch.set(doc(firestoreDb, SHARE_LINKS_COLLECTION, shareId), {
+    token: shareId,
+    shareId,
+    shareToken,
+    treeId: treeRef.id,
+    groupName: trimmedName,
+    ownerId,
+    ownerName: ownerName || 'You',
+    themeId,
+    themeLabel: resolvedThemeLabel,
+    visibility: resolvedVisibility,
+    active: true,
+    createdAt: serverTimestamp(),
+  });
+  await batch.commit();
+
+  return serializeSharedTreeForRedux(
+    treeRef.id,
+    {
+      ...payload,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    []
+  );
+}
+
+function serializeMemberDoc(id, data = {}) {
+  return {
+    id,
+    uid: data.uid || id,
+    name: data.name || 'Friend',
+    email: data.email || null,
+    photoURL: data.photoURL || null,
+    role: data.role || 'member',
+    hasContributed: Boolean(data.hasContributed),
+    contributionStatus: data.contributionStatus || null,
+    ornamentPreview: data.ornamentPreview || null,
+    contributedAt:
+      typeof data.contributedAt?.toDate === 'function'
+        ? data.contributedAt.toDate().toISOString()
+        : data.contributedAt || null,
+    joinedAt:
+      typeof data.joinedAt?.toDate === 'function'
+        ? data.joinedAt.toDate().toISOString()
+        : data.joinedAt || new Date().toISOString(),
+  };
+}
+
+export async function getTreeMembers(treeId) {
+  assertDbReady();
+  if (!treeId) return [];
+  const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION);
+  const snap = await getDocs(colRef);
+  return snap.docs.map((d) => serializeMemberDoc(d.id, d.data()));
+}
+
+export function subscribeToTreeMembers(treeId, onData, onError) {
+  if (!isFirebaseConfigured || !firestoreDb || !treeId) {
+    onData?.([]);
+    return () => {};
+  }
+  const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION);
+  return onSnapshot(
+    colRef,
+    (snap) => {
+      onData?.(snap.docs.map((d) => serializeMemberDoc(d.id, d.data())));
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export async function getSharedTreeByShareIdOrToken(shareIdOrToken) {
+  assertDbReady();
+  if (!shareIdOrToken || typeof shareIdOrToken !== 'string') return null;
+
+  try {
+    const directSnap = await getDoc(doc(firestoreDb, TREES_COLLECTION, shareIdOrToken));
+    if (directSnap.exists() && directSnap.data()?.isShared === true) {
+      return serializeSharedTreeForRedux(directSnap.id, directSnap.data());
+    }
+  } catch (err) {
+    if (err?.code === 'permission-denied') {
+      throw err;
+    }
+  }
+
+  const colRef = collection(firestoreDb, TREES_COLLECTION);
+  const byShareId = await getDocs(
+    query(
+      colRef,
+      where('isShared', '==', true),
+      where('shareId', '==', shareIdOrToken),
+      limit(1)
+    )
+  );
+  if (!byShareId.empty) {
+    const d = byShareId.docs[0];
+    return serializeSharedTreeForRedux(d.id, d.data());
+  }
+
+  const byToken = await getDocs(
+    query(
+      colRef,
+      where('isShared', '==', true),
+      where('shareToken', '==', shareIdOrToken),
+      limit(1)
+    )
+  );
+  if (!byToken.empty) {
+    const d = byToken.docs[0];
+    return serializeSharedTreeForRedux(d.id, d.data());
+  }
+
+  return null;
+}
+
+export async function getUserSharedTrees(uid) {
+  assertDbReady();
+  if (!uid || typeof uid !== 'string') {
+    throw new Error('Authenticated user UID is required.');
+  }
+  const q = query(
+    collection(firestoreDb, TREES_COLLECTION),
+    where('memberIds', 'array-contains', uid),
+    where('isShared', '==', true)
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((d) => serializeSharedTreeForRedux(d.id, d.data()))
+    .sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0));
+}
+
+export function subscribeToUserSharedTrees(uid, onData, onError) {
+  if (!isFirebaseConfigured || !firestoreDb || !uid) {
+    onData?.([]);
+    return () => {};
+  }
+  const q = query(
+    collection(firestoreDb, TREES_COLLECTION),
+    where('memberIds', 'array-contains', uid),
+    where('isShared', '==', true)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const trees = snap.docs
+        .map((d) => serializeSharedTreeForRedux(d.id, d.data()))
+        .sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0));
+      onData?.(trees);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export async function updateSharedTreeMetadata(treeId, actorId, updates = {}) {
+  assertDbReady();
+  if (!treeId || !actorId) {
+    throw new Error('Tree ID and owner UID are required.');
+  }
+  const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
+  const snap = await getDoc(treeRef);
+  if (!snap.exists()) throw new Error('Shared tree not found.');
+  if (snap.data()?.ownerId !== actorId) {
+    throw new Error('Only the tree owner can update this shared tree.');
+  }
+
+  const allowed = {};
+  if (typeof updates.groupName === 'string' && updates.groupName.trim()) {
+    const trimmed = updates.groupName.trim().slice(0, 60);
+    allowed.groupName = trimmed;
+    allowed.treeName = trimmed;
+  }
+  if (updates.visibility === 'private' || updates.visibility === 'public') {
+    allowed.visibility = updates.visibility;
+    allowed.published = updates.visibility === 'public';
+  }
+  if (updates.treeConfiguration && typeof updates.treeConfiguration === 'object') {
+    allowed.treeConfiguration = updates.treeConfiguration;
+  }
+  if (updates.topper && typeof updates.topper === 'object') {
+    allowed.topper = updates.topper;
+  }
+  if (updates.lighting && typeof updates.lighting === 'object') {
+    allowed.lighting = updates.lighting;
+  }
+  if (typeof updates.themeId === 'string') allowed.themeId = updates.themeId;
+  if (typeof updates.themeLabel === 'string') allowed.themeLabel = updates.themeLabel;
+
+  allowed.updatedAt = serverTimestamp();
+  await updateDoc(treeRef, allowed);
+  return true;
+}
+
+export async function deleteSharedTreeDocument(treeId, actorId) {
+  assertDbReady();
+  if (!treeId || !actorId) {
+    throw new Error('Tree ID and owner UID are required.');
+  }
+  const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
+  const snap = await getDoc(treeRef);
+  if (!snap.exists()) return true;
+  if (snap.data()?.ownerId !== actorId) {
+    throw new Error('Only the tree owner can delete this shared tree.');
+  }
+
+  const data = snap.data() || {};
+  const [ornSnap, memSnap] = await Promise.all([
+    getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, 'ornaments')),
+    getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION)),
+  ]);
+  const batch = writeBatch(firestoreDb);
+  ornSnap.forEach((d) => batch.delete(d.ref));
+  memSnap.forEach((d) => batch.delete(d.ref));
+  if (data.shareId) {
+    batch.delete(doc(firestoreDb, SHARE_LINKS_COLLECTION, data.shareId));
+  }
+  batch.delete(treeRef);
+  await batch.commit();
+  return true;
+}
+
+/**
+ * Removes a non-owner member from a shared tree via Firestore transaction
+ * without deleting contribution history or restoring their contribution slot.
+ */
+export async function removeTreeMember(treeId, memberUid, actorUid = null) {
+  assertDbReady();
+  const callerUid = firebaseAuth?.currentUser?.uid || actorUid;
+  if (!callerUid || !firebaseAuth?.currentUser?.emailVerified) {
+    throw new Error('Please sign in with a verified account to remove members.');
+  }
+  if (!treeId || !memberUid) {
+    throw new Error('Tree ID and member UID are required.');
+  }
+
+  const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
+  const memberRef = doc(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION, memberUid);
+
+  await runTransaction(firestoreDb, async (tx) => {
+    const treeSnap = await tx.get(treeRef);
+    if (!treeSnap.exists()) {
+      throw new Error('Shared tree not found.');
+    }
+    const data = treeSnap.data() || {};
+    if (data.ownerId !== callerUid) {
+      throw new Error('Only the tree owner can remove members.');
+    }
+    if (memberUid === data.ownerId) {
+      throw new Error('The tree owner cannot be removed from their own tree.');
+    }
+
+    const currentMemberIds = Array.isArray(data.memberIds) ? data.memberIds : [];
+    const nextMemberIds = currentMemberIds.filter((id) => id !== memberUid);
+    const nextMembers = (Array.isArray(data.members) ? data.members : []).filter(
+      (m) => (m.id || m.uid) !== memberUid
+    );
+
+    tx.update(treeRef, {
+      memberIds: nextMemberIds,
+      members: nextMembers,
+      updatedAt: serverTimestamp(),
+    });
+    tx.delete(memberRef);
+  });
+
+  return true;
+}
+
+/**
+ * Allows a non-owner member to leave a shared tree via Firestore transaction
+ * without deleting the tree or restoring their contribution slot.
+ */
+export async function leaveSharedTree(treeId, memberUid = null) {
+  assertDbReady();
+  const callerUid = firebaseAuth?.currentUser?.uid || memberUid;
+  if (!callerUid || !firebaseAuth?.currentUser?.emailVerified) {
+    throw new Error('Please sign in with a verified account to leave this tree.');
+  }
+  if (!treeId) {
+    throw new Error('Tree ID is required.');
+  }
+
+  const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
+  const memberRef = doc(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION, callerUid);
+
+  await runTransaction(firestoreDb, async (tx) => {
+    const treeSnap = await tx.get(treeRef);
+    if (!treeSnap.exists()) {
+      throw new Error('Shared tree not found.');
+    }
+    const data = treeSnap.data() || {};
+    if (data.ownerId === callerUid) {
+      throw new Error('Owners cannot leave their own tree; delete it instead.');
+    }
+
+    const currentMemberIds = Array.isArray(data.memberIds) ? data.memberIds : [];
+    if (!currentMemberIds.includes(callerUid)) {
+      throw new Error('You are not a member of this shared tree.');
+    }
+
+    const nextMemberIds = currentMemberIds.filter((id) => id !== callerUid);
+    const nextMembers = (Array.isArray(data.members) ? data.members : []).filter(
+      (m) => (m.id || m.uid) !== callerUid
+    );
+
+    tx.update(treeRef, {
+      memberIds: nextMemberIds,
+      members: nextMembers,
+      updatedAt: serverTimestamp(),
+    });
+    tx.delete(memberRef);
+  });
+
+  return true;
 }

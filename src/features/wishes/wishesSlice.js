@@ -1,6 +1,79 @@
-import { createSelector, createSlice } from '@reduxjs/toolkit';
+import { createAsyncThunk, createSelector, createSlice } from '@reduxjs/toolkit';
 import { DEFAULT_CHRISTMAS_REVEAL_AT, getWishDisplayStatus, isWishRevealed } from '../../utils/christmasReveal';
 import { canViewTreeWishes, generateWishId, getPublicSenderLabel } from '../../utils/wishHelpers';
+import {
+  createWish as createCloudWishService,
+  deleteWish as deleteCloudWishService,
+  getTreeWishes as getCloudTreeWishesService,
+  updateWish as updateCloudWishService,
+} from '../../services/firebase/wishService';
+
+export const fetchCloudTreeWishes = createAsyncThunk(
+  'wishes/fetchCloudTreeWishes',
+  async ({ treeId, uid }, { rejectWithValue }) => {
+    try {
+      const wishes = await getCloudTreeWishesService(treeId, { uid });
+      return { treeId, wishes };
+    } catch (err) {
+      return rejectWithValue({
+        treeId,
+        message: err.message || 'Could not load wishes.',
+      });
+    }
+  }
+);
+
+export const createCloudWish = createAsyncThunk(
+  'wishes/createCloudWish',
+  async (
+    { treeId, wishId, senderName, senderPhotoURL, isAnonymous, message, ornamentId },
+    { rejectWithValue }
+  ) => {
+    try {
+      const created = await createCloudWishService({
+        treeId,
+        wishId,
+        senderName,
+        senderPhotoURL,
+        isAnonymous,
+        message,
+        ornamentId,
+      });
+      return { treeId, wish: created };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not save your wish.');
+    }
+  }
+);
+
+export const updateCloudWish = createAsyncThunk(
+  'wishes/updateCloudWish',
+  async ({ treeId, wishId, message, senderName, isAnonymous, ornamentId }, { rejectWithValue }) => {
+    try {
+      const updated = await updateCloudWishService(treeId, wishId, {
+        message,
+        senderName,
+        isAnonymous,
+        ornamentId,
+      });
+      return { treeId, wish: updated };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not update your wish.');
+    }
+  }
+);
+
+export const deleteCloudWish = createAsyncThunk(
+  'wishes/deleteCloudWish',
+  async ({ treeId, wishId }, { rejectWithValue }) => {
+    try {
+      await deleteCloudWishService(treeId, wishId);
+      return { treeId, wishId };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not delete your wish.');
+    }
+  }
+);
 
 const WISHES_STORAGE_KEY = 'christmastree_wishes_v1';
 
@@ -67,6 +140,9 @@ function persistWishes(wishes) {
 
 const initialState = {
   items: loadPersistedWishes() || SEEDED_WISHES,
+  cloudByTreeId: {},
+  cloudLoadingByTreeId: {},
+  cloudErrorByTreeId: {},
 };
 
 const wishesSlice = createSlice({
@@ -155,12 +231,89 @@ const wishesSlice = createSlice({
       wish.status = status;
       persistWishes(state.items);
     },
+    setCloudTreeWishes(state, action) {
+      const { treeId, wishes } = action.payload || {};
+      if (!treeId || !Array.isArray(wishes)) return;
+      const byId = new Map();
+      wishes.forEach((w) => {
+        if (w?.id) byId.set(w.id, w);
+      });
+      state.cloudByTreeId[treeId] = Array.from(byId.values());
+      state.cloudLoadingByTreeId[treeId] = false;
+      state.cloudErrorByTreeId[treeId] = null;
+    },
+    setCloudTreeWishesError(state, action) {
+      const { treeId, message } = action.payload || {};
+      if (!treeId) return;
+      state.cloudLoadingByTreeId[treeId] = false;
+      state.cloudErrorByTreeId[treeId] = message || 'Could not sync wishes.';
+    },
+    clearCloudWishes(state) {
+      state.cloudByTreeId = {};
+      state.cloudLoadingByTreeId = {};
+      state.cloudErrorByTreeId = {};
+    },
+  },
+  extraReducers: (builder) => {
+    builder
+      .addCase(fetchCloudTreeWishes.pending, (state, action) => {
+        const treeId = action.meta.arg?.treeId;
+        if (treeId) {
+          state.cloudLoadingByTreeId[treeId] = true;
+          state.cloudErrorByTreeId[treeId] = null;
+        }
+      })
+      .addCase(fetchCloudTreeWishes.fulfilled, (state, action) => {
+        const { treeId, wishes } = action.payload || {};
+        if (!treeId) return;
+        state.cloudByTreeId[treeId] = Array.isArray(wishes) ? wishes : [];
+        state.cloudLoadingByTreeId[treeId] = false;
+      })
+      .addCase(fetchCloudTreeWishes.rejected, (state, action) => {
+        const { treeId, message } = action.payload || {};
+        if (treeId) {
+          state.cloudLoadingByTreeId[treeId] = false;
+          state.cloudErrorByTreeId[treeId] = message || 'Could not load wishes.';
+        }
+      })
+      .addCase(createCloudWish.fulfilled, (state, action) => {
+        const { treeId, wish } = action.payload || {};
+        if (!treeId || !wish?.id) return;
+        const list = state.cloudByTreeId[treeId] || [];
+        if (!list.some((w) => w.id === wish.id)) {
+          state.cloudByTreeId[treeId] = [wish, ...list];
+        }
+      })
+      .addCase(updateCloudWish.fulfilled, (state, action) => {
+        const { treeId, wish } = action.payload || {};
+        if (!treeId || !wish?.id) return;
+        const list = state.cloudByTreeId[treeId] || [];
+        const idx = list.findIndex((w) => w.id === wish.id);
+        if (idx !== -1) list[idx] = wish;
+      })
+      .addCase(deleteCloudWish.fulfilled, (state, action) => {
+        const { treeId, wishId } = action.payload || {};
+        if (!treeId || !wishId) return;
+        const list = state.cloudByTreeId[treeId] || [];
+        state.cloudByTreeId[treeId] = list.filter((w) => w.id !== wishId);
+      });
   },
 });
 
-export const { addWish, updateWish, deleteWish, updateWishStatus } = wishesSlice.actions;
+export const {
+  addWish,
+  updateWish,
+  deleteWish,
+  updateWishStatus,
+  setCloudTreeWishes,
+  setCloudTreeWishesError,
+  clearCloudWishes,
+} = wishesSlice.actions;
 
 export const selectAllWishes = (state) => state.wishes?.items || [];
+export const selectCloudWishesByTreeMap = (state) => state.wishes?.cloudByTreeId || {};
+export const selectWishCloudErrorForTree = (state, treeId) =>
+  (treeId && state.wishes?.cloudErrorByTreeId?.[treeId]) || null;
 
 export const makeSelectTreeWishes = () =>
   createSelector(
@@ -180,7 +333,10 @@ export function selectAuthorizedTreeWishes(state, tree, currentUserId, now = new
     return [];
   }
   const treeId = tree.sharedTreeId || tree.id;
-  const items = selectAllWishes(state).filter((w) => w.treeId === treeId);
+  const cloudItems = state.wishes?.cloudByTreeId?.[treeId];
+  const items = Array.isArray(cloudItems)
+    ? cloudItems
+    : selectAllWishes(state).filter((w) => w.treeId === treeId);
 
   return items.map((wish) => {
     const revealed = isWishRevealed(wish, now);
@@ -189,6 +345,7 @@ export function selectAuthorizedTreeWishes(state, tree, currentUserId, now = new
       treeId: wish.treeId,
       senderId: wish.senderId,
       publicSenderName: getPublicSenderLabel(wish),
+      senderPhotoURL: wish.isAnonymous ? null : wish.senderPhotoURL || null,
       isAnonymous: Boolean(wish.isAnonymous),
       message: revealed ? wish.message : null,
       ornamentId: wish.ornamentId ?? null,
@@ -207,40 +364,45 @@ export const makeSelectAuthorizedTreeWishes = () =>
   createSelector(
     [
       selectAllWishes,
+      selectCloudWishesByTreeMap,
       (_state, tree) => tree,
       (_state, _tree, currentUserId) => currentUserId,
     ],
-    (items, tree, currentUserId) => {
+    (items, cloudByTreeId, tree, currentUserId) => {
       if (!tree || !canViewTreeWishes(tree, currentUserId)) {
         return EMPTY_WISHES;
       }
       const treeId = tree.sharedTreeId || tree.id;
       const now = new Date();
-      return items
-        .filter((w) => w.treeId === treeId)
-        .map((wish) => {
-          const revealed = isWishRevealed(wish, now);
-          return {
-            id: wish.id,
-            treeId: wish.treeId,
-            senderId: wish.senderId,
-            publicSenderName: getPublicSenderLabel(wish),
-            isAnonymous: Boolean(wish.isAnonymous),
-            message: revealed ? wish.message : null,
-            ornamentId: wish.ornamentId ?? null,
-            visibility: wish.visibility || 'friends',
-            revealAt: wish.revealAt || DEFAULT_CHRISTMAS_REVEAL_AT,
-            status: getWishDisplayStatus(wish, now),
-            isRevealed: revealed,
-            createdAt: wish.createdAt,
-          };
-        });
+      const sourceItems = Array.isArray(cloudByTreeId?.[treeId])
+        ? cloudByTreeId[treeId]
+        : items.filter((w) => w.treeId === treeId);
+      return sourceItems.map((wish) => {
+        const revealed = isWishRevealed(wish, now);
+        return {
+          id: wish.id,
+          treeId: wish.treeId,
+          senderId: wish.senderId,
+          publicSenderName: getPublicSenderLabel(wish),
+          senderPhotoURL: wish.isAnonymous ? null : wish.senderPhotoURL || null,
+          isAnonymous: Boolean(wish.isAnonymous),
+          message: revealed ? wish.message : null,
+          ornamentId: wish.ornamentId ?? null,
+          visibility: wish.visibility || 'friends',
+          revealAt: wish.revealAt || DEFAULT_CHRISTMAS_REVEAL_AT,
+          status: getWishDisplayStatus(wish, now),
+          isRevealed: revealed,
+          createdAt: wish.createdAt,
+        };
+      });
     }
   );
 
 export function selectWishCountForTree(state, tree) {
   if (!tree) return 0;
   const treeId = tree.sharedTreeId || tree.id;
+  const cloudItems = state.wishes?.cloudByTreeId?.[treeId];
+  if (Array.isArray(cloudItems)) return cloudItems.length;
   return selectAllWishes(state).filter((w) => w.treeId === treeId).length;
 }
 

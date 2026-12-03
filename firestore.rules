@@ -28,6 +28,27 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/trees/$(treeId)).data;
     }
 
+    function isValidInviteJoin(treeId, proof) {
+      return proof is map
+        && proof.type == 'invite'
+        && proof.id is string
+        && get(/databases/$(database)/documents/invitations/$(proof.id)).data.status == 'pending'
+        && get(/databases/$(database)/documents/invitations/$(proof.id)).data.treeId == treeId
+        && request.auth.token.email != null
+        && get(/databases/$(database)/documents/invitations/$(proof.id)).data.inviteeEmail == request.auth.token.email.lower()
+        && request.time < get(/databases/$(database)/documents/invitations/$(proof.id)).data.expiresAt
+        && getAfter(/databases/$(database)/documents/invitations/$(proof.id)).data.status == 'accepted'
+        && getAfter(/databases/$(database)/documents/invitations/$(proof.id)).data.acceptedBy == uid();
+    }
+
+    function isValidShareLinkJoin(treeId, proof) {
+      return proof is map
+        && proof.type == 'shareLink'
+        && proof.id is string
+        && get(/databases/$(database)/documents/shareLinks/$(proof.id)).data.treeId == treeId
+        && get(/databases/$(database)/documents/shareLinks/$(proof.id)).data.active == true;
+    }
+
     // Users collection: UID is document ID; strictly private to owner
     match /users/{userId} {
       allow read: if isSignedIn() && uid() == userId;
@@ -56,32 +77,217 @@ service cloud.firestore {
         && request.resource.data.usedContributionUserIds is list
         && request.resource.data.usedContributionUserIds.size() == 0;
 
-      // Only owner can update; ownership, memberIds, contributorIds, and
-      // usedContributionUserIds cannot be altered directly by clients.
+      // Owner can update metadata or remove non-owner members.
+      // Non-owner members can leave (remove only their own UID).
+      // Verified invitees/share-link holders can join (add only their own UID with valid proof).
+      // Verified members can update contribution counters only when paired with contributions/{uid}.
       allow update: if isVerifiedUser()
-        && isTreeOwner(resource.data)
         && request.resource.data.ownerId == resource.data.ownerId
-        && request.resource.data.memberIds == resource.data.memberIds
-        && request.resource.data.contributorIds == resource.data.contributorIds
-        && request.resource.data.usedContributionUserIds == resource.data.usedContributionUserIds
-        && request.resource.data.visibility in ['private', 'public'];
+        && request.resource.data.isShared == resource.data.isShared
+        && request.resource.data.visibility in ['private', 'public']
+        && (
+          (
+            isTreeOwner(resource.data)
+            && request.resource.data.contributorIds == resource.data.contributorIds
+            && request.resource.data.usedContributionUserIds == resource.data.usedContributionUserIds
+            && resource.data.ownerId in request.resource.data.memberIds
+            && resource.data.memberIds.hasAll(request.resource.data.memberIds)
+          )
+          || (
+            resource.data.isShared == true
+            && uid() != resource.data.ownerId
+            && uid() in resource.data.memberIds
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'members', 'updatedAt'])
+            && resource.data.memberIds.hasAll(request.resource.data.memberIds)
+            && resource.data.memberIds.size() == request.resource.data.memberIds.size() + 1
+            && !(uid() in request.resource.data.memberIds)
+            && !existsAfter(/databases/$(database)/documents/trees/$(treeId)/members/$(uid()))
+          )
+          || (
+            resource.data.isShared == true
+            && !(uid() in resource.data.memberIds)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'lastJoinProof', 'updatedAt'])
+            && request.resource.data.memberIds.hasAll(resource.data.memberIds)
+            && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
+            && uid() in request.resource.data.memberIds
+            && existsAfter(/databases/$(database)/documents/trees/$(treeId)/members/$(uid()))
+            && (
+              isValidInviteJoin(treeId, request.resource.data.lastJoinProof)
+              || isValidShareLinkJoin(treeId, request.resource.data.lastJoinProof)
+            )
+          )
+          || (
+            resource.data.isShared == true
+            && isTreeMember(resource.data)
+            && request.resource.data.memberIds == resource.data.memberIds
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedContributionUserIds', 'contributorIds', 'ornamentCount', 'updatedAt'])
+            && (
+              (
+                !(uid() in resource.data.usedContributionUserIds)
+                && uid() in request.resource.data.usedContributionUserIds
+                && request.resource.data.usedContributionUserIds.hasAll(resource.data.usedContributionUserIds)
+                && request.resource.data.usedContributionUserIds.size() == resource.data.usedContributionUserIds.size() + 1
+                && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+              )
+              || (
+                request.resource.data.usedContributionUserIds == resource.data.usedContributionUserIds
+                && !(uid() in request.resource.data.contributorIds)
+                && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+                && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'deleted'
+              )
+            )
+          )
+        );
 
       allow delete: if isVerifiedUser() && isTreeOwner(resource.data);
 
+      // Members subcollection: strictly member-only reads; paired with trees/{treeId}.memberIds.
+      match /members/{memberId} {
+        allow read: if isTreeMember(getTree(treeId));
+
+        allow create: if isVerifiedUser()
+          && uid() == memberId
+          && request.resource.data.uid == uid()
+          && (
+            getAfter(/databases/$(database)/documents/trees/$(treeId)).data.ownerId == uid()
+            || (
+              request.resource.data.role == 'member'
+              && uid() in getAfter(/databases/$(database)/documents/trees/$(treeId)).data.memberIds
+            )
+          );
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() && (
+          (
+            uid() == memberId
+            && getTree(treeId).ownerId != uid()
+            && !(uid() in getAfter(/databases/$(database)/documents/trees/$(treeId)).data.memberIds)
+          )
+          || (
+            isTreeOwner(getTree(treeId))
+            && memberId != getTree(treeId).ownerId
+            && !(memberId in getAfter(/databases/$(database)/documents/trees/$(treeId)).data.memberIds)
+          )
+        );
+      }
+
+      // Contributions subcollection (Spark transactional enforcement):
+      // Deterministic ID = uid; permanent history; cannot be deleted or reactivated.
+      match /contributions/{participantId} {
+        allow read: if getTree(treeId).visibility == 'public'
+          || isTreeMember(getTree(treeId));
+
+        allow create: if isVerifiedUser()
+          && participantId == uid()
+          && isTreeMember(getTree(treeId))
+          && getTree(treeId).isShared == true
+          && request.resource.data.participantId == uid()
+          && request.resource.data.contributionId == uid()
+          && request.resource.data.treeId == treeId
+          && request.resource.data.status == 'active'
+          && request.resource.data.createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(request.resource.data.ornamentId));
+
+        allow update: if isVerifiedUser()
+          && participantId == uid()
+          && resource.data.participantId == uid()
+          && resource.data.status == 'active'
+          && request.resource.data.status == 'deleted'
+          && request.resource.data.participantId == resource.data.participantId
+          && request.resource.data.contributionId == resource.data.contributionId
+          && request.resource.data.treeId == resource.data.treeId
+          && request.resource.data.ornamentId == resource.data.ornamentId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.deletedAt == request.time
+          && !existsAfter(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(resource.data.ornamentId));
+
+        allow delete: if false;
+      }
+
+      // TypeCounts subcollection: enforces max 5 active ornaments per catalog type.
+      match /typeCounts/{catalogId} {
+        allow read: if getTree(treeId).visibility == 'public'
+          || isTreeMember(getTree(treeId));
+
+        allow create: if isVerifiedUser()
+          && isTreeMember(getTree(treeId))
+          && request.resource.data.catalogId == catalogId
+          && request.resource.data.count == 1
+          && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
+          && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+          && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == catalogId;
+
+        allow update: if isVerifiedUser()
+          && isTreeMember(getTree(treeId))
+          && (
+            (
+              request.resource.data.count == resource.data.count + 1
+              && request.resource.data.count <= 5
+              && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
+              && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+              && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == catalogId
+            )
+            || (
+              resource.data.count > 0
+              && request.resource.data.count == resource.data.count - 1
+              && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+              && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == catalogId
+              && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'deleted'
+            )
+          );
+
+        allow delete: if false;
+      }
+
       // Ornaments subcollection:
-      // Shared-tree contributions (1-per-participant & max-5-per-type) must be
-      // written via trusted Cloud Functions so limits & history cannot be bypassed.
+      // Personal trees allow owner CRUD; shared trees require atomic pairing with
+      // contributions/{uid} and typeCounts/{catalogId}.
       match /ornaments/{ornamentId} {
         allow read: if getTree(treeId).visibility == 'public'
           || isTreeMember(getTree(treeId));
 
-        allow create, update, delete: if isVerifiedUser()
-          && isTreeOwner(getTree(treeId))
-          && getTree(treeId).isShared == false;
+        allow create: if isVerifiedUser() && (
+          (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
+          || (
+            isTreeMember(getTree(treeId))
+            && getTree(treeId).isShared == true
+            && request.resource.data.contributorId == uid()
+            && request.resource.data.contributionId == uid()
+            && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.ornamentId == ornamentId
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == request.resource.data.catalogId
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId)).data.count <= 5
+          )
+        );
+
+        allow update: if isVerifiedUser() && (
+          (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
+          || (
+            getTree(treeId).isShared == true
+            && resource.data.contributorId == uid()
+            && request.resource.data.contributorId == resource.data.contributorId
+            && request.resource.data.contributionId == resource.data.contributionId
+            && request.resource.data.catalogId == resource.data.catalogId
+            && request.resource.data.treeId == resource.data.treeId
+            && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+          )
+        );
+
+        allow delete: if isVerifiedUser() && (
+          (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
+          || (
+            getTree(treeId).isShared == true
+            && resource.data.contributorId == uid()
+            && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'deleted'
+          )
+        );
       }
 
       // Wishes subcollection:
-      // Readable only by tree owner/members; non-senders cannot read before Dec 25.
+      // Readable only by tree owner/members (never public); non-senders cannot read before Dec 25.
       match /wishes/{wishId} {
         allow read: if isVerifiedUser()
           && isTreeMember(getTree(treeId))
@@ -92,19 +298,46 @@ service cloud.firestore {
 
         allow create: if isVerifiedUser()
           && isTreeMember(getTree(treeId))
-          && request.resource.data.senderId == uid();
+          && request.resource.data.senderId == uid()
+          && request.resource.data.treeId == treeId
+          && request.resource.data.message is string
+          && request.resource.data.message.size() >= 3
+          && request.resource.data.message.size() <= 500
+          && request.resource.data.revealAt == '2026-12-25T00:00:00'
+          && request.resource.data.unlockAt == '2026-12-25T00:00:00';
 
-        allow update, delete: if isVerifiedUser()
+        allow update: if isVerifiedUser()
+          && resource.data.senderId == uid()
+          && request.resource.data.senderId == resource.data.senderId
+          && request.resource.data.treeId == resource.data.treeId
+          && request.resource.data.revealAt == resource.data.revealAt
+          && request.resource.data.unlockAt == resource.data.unlockAt
+          && request.resource.data.message is string
+          && request.resource.data.message.size() >= 3
+          && request.resource.data.message.size() <= 500;
+
+        allow delete: if isVerifiedUser()
           && resource.data.senderId == uid();
       }
     }
 
+    // ShareLinks collection:
+    // Non-listable lookup documents for /join/:shareId minimal previews.
+    match /shareLinks/{shareId} {
+      allow get: if isVerifiedUser();
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && request.resource.data.ownerId == uid()
+        && getAfter(/databases/$(database)/documents/trees/$(request.resource.data.treeId)).data.ownerId == uid();
+      allow update, delete: if isVerifiedUser() && resource.data.ownerId == uid();
+    }
+
     // Invitations collection:
-    // Accepting an invitation (adding uid to tree.memberIds) must happen via Cloud Functions.
+    // Inviter can create/revoke/delete; verified invitee can read and accept/decline their own pending invite.
     match /invitations/{invitationId} {
       allow read: if isVerifiedUser() && (
         resource.data.inviterId == uid() ||
-        (request.auth.token.email != null && resource.data.inviteeEmail == request.auth.token.email)
+        (request.auth.token.email != null && resource.data.inviteeEmail == request.auth.token.email.lower())
       );
 
       allow create: if isVerifiedUser()
@@ -112,9 +345,28 @@ service cloud.firestore {
         && request.resource.data.status == 'pending';
 
       allow update: if isVerifiedUser()
-        && resource.data.inviterId == uid()
         && request.resource.data.inviterId == resource.data.inviterId
-        && request.resource.data.status == 'revoked';
+        && (
+          (
+            resource.data.inviterId == uid()
+            && request.resource.data.status == 'revoked'
+          )
+          || (
+            request.auth.token.email != null
+            && resource.data.inviteeEmail == request.auth.token.email.lower()
+            && resource.data.status == 'pending'
+            && request.resource.data.inviteeEmail == resource.data.inviteeEmail
+            && (
+              request.resource.data.status == 'declined'
+              || (
+                request.resource.data.status == 'accepted'
+                && request.time < resource.data.expiresAt
+                && request.resource.data.acceptedBy == uid()
+                && uid() in getAfter(/databases/$(database)/documents/trees/$(resource.data.treeId)).data.memberIds
+              )
+            )
+          )
+        );
 
       allow delete: if isVerifiedUser() && resource.data.inviterId == uid();
     }

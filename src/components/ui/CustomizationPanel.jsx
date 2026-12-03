@@ -4,10 +4,16 @@ import { ChevronDown, ChevronRight, Sparkles, Users } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { selectActiveSection } from '../../features/configurator/configuratorSlice';
 import {
+  removeCloudTreeMember,
+  revokeCloudInvitation,
   revokeInvitation,
   selectPendingInvitations,
 } from '../../features/savedTrees/savedTreesSlice';
-import { selectCurrentUser } from '../../features/auth/authSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 import SharedGroupMembers from '../shared/SharedGroupMembers';
 import CreateTreePanel from './panels/CreateTreePanel';
@@ -89,7 +95,15 @@ export default function CustomizationPanel({
   }, [activeSection]);
 
   const activeUser = useAppSelector(selectCurrentUser);
-  const actorId = activeUser?.id || SIMULATED_CURRENT_USER.id;
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const useCloudShared = Boolean(
+    isFirebaseConfigured &&
+      isAuthenticated &&
+      activeUser?.id &&
+      !activeUser?.isPreviewSession
+  );
+  const actorId =
+    activeUser?.id || (!isFirebaseConfigured ? SIMULATED_CURRENT_USER.id : null);
 
   const renderPanel = () => {
     if (activeSection === 'tree') {
@@ -160,7 +174,24 @@ export default function CustomizationPanel({
               <SharedGroupMembers
                 sharedTree={sharedTree}
                 pendingInvitations={pendingInvitations}
-                onRevokeInvitation={(id) => dispatch(revokeInvitation({ id, actorId }))}
+                onRevokeInvitation={async (id) => {
+                  if (!actorId) return;
+                  if (useCloudShared) {
+                    await dispatch(revokeCloudInvitation({ id, actorId }));
+                  } else {
+                    dispatch(revokeInvitation({ id, actorId }));
+                  }
+                }}
+                onRemoveMember={async (member) => {
+                  if (!actorId || !useCloudShared || !member?.id) return;
+                  await dispatch(
+                    removeCloudTreeMember({
+                      treeId: sharedTree.id,
+                      memberUid: member.id,
+                      actorUid: actorId,
+                    })
+                  );
+                }}
                 compact
               />
             </div>

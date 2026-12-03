@@ -5,29 +5,24 @@ import {
   setEnvironmentPreset,
 } from '../../../features/environment/environmentSlice';
 import { selectThemePreset } from '../../../features/configurator/configuratorSlice';
-import { updateSharedTreeConfig } from '../../../features/savedTrees/savedTreesSlice';
-import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
+import { useSharedTreeOwnerConfig } from '../../../hooks/useSharedTreeOwnerConfig';
 import { THEME_OPTIONS } from '../../../data/selectionCatalog';
 
 export default function ThemePanel({ onCollapse, sharedTree = null }) {
   const dispatch = useAppDispatch();
   const reduxPreset = useAppSelector(selectEnvironmentPreset);
 
-  const isSharedMode = Boolean(sharedTree);
-  const isOwner = !isSharedMode || sharedTree.ownerId === SIMULATED_CURRENT_USER.id;
+  const { isSharedMode, isOwner, updateSharedConfig } =
+    useSharedTreeOwnerConfig(sharedTree);
   const preset = isSharedMode ? sharedTree.themeId || 'classic-red' : reduxPreset;
 
   const handleSelectTheme = (theme) => {
     if (isSharedMode) {
       if (!isOwner) return;
-      dispatch(
-        updateSharedTreeConfig({
-          sharedTreeId: sharedTree.id,
-          actorId: sharedTree.ownerId,
-          themeId: theme.id,
-          themeLabel: theme.name,
-        })
-      );
+      updateSharedConfig({
+        themeId: theme.id,
+        themeLabel: theme.name,
+      });
       return;
     }
 

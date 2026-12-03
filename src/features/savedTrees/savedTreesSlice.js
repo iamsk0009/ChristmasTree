@@ -1,4 +1,4 @@
-import { createSelector, createSlice } from '@reduxjs/toolkit';
+import { createAsyncThunk, createSelector, createSlice } from '@reduxjs/toolkit';
 import {
   DEFAULT_SHARED_INVITATIONS,
   DEFAULT_SHARED_TREES,
@@ -9,6 +9,216 @@ import {
   getDecorationCatalogId,
   MAX_ORNAMENTS_PER_TYPE,
 } from '../../utils/contributionRules';
+import {
+  createSharedTree,
+  deleteSharedTreeDocument,
+  leaveSharedTree,
+  removeTreeMember,
+  updateSharedTreeMetadata,
+} from '../../services/firebase/treeService';
+import {
+  acceptInvitation as acceptCloudInviteService,
+  createInvitation as createCloudInviteService,
+  declineInvitation as declineCloudInviteService,
+  joinSharedTreeByShareLink,
+  revokeInvitation as revokeCloudInviteService,
+} from '../../services/firebase/invitationService';
+import {
+  addSharedTreeContribution,
+  removeSharedTreeContribution,
+  updateSharedTreeContribution,
+} from '../../services/firebase/ornamentService';
+
+export const createCloudSharedTree = createAsyncThunk(
+  'savedTrees/createCloudSharedTree',
+  async (payload, { rejectWithValue }) => {
+    try {
+      return await createSharedTree(payload);
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not create shared tree.');
+    }
+  }
+);
+
+export const toggleCloudTreeVisibility = createAsyncThunk(
+  'savedTrees/toggleCloudTreeVisibility',
+  async ({ id, actorId, currentVisibility }, { rejectWithValue }) => {
+    try {
+      const nextVis = currentVisibility === 'public' ? 'private' : 'public';
+      await updateSharedTreeMetadata(id, actorId, { visibility: nextVis });
+      return { id, visibility: nextVis };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not update tree visibility.');
+    }
+  }
+);
+
+export const renameCloudSharedTree = createAsyncThunk(
+  'savedTrees/renameCloudSharedTree',
+  async ({ id, groupName, actorId }, { rejectWithValue }) => {
+    try {
+      const trimmed = String(groupName || '').trim().slice(0, 60);
+      await updateSharedTreeMetadata(id, actorId, { groupName: trimmed });
+      return { id, groupName: trimmed };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not rename shared tree.');
+    }
+  }
+);
+
+export const deleteCloudSharedTree = createAsyncThunk(
+  'savedTrees/deleteCloudSharedTree',
+  async ({ id, actorId }, { rejectWithValue }) => {
+    try {
+      await deleteSharedTreeDocument(id, actorId);
+      return { id };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not delete shared tree.');
+    }
+  }
+);
+
+export const createCloudInvitation = createAsyncThunk(
+  'savedTrees/createCloudInvitation',
+  async (payload, { rejectWithValue }) => {
+    try {
+      return await createCloudInviteService(payload);
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not send invitation.');
+    }
+  }
+);
+
+export const revokeCloudInvitation = createAsyncThunk(
+  'savedTrees/revokeCloudInvitation',
+  async ({ id, actorId }, { rejectWithValue }) => {
+    try {
+      await revokeCloudInviteService(id, actorId);
+      return { id };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not revoke invitation.');
+    }
+  }
+);
+
+export const acceptCloudInvitation = createAsyncThunk(
+  'savedTrees/acceptCloudInvitation',
+  async ({ invitationId, treeId, shareId = null, token = null, user }, { rejectWithValue }) => {
+    try {
+      if (invitationId || token) {
+        return await acceptCloudInviteService({ invitationId, treeId, shareId, token, user });
+      }
+      return await joinSharedTreeByShareLink({ treeId, shareId, user });
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not join shared tree.');
+    }
+  }
+);
+
+export const declineCloudInvitation = createAsyncThunk(
+  'savedTrees/declineCloudInvitation',
+  async ({ invitationId, user }, { rejectWithValue }) => {
+    try {
+      await declineCloudInviteService(invitationId, user);
+      return { id: invitationId };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not decline invitation.');
+    }
+  }
+);
+
+export const removeCloudTreeMember = createAsyncThunk(
+  'savedTrees/removeCloudTreeMember',
+  async ({ treeId, memberUid, actorUid }, { rejectWithValue }) => {
+    try {
+      await removeTreeMember(treeId, memberUid, actorUid);
+      return { treeId, memberUid };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not remove member.');
+    }
+  }
+);
+
+export const leaveCloudSharedTree = createAsyncThunk(
+  'savedTrees/leaveCloudSharedTree',
+  async ({ treeId, memberUid }, { rejectWithValue }) => {
+    try {
+      await leaveSharedTree(treeId, memberUid);
+      return { treeId, memberUid };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not leave shared tree.');
+    }
+  }
+);
+
+export const submitCloudSharedContribution = createAsyncThunk(
+  'savedTrees/submitCloudSharedContribution',
+  async ({ treeId, decoration }, { rejectWithValue }) => {
+    try {
+      const res = await addSharedTreeContribution({ treeId, decoration });
+      return {
+        treeId,
+        contributionId: res.contributionId,
+        ornamentId: res.ornamentId,
+        decoration: res.decoration,
+      };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not save your contribution.');
+    }
+  }
+);
+
+export const updateCloudSharedContribution = createAsyncThunk(
+  'savedTrees/updateCloudSharedContribution',
+  async ({ treeId, decorationId, contributorId, updates }, { rejectWithValue }) => {
+    try {
+      await updateSharedTreeContribution({ treeId, updates });
+      return { treeId, decorationId, contributorId, updates };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not update your decoration.');
+    }
+  }
+);
+
+export const removeCloudSharedContribution = createAsyncThunk(
+  'savedTrees/removeCloudSharedContribution',
+  async ({ treeId, decorationId, contributorId }, { rejectWithValue }) => {
+    try {
+      await removeSharedTreeContribution({ treeId });
+      return { treeId, decorationId, contributorId };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not remove your contribution.');
+    }
+  }
+);
+
+export const updateCloudSharedTreeConfig = createAsyncThunk(
+  'savedTrees/updateCloudSharedTreeConfig',
+  async (
+    { sharedTreeId, actorId, treeConfiguration, topper, lighting, themeId, themeLabel },
+    { rejectWithValue }
+  ) => {
+    try {
+      await updateSharedTreeMetadata(sharedTreeId, actorId, {
+        treeConfiguration,
+        topper,
+        lighting,
+        themeId,
+        themeLabel,
+      });
+      return {
+        sharedTreeId,
+        treeConfiguration,
+        topper,
+        lighting,
+        themeId,
+        themeLabel,
+      };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not save shared tree settings.');
+    }
+  }
+);
 
 const STORAGE_KEY = 'christmastree_shared_trees_v3';
 const LEGACY_STORAGE_KEY = 'christmastree_shared_trees_v2';
@@ -106,6 +316,9 @@ const initialState = {
   trees: loadSavedTrees() || DEFAULT_SHARED_TREES,
   activeSharedTreeId: null,
   pendingInvitations: loadPendingInvitations(),
+  cloudSyncActive: false,
+  cloudLoading: false,
+  cloudError: null,
   lastRuleMessage: null,
 };
 
@@ -652,6 +865,267 @@ const savedTreesSlice = createSlice({
       tree.wishDecorations = next;
       persistSavedTrees(state.trees);
     },
+    setCloudSharedTrees(state, action) {
+      const cloudTrees = Array.isArray(action.payload) ? action.payload : [];
+      state.cloudSyncActive = true;
+      state.cloudLoading = false;
+      state.cloudError = null;
+      const existingById = new Map(state.trees.map((t) => [t.id, t]));
+      state.trees = cloudTrees.map((ct) => {
+        const prev = existingById.get(ct.id);
+        // Preserve live decorations/members if already hydrated from subcollections
+        return {
+          ...ct,
+          decorations:
+            ct.decorations?.length > 0
+              ? ct.decorations
+              : prev?.decorations || [],
+          members:
+            ct.members?.length > 0 ? ct.members : prev?.members || [],
+        };
+      });
+    },
+    upsertCloudSharedTree(state, action) {
+      const incoming = action.payload;
+      if (!incoming?.id) return;
+      const idx = state.trees.findIndex((t) => t.id === incoming.id);
+      if (idx === -1) {
+        state.trees.unshift(incoming);
+      } else {
+        const prev = state.trees[idx];
+        state.trees[idx] = {
+          ...prev,
+          ...incoming,
+          decorations:
+            incoming.decorations?.length > 0 || prev?.decorations?.length === 0
+              ? incoming.decorations || []
+              : prev.decorations,
+          members:
+            incoming.members?.length > 0 ? incoming.members : prev.members || [],
+        };
+      }
+    },
+    setCloudTreeMembers(state, action) {
+      const { treeId, members } = action.payload || {};
+      if (!treeId || !Array.isArray(members)) return;
+      const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+      if (tree) {
+        tree.members = members;
+        tree.memberIds = members.map((m) => m.id || m.uid).filter(Boolean);
+      }
+    },
+    setCloudTreeOrnaments(state, action) {
+      const { treeId, ornaments } = action.payload || {};
+      if (!treeId || !Array.isArray(ornaments)) return;
+      const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+      if (tree) {
+        const byId = new Map();
+        ornaments.forEach((o) => {
+          const oid = o?.decorationId || o?.id;
+          if (oid) byId.set(oid, { ...o, decorationId: oid, id: oid });
+        });
+        tree.decorations = Array.from(byId.values());
+        tree.contributors = Array.from(
+          new Set(tree.decorations.map((d) => d.contributorId).filter(Boolean))
+        );
+      }
+    },
+    setCloudTreeContributions(state, action) {
+      const { treeId, contributions } = action.payload || {};
+      if (!treeId || !Array.isArray(contributions)) return;
+      const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+      if (tree) {
+        tree.contributions = contributions;
+        const usedSet = new Set(Array.isArray(tree.usedContributionUserIds) ? tree.usedContributionUserIds : []);
+        contributions.forEach((c) => {
+          if (c?.participantId) usedSet.add(c.participantId);
+        });
+        tree.usedContributionUserIds = Array.from(usedSet);
+      }
+    },
+    setCloudInvitations(state, action) {
+      const incoming = Array.isArray(action.payload) ? action.payload : [];
+      const byId = new Map();
+      incoming.forEach((inv) => {
+        if (inv?.id) byId.set(inv.id, inv);
+      });
+      state.pendingInvitations = Array.from(byId.values());
+    },
+    mergeCloudInvitations(state, action) {
+      const incoming = Array.isArray(action.payload) ? action.payload : [];
+      const byId = new Map(state.pendingInvitations.map((i) => [i.id, i]));
+      incoming.forEach((inv) => {
+        if (inv?.id) byId.set(inv.id, inv);
+      });
+      state.pendingInvitations = Array.from(byId.values());
+    },
+    clearCloudSharedState(state) {
+      state.cloudSyncActive = false;
+      state.cloudLoading = false;
+      state.cloudError = null;
+      state.trees = loadSavedTrees() || DEFAULT_SHARED_TREES;
+      state.pendingInvitations = loadPendingInvitations();
+    },
+  },
+  extraReducers: (builder) => {
+    builder
+      .addCase(createCloudSharedTree.fulfilled, (state, action) => {
+        const created = action.payload;
+        if (!created?.id) return;
+        const exists = state.trees.some((t) => t.id === created.id);
+        if (!exists) {
+          state.trees.unshift(created);
+        }
+        state.cloudError = null;
+      })
+      .addCase(createCloudSharedTree.rejected, (state, action) => {
+        state.cloudError = action.payload || 'Could not create shared tree.';
+      })
+      .addCase(toggleCloudTreeVisibility.fulfilled, (state, action) => {
+        const { id, visibility } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === id);
+        if (tree) {
+          tree.visibility = visibility;
+          tree.published = visibility === 'public';
+        }
+      })
+      .addCase(renameCloudSharedTree.fulfilled, (state, action) => {
+        const { id, groupName } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === id);
+        if (tree && groupName) {
+          tree.groupName = groupName;
+          tree.treeName = groupName;
+        }
+      })
+      .addCase(deleteCloudSharedTree.fulfilled, (state, action) => {
+        const { id } = action.payload || {};
+        state.trees = state.trees.filter((t) => t.id !== id);
+        if (state.activeSharedTreeId === id) {
+          state.activeSharedTreeId = null;
+        }
+      })
+      .addCase(createCloudInvitation.fulfilled, (state, action) => {
+        const inv = action.payload;
+        if (!inv?.id) return;
+        const idx = state.pendingInvitations.findIndex((i) => i.id === inv.id);
+        if (idx === -1) state.pendingInvitations.unshift(inv);
+        else state.pendingInvitations[idx] = inv;
+      })
+      .addCase(revokeCloudInvitation.fulfilled, (state, action) => {
+        const { id } = action.payload || {};
+        const inv = state.pendingInvitations.find((i) => i.id === id);
+        if (inv) inv.status = 'revoked';
+      })
+      .addCase(declineCloudInvitation.fulfilled, (state, action) => {
+        const { id } = action.payload || {};
+        const inv = state.pendingInvitations.find((i) => i.id === id);
+        if (inv) inv.status = 'declined';
+      })
+      .addCase(removeCloudTreeMember.fulfilled, (state, action) => {
+        const { treeId, memberUid } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === treeId);
+        if (tree) {
+          tree.members = (tree.members || []).filter((m) => (m.id || m.uid) !== memberUid);
+          tree.memberIds = (tree.memberIds || []).filter((id) => id !== memberUid);
+        }
+      })
+      .addCase(leaveCloudSharedTree.fulfilled, (state, action) => {
+        const { treeId } = action.payload || {};
+        state.trees = state.trees.filter((t) => t.id !== treeId);
+        if (state.activeSharedTreeId === treeId) {
+          state.activeSharedTreeId = null;
+        }
+      })
+      .addCase(submitCloudSharedContribution.fulfilled, (state, action) => {
+        const { treeId, decoration } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        if (!tree || !decoration) return;
+        const decId = decoration.decorationId || decoration.id;
+        if (!Array.isArray(tree.decorations)) tree.decorations = [];
+        if (!tree.decorations.some((d) => (d.decorationId || d.id) === decId)) {
+          tree.decorations.push({ ...decoration, decorationId: decId, id: decId });
+        }
+        const uid = decoration.contributorId;
+        if (uid) {
+          if (!Array.isArray(tree.usedContributionUserIds)) tree.usedContributionUserIds = [];
+          if (!tree.usedContributionUserIds.includes(uid)) tree.usedContributionUserIds.push(uid);
+          if (!Array.isArray(tree.contributors)) tree.contributors = [];
+          if (!tree.contributors.includes(uid)) tree.contributors.push(uid);
+        }
+        state.lastRuleMessage = null;
+      })
+      .addCase(submitCloudSharedContribution.rejected, (state, action) => {
+        state.lastRuleMessage = action.payload || 'Could not save your contribution.';
+      })
+      .addCase(updateCloudSharedContribution.fulfilled, (state, action) => {
+        const { treeId, decorationId, updates } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        if (!tree || !Array.isArray(tree.decorations)) return;
+        const dec = tree.decorations.find((d) => (d.decorationId || d.id) === decorationId);
+        if (dec && updates) {
+          Object.assign(dec, updates);
+        }
+        state.lastRuleMessage = null;
+      })
+      .addCase(updateCloudSharedContribution.rejected, (state, action) => {
+        state.lastRuleMessage = action.payload || 'Could not update your decoration.';
+      })
+      .addCase(removeCloudSharedContribution.fulfilled, (state, action) => {
+        const { treeId, decorationId, contributorId } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        if (!tree) return;
+        tree.decorations = (tree.decorations || []).filter(
+          (d) => (d.decorationId || d.id) !== decorationId && d.contributorId !== contributorId
+        );
+        tree.contributors = (tree.contributors || []).filter((id) => id !== contributorId);
+        // Critical: preserve contributorId in usedContributionUserIds (no slot restoration)
+        if (!Array.isArray(tree.usedContributionUserIds)) {
+          tree.usedContributionUserIds = [];
+        }
+        if (contributorId && !tree.usedContributionUserIds.includes(contributorId)) {
+          tree.usedContributionUserIds.push(contributorId);
+        }
+        if (Array.isArray(tree.contributions)) {
+          const c = tree.contributions.find((item) => item.participantId === contributorId);
+          if (c) c.status = 'deleted';
+        }
+        state.lastRuleMessage = null;
+      })
+      .addCase(removeCloudSharedContribution.rejected, (state, action) => {
+        state.lastRuleMessage = action.payload || 'Could not remove your contribution.';
+      })
+      .addCase(updateCloudSharedTreeConfig.fulfilled, (state, action) => {
+        const {
+          sharedTreeId,
+          treeConfiguration,
+          topper,
+          lighting,
+          themeId,
+          themeLabel,
+        } = action.payload || {};
+        const tree = state.trees.find(
+          (t) => t.id === sharedTreeId || t.sharedTreeId === sharedTreeId
+        );
+        if (!tree) return;
+        if (treeConfiguration) {
+          tree.treeConfiguration = { ...tree.treeConfiguration, ...treeConfiguration };
+        }
+        if (topper) {
+          tree.topper = { ...tree.topper, ...topper };
+        }
+        if (lighting) {
+          tree.lighting = { ...tree.lighting, ...lighting };
+        }
+        if (themeId) tree.themeId = themeId;
+        if (themeLabel) tree.themeLabel = themeLabel;
+        tree.lastUpdated = 'Synced';
+        tree.updatedAt = new Date().toISOString();
+        tree.updatedTs = Date.now();
+        state.lastRuleMessage = null;
+      })
+      .addCase(updateCloudSharedTreeConfig.rejected, (state, action) => {
+        state.lastRuleMessage = action.payload || 'Could not save shared tree settings.';
+      });
   },
 });
 
@@ -678,6 +1152,14 @@ export const {
   addWishOrnament,
   updateWishOrnament,
   removeWishOrnament,
+  setCloudSharedTrees,
+  upsertCloudSharedTree,
+  setCloudTreeMembers,
+  setCloudTreeOrnaments,
+  setCloudTreeContributions,
+  setCloudInvitations,
+  mergeCloudInvitations,
+  clearCloudSharedState,
 } = savedTreesSlice.actions;
 
 export const selectSavedTrees = (state) => state.savedTrees.trees;
@@ -691,5 +1173,7 @@ export const selectPendingInvitations = (state) =>
   state.savedTrees.pendingInvitations;
 export const selectSavedTreesRuleMessage = (state) =>
   state.savedTrees.lastRuleMessage;
+export const selectSharedCloudSyncActive = (state) =>
+  Boolean(state.savedTrees.cloudSyncActive);
 
 export default savedTreesSlice.reducer;

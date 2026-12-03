@@ -15,8 +15,15 @@ import {
   beginHistoryTransaction,
   commitHistoryTransaction,
 } from '../../features/history/personalHistory';
-import { updateSharedTreeConfig } from '../../features/savedTrees/savedTreesSlice';
-import { selectCurrentUser } from '../../features/auth/authSlice';
+import {
+  updateCloudSharedTreeConfig,
+  updateSharedTreeConfig,
+} from '../../features/savedTrees/savedTreesSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 
 const TWO_PI = Math.PI * 2;
@@ -362,7 +369,15 @@ export default function ChristmasScene({
 }) {
   const dispatch = useAppDispatch();
   const activeUser = useAppSelector(selectCurrentUser);
-  const currentActorId = activeUser?.id || SIMULATED_CURRENT_USER.id;
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const useCloudShared = Boolean(
+    isFirebaseConfigured &&
+      isAuthenticated &&
+      activeUser?.id &&
+      !activeUser?.isPreviewSession
+  );
+  const currentActorId =
+    activeUser?.id || (!isFirebaseConfigured ? SIMULATED_CURRENT_USER.id : null);
   const controlsRef = useRef(null);
   const [graphicsTierOverride, setGraphicsTierOverride] = useState(null);
   const graphics = useMemo(
@@ -395,7 +410,7 @@ export default function ChristmasScene({
   const rotationRef = useRef(activeRotationY);
   const canRotateShared =
     !sharedTree ||
-    sharedTree.ownerId === SIMULATED_CURRENT_USER.id ||
+    Boolean(currentActorId && sharedTree.ownerId === currentActorId) ||
     Boolean(onReadOnlyRotate);
   const onReadOnlyRotateRef = useRef(onReadOnlyRotate);
   useEffect(() => {
@@ -418,17 +433,20 @@ export default function ChristmasScene({
       if (drag.isReadOnlyVisitor) {
         onReadOnlyRotateRef.current?.(nextRot);
       } else if (drag.isShared) {
-        if (drag.sharedTreeId) {
-          dispatch(
-            updateSharedTreeConfig({
-              sharedTreeId: drag.sharedTreeId,
-              actorId: currentActorId,
-              treeConfiguration: {
-                ...(drag.sharedTreeConfig || {}),
-                rotationY: nextRot,
-              },
-            })
-          );
+        if (drag.sharedTreeId && currentActorId && sharedTree?.ownerId === currentActorId) {
+          const payload = {
+            sharedTreeId: drag.sharedTreeId,
+            actorId: currentActorId,
+            treeConfiguration: {
+              ...(drag.sharedTreeConfig || {}),
+              rotationY: nextRot,
+            },
+          };
+          if (useCloudShared) {
+            dispatch(updateCloudSharedTreeConfig(payload));
+          } else {
+            dispatch(updateSharedTreeConfig(payload));
+          }
         }
       } else {
         dispatch(setTreeRotation(nextRot));

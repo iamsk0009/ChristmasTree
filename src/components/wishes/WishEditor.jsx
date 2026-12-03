@@ -1,8 +1,18 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Eye, Lock, Sparkles, X } from 'lucide-react';
-import { useAppDispatch } from '../../app/hooks';
-import { addWish, updateWish } from '../../features/wishes/wishesSlice';
+import { useAppDispatch, useAppSelector } from '../../app/hooks';
+import {
+  addWish,
+  createCloudWish,
+  updateCloudWish,
+  updateWish,
+} from '../../features/wishes/wishesSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../services/firebase/firebase';
 import { DEFAULT_CHRISTMAS_REVEAL_AT } from '../../utils/christmasReveal';
 import { generateWishId, validateWishInput } from '../../utils/wishHelpers';
 import WishMessageInput from './WishMessageInput';
@@ -19,12 +29,19 @@ export default function WishEditor({
   onClose,
 }) {
   const dispatch = useAppDispatch();
+  const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const useCloudWishes = Boolean(
+    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
+  );
 
   const [step, setStep] = useState('compose'); // 'compose' | 'preview' | 'success'
   const [message, setMessage] = useState('');
   const [senderName, setSenderName] = useState('');
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [errors, setErrors] = useState({});
+  const [submitError, setSubmitError] = useState('');
+  const [pendingWishId, setPendingWishId] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isLockedEditing = Boolean(
@@ -35,6 +52,8 @@ export default function WishEditor({
     if (!isOpen) return;
     setStep('compose');
     setErrors({});
+    setSubmitError('');
+    setPendingWishId(editingWish ? null : generateWishId());
     setIsSubmitting(false);
 
     if (editingWish) {
@@ -87,7 +106,7 @@ export default function WishEditor({
     setStep('preview');
   };
 
-  const handleSendWish = () => {
+  const handleSendWish = async () => {
     if (isSubmitting || isLockedEditing) return;
     const result = validateWishInput({ message, senderName, isAnonymous });
     if (!result.valid) {
@@ -97,8 +116,32 @@ export default function WishEditor({
     }
 
     setIsSubmitting(true);
+    setSubmitError('');
 
     if (editingWish) {
+      if (useCloudWishes) {
+        try {
+          await dispatch(
+            updateCloudWish({
+              treeId,
+              wishId: editingWish.id,
+              message: result.sanitized.message,
+              senderName: result.sanitized.senderName,
+              isAnonymous,
+              ornamentId: null,
+            })
+          ).unwrap();
+          setIsSubmitting(false);
+          onClose?.();
+        } catch (err) {
+          setSubmitError(
+            typeof err === 'string' ? err : err?.message || 'Could not update your wish.'
+          );
+          setIsSubmitting(false);
+        }
+        return;
+      }
+
       dispatch(
         updateWish({
           id: editingWish.id,
@@ -114,7 +157,31 @@ export default function WishEditor({
       return;
     }
 
-    const newWishId = generateWishId();
+    const newWishId = pendingWishId || generateWishId();
+    if (useCloudWishes) {
+      try {
+        await dispatch(
+          createCloudWish({
+            treeId,
+            wishId: newWishId,
+            senderName: result.sanitized.senderName,
+            senderPhotoURL: authUser?.photoURL || null,
+            isAnonymous,
+            message: result.sanitized.message,
+            ornamentId: null,
+          })
+        ).unwrap();
+        setIsSubmitting(false);
+        setStep('success');
+      } catch (err) {
+        setSubmitError(
+          typeof err === 'string' ? err : err?.message || 'Could not save your wish.'
+        );
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     dispatch(
       addWish({
         id: newWishId,
@@ -138,6 +205,8 @@ export default function WishEditor({
   const handleWriteAnother = () => {
     setMessage('');
     setErrors({});
+    setSubmitError('');
+    setPendingWishId(generateWishId());
     setIsSubmitting(false);
     setStep('compose');
   };
@@ -266,16 +335,26 @@ export default function WishEditor({
               )}
 
               {step === 'preview' && (
-                <WishPreview
-                  message={message}
-                  senderName={senderName}
-                  isAnonymous={isAnonymous}
-                  treeTitle={treeTitle}
-                  isSubmitting={isSubmitting}
-                  isEditing={Boolean(editingWish)}
-                  onEdit={() => setStep('compose')}
-                  onSend={handleSendWish}
-                />
+                <>
+                  {submitError && (
+                    <div className="mb-3 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                      {submitError}
+                    </div>
+                  )}
+                  <WishPreview
+                    message={message}
+                    senderName={senderName}
+                    isAnonymous={isAnonymous}
+                    treeTitle={treeTitle}
+                    isSubmitting={isSubmitting}
+                    isEditing={Boolean(editingWish)}
+                    onEdit={() => {
+                      setSubmitError('');
+                      setStep('compose');
+                    }}
+                    onSend={handleSendWish}
+                  />
+                </>
               )}
 
               {step === 'success' && (

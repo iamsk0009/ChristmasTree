@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { useAppDispatch } from './app/hooks';
+import { useAppDispatch, useAppSelector } from './app/hooks';
 import {
+  selectCurrentUser,
+  selectIsAuthenticated,
   setAuthError,
   setFirebaseAuthUser,
   setPendingRedirectTo,
@@ -10,6 +12,18 @@ import {
   observeAuthState,
   resolveGoogleRedirectResult,
 } from './services/firebase/authService';
+import { isFirebaseConfigured } from './services/firebase/firebase';
+import { subscribeToUserSharedTrees } from './services/firebase/treeService';
+import {
+  getUserInvitations,
+  subscribeToUserInvitations,
+} from './services/firebase/invitationService';
+import {
+  clearCloudSharedState,
+  mergeCloudInvitations,
+  setCloudSharedTrees,
+} from './features/savedTrees/savedTreesSlice';
+import { clearCloudWishes } from './features/wishes/wishesSlice';
 import ErrorBoundary from './components/ui/ErrorBoundary';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 
@@ -47,6 +61,8 @@ function RouteFallback() {
 
 export default function App() {
   const dispatch = useAppDispatch();
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const currentUser = useAppSelector(selectCurrentUser);
 
   useEffect(() => {
     let active = true;
@@ -67,6 +83,48 @@ export default function App() {
       unsubscribe();
     };
   }, [dispatch]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured) return undefined;
+    if (!isAuthenticated || !currentUser?.id || currentUser.isPreviewSession || currentUser.isPreview) {
+      dispatch(clearCloudSharedState());
+      dispatch(clearCloudWishes());
+      return undefined;
+    }
+
+    const unsubTrees = subscribeToUserSharedTrees(
+      currentUser.id,
+      (trees) => {
+        dispatch(setCloudSharedTrees(trees));
+      },
+      () => {
+        // Keep current state on transient listener error
+      }
+    );
+
+    const unsubInvites = subscribeToUserInvitations(
+      currentUser.email,
+      (invites) => {
+        dispatch(mergeCloudInvitations(invites));
+      },
+      () => {
+        // Ignore transient invitation listener error
+      }
+    );
+
+    getUserInvitations(currentUser.id, currentUser.email)
+      .then((invites) => {
+        dispatch(mergeCloudInvitations(invites));
+      })
+      .catch(() => {
+        // Ignore initial invitation fetch errors
+      });
+
+    return () => {
+      unsubTrees();
+      unsubInvites();
+    };
+  }, [dispatch, isAuthenticated, currentUser?.id, currentUser?.email, currentUser?.isPreview]);
 
   return (
     <ErrorBoundary>

@@ -14,14 +14,26 @@ import {
 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../app/hooks';
 import {
+  acceptCloudInvitation,
   acceptInvitation,
   addGroupMember,
+  declineCloudInvitation,
   declineInvitation,
+  mergeCloudInvitations,
   selectPendingInvitations,
   selectSavedTrees,
   setActiveSharedTree,
+  upsertCloudSharedTree,
 } from '../features/savedTrees/savedTreesSlice';
-import { selectCurrentUser } from '../features/auth/authSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../features/auth/authSlice';
+import { isFirebaseConfigured } from '../services/firebase/firebase';
+import {
+  getInvitationByToken,
+  getSharedTreeInvitePreview,
+} from '../services/firebase/invitationService';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import TopNav from '../components/ui/TopNav';
 import villageBg from '../assets/backgrounds/christmas-village 2.png';
@@ -34,15 +46,22 @@ export default function JoinSharedTreePage() {
   const { shareId } = useParams();
   const [searchParams] = useSearchParams();
   const inviteEmail = searchParams.get('email') || '';
+  const inviteToken = searchParams.get('token') || '';
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
 
   const trees = useAppSelector(selectSavedTrees);
   const pendingInvitations = useAppSelector(selectPendingInvitations);
   const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const useCloudShared = Boolean(
+    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreview
+  );
   const currentUser = authUser || SIMULATED_CURRENT_USER;
   const [joinedNow, setJoinedNow] = useState(false);
   const [declinedNow, setDeclinedNow] = useState(false);
+  const [isLoadingCloudTree, setIsLoadingCloudTree] = useState(false);
+  const [joinError, setJoinError] = useState('');
   const navTimerRef = useRef(null);
 
   useEffect(() => () => clearTimeout(navTimerRef.current), []);
@@ -54,6 +73,31 @@ export default function JoinSharedTreePage() {
       ) || null,
     [trees, shareId]
   );
+
+  useEffect(() => {
+    if (!useCloudShared || !shareId) return undefined;
+    let active = true;
+    if (!tree) setIsLoadingCloudTree(true);
+
+    getSharedTreeInvitePreview({ shareId, token: inviteToken || null })
+      .then((res) => {
+        if (!active) return;
+        if (res?.tree) dispatch(upsertCloudSharedTree(res.tree));
+        if (res?.invitation) dispatch(mergeCloudInvitations([res.invitation]));
+      })
+      .catch(async () => {
+        if (!active || !inviteToken) return;
+        const cloudInvite = await getInvitationByToken(inviteToken).catch(() => null);
+        if (active && cloudInvite) dispatch(mergeCloudInvitations([cloudInvite]));
+      })
+      .finally(() => {
+        if (active) setIsLoadingCloudTree(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [useCloudShared, shareId, inviteToken, tree?.id, dispatch]);
 
   const isAlreadyMember = useMemo(() => {
     if (!tree) return false;
@@ -100,30 +144,50 @@ export default function JoinSharedTreePage() {
     return 'open';
   }, [tree, isAlreadyMember, matchingInviteRecord, inviteEmail, currentUser.email]);
 
-  const handleJoinTree = () => {
+  const handleJoinTree = async () => {
     if (!tree || invitationStatus === 'declined' || invitationStatus === 'expired' || invitationStatus === 'not_authorized') return;
-    dispatch(
-      addGroupMember({
-        sharedTreeId: tree.sharedTreeId,
-        member: {
-          id: currentUser.id,
-          name: currentUser.name,
-          role: 'member',
-        },
-      })
-    );
-    if (matchingPendingInvite || inviteEmail) {
+    setJoinError('');
+
+    if (useCloudShared) {
+      try {
+        await dispatch(
+          acceptCloudInvitation({
+            invitationId: matchingPendingInvite?.id || null,
+            treeId: tree.id,
+            shareId: tree.shareId || shareId,
+            token: inviteToken || null,
+            user: currentUser,
+          })
+        ).unwrap();
+      } catch (err) {
+        setJoinError(typeof err === 'string' ? err : err?.message || 'Could not join shared tree.');
+        return;
+      }
+    } else {
       dispatch(
-        acceptInvitation({
+        addGroupMember({
           sharedTreeId: tree.sharedTreeId,
-          email: matchingPendingInvite?.email || inviteEmail,
           member: {
             id: currentUser.id,
             name: currentUser.name,
+            role: 'member',
           },
         })
       );
+      if (matchingPendingInvite || inviteEmail) {
+        dispatch(
+          acceptInvitation({
+            sharedTreeId: tree.sharedTreeId,
+            email: matchingPendingInvite?.email || inviteEmail,
+            member: {
+              id: currentUser.id,
+              name: currentUser.name,
+            },
+          })
+        );
+      }
     }
+
     dispatch(setActiveSharedTree(tree.id));
     setJoinedNow(true);
     clearTimeout(navTimerRef.current);
@@ -132,9 +196,18 @@ export default function JoinSharedTreePage() {
     }, 450);
   };
 
-  const handleDeclineInvite = () => {
+  const handleDeclineInvite = async () => {
     if (!matchingPendingInvite) return;
-    dispatch(declineInvitation(matchingPendingInvite.id));
+    if (useCloudShared) {
+      await dispatch(
+        declineCloudInvitation({
+          invitationId: matchingPendingInvite.id,
+          user: currentUser,
+        })
+      );
+    } else {
+      dispatch(declineInvitation(matchingPendingInvite.id));
+    }
     setDeclinedNow(true);
   };
 
@@ -157,7 +230,12 @@ export default function JoinSharedTreePage() {
       <TopNav />
 
       <main className="relative z-10 mx-auto flex w-full max-w-4xl flex-1 items-center justify-center px-4 py-12">
-        {!tree ? (
+        {isLoadingCloudTree && !tree ? (
+          <div className="flex flex-col items-center gap-3 text-center">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#D6AD43]/25 border-t-[#D6AD43]" />
+            <span className="text-xs text-[#F5D78E]/80">Loading invitation...</span>
+          </div>
+        ) : !tree ? (
           <div className="w-full max-w-md rounded-3xl border border-rose-400/25 bg-[#071C16]/90 p-8 text-center shadow-2xl backdrop-blur-xl">
             <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-400/30 bg-rose-500/15">
               <AlertTriangle className="h-6 w-6 text-rose-300" />
@@ -267,6 +345,11 @@ export default function JoinSharedTreePage() {
               </div>
 
               <div className="mt-6 space-y-2.5">
+                {joinError && (
+                  <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                    {joinError}
+                  </div>
+                )}
                 {joinedNow ? (
                   <div className="flex items-center justify-center gap-2 rounded-full border border-emerald-400/35 bg-emerald-500/15 py-3 text-xs font-semibold text-emerald-300">
                     <CheckCircle2 className="h-4 w-4" />

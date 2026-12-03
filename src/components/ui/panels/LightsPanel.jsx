@@ -4,9 +4,8 @@ import {
   selectLightsConfig,
   setLightsConfig,
 } from '../../../features/ornaments/ornamentSlice';
-import { updateSharedTreeConfig } from '../../../features/savedTrees/savedTreesSlice';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
-import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
+import { useSharedTreeOwnerConfig } from '../../../hooks/useSharedTreeOwnerConfig';
 import { LIGHT_STYLES } from '../../../data/decorationCatalog';
 
 function getPercent(value, min, max) {
@@ -18,8 +17,8 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
   const dispatch = useAppDispatch();
   const reduxLights = useAppSelector(selectLightsConfig);
 
-  const isSharedMode = Boolean(sharedTree);
-  const isOwner = !isSharedMode || sharedTree.ownerId === SIMULATED_CURRENT_USER.id;
+  const { isSharedMode, isOwner, updateSharedConfig } =
+    useSharedTreeOwnerConfig(sharedTree);
   const sharedLighting = sharedTree?.lighting || {};
   const sliderHistory = useSliderHistory(isSharedMode);
 
@@ -39,12 +38,9 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
   const updateLights = (patch) => {
     if (isSharedMode) {
       if (!isOwner) return;
-      dispatch(
-        updateSharedTreeConfig({
-          sharedTreeId: sharedTree.id,
-          actorId: sharedTree.ownerId,
-          lighting: { ...sharedLighting, ...patch },
-        })
+      updateSharedConfig(
+        { lighting: { ...sharedLighting, ...patch } },
+        { debounceMs: 280 }
       );
       return;
     }

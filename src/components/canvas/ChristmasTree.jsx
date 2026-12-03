@@ -22,7 +22,15 @@ import {
   selectSelectedOrnamentId,
   updateOrnament,
 } from '../../features/ornaments/ornamentSlice';
-import { updateOwnContribution } from '../../features/savedTrees/savedTreesSlice';
+import {
+  updateCloudSharedContribution,
+  updateOwnContribution,
+} from '../../features/savedTrees/savedTreesSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../services/firebase/firebase';
 import { selectAllWishes } from '../../features/wishes/wishesSlice';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 import { selectActiveSection } from '../../features/configurator/configuratorSlice';
@@ -95,6 +103,13 @@ function ChristmasTree({
   readOnly = false,
 }) {
   const dispatch = useAppDispatch();
+  const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const currentUserId =
+    authUser?.id || (!isFirebaseConfigured ? SIMULATED_CURRENT_USER.id : null);
+  const useCloudShared = Boolean(
+    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
+  );
   const outerGroupRef = useRef(null);
   const pivotRef = useRef(null);
   const treeAssemblyRef = useRef(null);
@@ -636,17 +651,31 @@ function ChristmasTree({
       const itemId = draggingItem.id || draggingItem.decorationId;
       if (latest && latest.id === itemId) {
         if (sharedTree) {
-          dispatch(
-            updateOwnContribution({
-              sharedTreeId: sharedTree.sharedTreeId,
-              decorationId: itemId,
-              contributorId: SIMULATED_CURRENT_USER.id,
-              updates: {
-                position: latest.position,
-                rotation: latest.rotation,
-              },
-            })
-          );
+          if (useCloudShared) {
+            dispatch(
+              updateCloudSharedContribution({
+                treeId: sharedTree.id,
+                decorationId: itemId,
+                contributorId: currentUserId,
+                updates: {
+                  position: latest.position,
+                  rotation: latest.rotation,
+                },
+              })
+            );
+          } else {
+            dispatch(
+              updateOwnContribution({
+                sharedTreeId: sharedTree.sharedTreeId,
+                decorationId: itemId,
+                contributorId: currentUserId,
+                updates: {
+                  position: latest.position,
+                  rotation: latest.rotation,
+                },
+              })
+            );
+          }
         } else {
           dispatch(
             updateOrnament({
@@ -671,7 +700,7 @@ function ChristmasTree({
   const handleStartDrag = (item) => {
     lastOrnamentInteractRef.current = performance.now();
     if (readOnly) return;
-    if (sharedTree && item.contributorId !== SIMULATED_CURRENT_USER.id) {
+    if (sharedTree && (!currentUserId || item.contributorId !== currentUserId)) {
       onPlacementRejected?.(
         `Only ${item.contributorName || 'the contributor'} can move this decoration.`
       );

@@ -57,6 +57,59 @@ export function subscribeToUserNotifications(uid, onData, onError) {
   );
 }
 
+export const NOTIFICATION_TRIGGER_CONTRACTS = {
+  inviteCreated: {
+    type: 'invite_created',
+    serverTriggered: true,
+    dedupePattern: 'invite_created:{inviteId}',
+  },
+  inviteAccepted: {
+    type: 'invite_accepted',
+    serverTriggered: true,
+    dedupePattern: 'invite_accepted:{treeId}:{actorId}',
+  },
+  inviteDeclined: {
+    type: 'invite_declined',
+    serverTriggered: true,
+    dedupePattern: 'invite_declined:{inviteId}',
+  },
+  memberJoined: {
+    type: 'member_joined',
+    serverTriggered: true,
+    dedupePattern: 'member_joined:{treeId}:{actorId}',
+  },
+  memberRemoved: {
+    type: 'member_removed',
+    serverTriggered: true,
+    dedupePattern: 'member_removed:{treeId}:{targetId}',
+  },
+};
+
+export function buildSharedTreeNotification({
+  type,
+  recipientId,
+  actorId,
+  actorName,
+  treeId,
+  treeName,
+  inviteId,
+}) {
+  const dedupeKey = `${type}:${treeId || inviteId || 'tree'}:${actorId || recipientId}`;
+  return {
+    id: dedupeKey,
+    dedupeKey,
+    type,
+    recipientId,
+    actorId: actorId || null,
+    actorName: actorName || 'Friend',
+    treeId: treeId || null,
+    treeName: treeName || 'Shared Christmas Tree',
+    inviteId: inviteId || null,
+    read: false,
+    createdAt: new Date().toISOString(),
+  };
+}
+
 export async function markNotificationAsRead(notificationId) {
   assertDbReady();
   if (!notificationId || typeof notificationId !== 'string') {

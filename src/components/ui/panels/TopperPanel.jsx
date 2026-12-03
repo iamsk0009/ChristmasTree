@@ -23,9 +23,8 @@ import {
   setTopperScale,
   setTopperType,
 } from '../../../features/topper/topperSlice';
-import { updateSharedTreeConfig } from '../../../features/savedTrees/savedTreesSlice';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
-import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
+import { useSharedTreeOwnerConfig } from '../../../hooks/useSharedTreeOwnerConfig';
 import { TOPPER_OPTIONS } from '../../../data/decorationCatalog';
 
 const TOPPER_ICONS = {
@@ -53,8 +52,8 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
   const dispatch = useAppDispatch();
   const reduxTopper = useAppSelector(selectTopperState);
 
-  const isSharedMode = Boolean(sharedTree);
-  const isOwner = !isSharedMode || sharedTree.ownerId === SIMULATED_CURRENT_USER.id;
+  const { isSharedMode, isOwner, updateSharedConfig } =
+    useSharedTreeOwnerConfig(sharedTree);
   const sharedTopper = sharedTree?.topper || {};
   const sliderHistory = useSliderHistory(isSharedMode);
   const activeType = isSharedMode ? sharedTopper.type || 'none' : reduxTopper.type;
@@ -73,12 +72,9 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
 
   const updateSharedTopper = (patch) => {
     if (!isSharedMode || !isOwner) return;
-    dispatch(
-      updateSharedTreeConfig({
-        sharedTreeId: sharedTree.id,
-        actorId: sharedTree.ownerId,
-        topper: { ...sharedTopper, ...patch },
-      })
+    updateSharedConfig(
+      { topper: { ...sharedTopper, ...patch } },
+      { debounceMs: 280 }
     );
   };
 

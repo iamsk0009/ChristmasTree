@@ -21,14 +21,22 @@ import { useAppDispatch, useAppSelector } from '../app/hooks';
 import {
   addGroupContribution,
   addSharedTree,
+  createCloudSharedTree,
+  deleteCloudSharedTree,
   deleteSharedTree,
   duplicateSharedTree,
+  renameCloudSharedTree,
   renameSharedTree,
   selectSavedTrees,
   setActiveSharedTree,
+  toggleCloudTreeVisibility,
   toggleTreeVisibility,
 } from '../features/savedTrees/savedTreesSlice';
-import { selectCurrentUser } from '../features/auth/authSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../features/auth/authSlice';
+import { isFirebaseConfigured } from '../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { setEnvironmentPreset } from '../features/environment/environmentSlice';
 import { setTreeColor } from '../features/tree/treeSlice';
@@ -49,6 +57,10 @@ export default function MySharedTreesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const trees = useAppSelector(selectSavedTrees);
   const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const useCloudShared = Boolean(
+    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreview
+  );
   const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
   const currentUserName = authUser?.name || SIMULATED_CURRENT_USER.name;
 
@@ -208,7 +220,7 @@ export default function MySharedTreesPage() {
     showToast(`Added 1 friend ornament to "${tree.groupName}"`);
   };
 
-  const handleCreateSubmit = (e) => {
+  const handleCreateSubmit = async (e) => {
     e.preventDefault();
     if (!newGroupName.trim()) return;
     const themeLabels = {
@@ -217,14 +229,37 @@ export default function MySharedTreesPage() {
       'golden-glow': 'Elegant Gold',
       'candy-land': 'Candy Land',
     };
-    dispatch(
-      addSharedTree({
-        groupName: newGroupName,
-        themeId: newThemeId,
-        themeLabel: themeLabels[newThemeId] || 'Classic Red & Gold',
-        visibility: newVisibility,
-      })
-    );
+    const resolvedLabel = themeLabels[newThemeId] || 'Classic Red & Gold';
+
+    if (useCloudShared) {
+      try {
+        await dispatch(
+          createCloudSharedTree({
+            ownerId: currentUserId,
+            ownerName: currentUserName,
+            ownerEmail: authUser?.email || null,
+            groupName: newGroupName,
+            themeId: newThemeId,
+            themeLabel: resolvedLabel,
+            visibility: newVisibility,
+          })
+        ).unwrap();
+      } catch (err) {
+        showToast(typeof err === 'string' ? err : err?.message || 'Could not create shared tree.');
+        return;
+      }
+    } else {
+      dispatch(
+        addSharedTree({
+          groupName: newGroupName,
+          themeId: newThemeId,
+          themeLabel: resolvedLabel,
+          visibility: newVisibility,
+          decorations: [],
+          topper: { type: 'none', color: '#FFD700', scale: 1 },
+        })
+      );
+    }
     setNewGroupName('');
     setCreateModalOpen(false);
     setFestiveToast({
@@ -441,11 +476,21 @@ export default function MySharedTreesPage() {
                   <button
                     type="button"
                     disabled={tree.ownerId !== currentUserId}
-                    onClick={() =>
-                      dispatch(
-                        toggleTreeVisibility({ id: tree.id, actorId: currentUserId })
-                      )
-                    }
+                    onClick={() => {
+                      if (useCloudShared) {
+                        dispatch(
+                          toggleCloudTreeVisibility({
+                            id: tree.id,
+                            actorId: currentUserId,
+                            currentVisibility: tree.visibility,
+                          })
+                        );
+                      } else {
+                        dispatch(
+                          toggleTreeVisibility({ id: tree.id, actorId: currentUserId })
+                        );
+                      }
+                    }}
                     title={
                       tree.ownerId === currentUserId
                         ? 'Click to toggle Private / Public'
@@ -489,14 +534,6 @@ export default function MySharedTreesPage() {
                           <Share2 className="h-3 w-3" />
                           Share / Invite Friends
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDemoContribution(tree)}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[#F7F3E9]/85 hover:bg-white/5"
-                        >
-                          <Plus className="h-3 w-3" />
-                          Demo: Add Friend Ornament
-                        </button>
                         {tree.ownerId === currentUserId && (
                           <>
                             <button
@@ -511,16 +548,41 @@ export default function MySharedTreesPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                dispatch(
-                                  duplicateSharedTree({
-                                    id: tree.id,
-                                    actorId: currentUserId,
-                                    actorName: currentUserName,
-                                  })
-                                );
+                              onClick={async () => {
                                 setOpenMenuId(null);
-                                showToast(`Duplicated "${tree.groupName}"`);
+                                if (useCloudShared) {
+                                  try {
+                                    await dispatch(
+                                      createCloudSharedTree({
+                                        ownerId: currentUserId,
+                                        ownerName: currentUserName,
+                                        ownerEmail: authUser?.email || null,
+                                        groupName: `${tree.groupName} (Copy)`.slice(0, 60),
+                                        themeId: tree.themeId || 'classic-red',
+                                        themeLabel: tree.themeLabel || 'Classic Red & Gold',
+                                        visibility: 'private',
+                                        treeConfiguration: tree.treeConfiguration,
+                                        lighting: tree.lighting,
+                                      })
+                                    ).unwrap();
+                                    showToast(`Duplicated "${tree.groupName}"`);
+                                  } catch (err) {
+                                    showToast(
+                                      typeof err === 'string'
+                                        ? err
+                                        : err?.message || 'Could not duplicate shared tree.'
+                                    );
+                                  }
+                                } else {
+                                  dispatch(
+                                    duplicateSharedTree({
+                                      id: tree.id,
+                                      actorId: currentUserId,
+                                      actorName: currentUserName,
+                                    })
+                                  );
+                                  showToast(`Duplicated "${tree.groupName}"`);
+                                }
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[#F7F3E9]/85 hover:bg-white/5"
                             >
@@ -529,12 +591,22 @@ export default function MySharedTreesPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                dispatch(
-                                  toggleTreeVisibility({
-                                    id: tree.id,
-                                    actorId: currentUserId,
-                                  })
-                                );
+                                if (useCloudShared) {
+                                  dispatch(
+                                    toggleCloudTreeVisibility({
+                                      id: tree.id,
+                                      actorId: currentUserId,
+                                      currentVisibility: tree.visibility,
+                                    })
+                                  );
+                                } else {
+                                  dispatch(
+                                    toggleTreeVisibility({
+                                      id: tree.id,
+                                      actorId: currentUserId,
+                                    })
+                                  );
+                                }
                                 setOpenMenuId(null);
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-[#F7F3E9]/85 hover:bg-white/5"
@@ -653,13 +725,23 @@ export default function MySharedTreesPage() {
             onSubmit={(e) => {
               e.preventDefault();
               if (!renameTarget.name.trim()) return;
-              dispatch(
-                renameSharedTree({
-                  id: renameTarget.id,
-                  groupName: renameTarget.name,
-                  actorId: currentUserId,
-                })
-              );
+              if (useCloudShared) {
+                dispatch(
+                  renameCloudSharedTree({
+                    id: renameTarget.id,
+                    groupName: renameTarget.name,
+                    actorId: currentUserId,
+                  })
+                );
+              } else {
+                dispatch(
+                  renameSharedTree({
+                    id: renameTarget.id,
+                    groupName: renameTarget.name,
+                    actorId: currentUserId,
+                  })
+                );
+              }
               showToast('Tree renamed');
               setRenameTarget(null);
             }}
@@ -721,12 +803,21 @@ export default function MySharedTreesPage() {
               <button
                 type="button"
                 onClick={() => {
-                  dispatch(
-                    deleteSharedTree({
-                      id: deleteTarget.id,
-                      actorId: currentUserId,
-                    })
-                  );
+                  if (useCloudShared) {
+                    dispatch(
+                      deleteCloudSharedTree({
+                        id: deleteTarget.id,
+                        actorId: currentUserId,
+                      })
+                    );
+                  } else {
+                    dispatch(
+                      deleteSharedTree({
+                        id: deleteTarget.id,
+                        actorId: currentUserId,
+                      })
+                    );
+                  }
                   showToast(`Deleted "${deleteTarget.groupName}"`);
                   setDeleteTarget(null);
                 }}

@@ -1,6 +1,25 @@
-import { collection, getDocs, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { firestoreDb, isFirebaseConfigured } from './firebase';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
 import { TREES_COLLECTION } from './treeService';
+import {
+  DEFAULT_CHRISTMAS_REVEAL_AT,
+  getWishDisplayStatus,
+  isWishRevealed,
+} from '../../utils/christmasReveal';
+import { WISH_MAX_LENGTH, WISH_MIN_LENGTH } from '../../utils/wishHelpers';
 
 export const WISHES_SUBCOLLECTION = 'wishes';
 
@@ -10,38 +29,306 @@ function assertDbReady() {
   }
 }
 
+function assertVerifiedAuth() {
+  const user = firebaseAuth?.currentUser;
+  if (!user || !user.uid) {
+    throw new Error('Please sign in to manage Christmas wishes.');
+  }
+  if (!user.emailVerified) {
+    throw new Error('Please verify your email address before posting wishes.');
+  }
+  return user;
+}
+
+function toIsoString(val) {
+  if (!val) return null;
+  if (typeof val?.toDate === 'function') return val.toDate().toISOString();
+  if (val instanceof Date) return val.toISOString();
+  if (typeof val === 'string') return val;
+  return null;
+}
+
+export function serializeWishDoc(id, data = {}, treeIdFallback = null) {
+  const revealAt = data.revealAt || data.unlockAt || DEFAULT_CHRISTMAS_REVEAL_AT;
+  return {
+    id,
+    wishId: data.wishId || id,
+    treeId: data.treeId || treeIdFallback,
+    senderId: data.senderId || null,
+    senderName: data.isAnonymous ? 'Anonymous' : data.senderName || 'Friend',
+    senderPhotoURL: data.isAnonymous ? null : data.senderPhotoURL || null,
+    isAnonymous: Boolean(data.isAnonymous),
+    message: typeof data.message === 'string' ? data.message : '',
+    ornamentId: data.ornamentId ?? null,
+    visibility: data.visibility || 'friends',
+    revealAt,
+    unlockAt: revealAt,
+    status: data.status || 'locked',
+    createdAt: toIsoString(data.createdAt) || new Date().toISOString(),
+    updatedAt: toIsoString(data.updatedAt) || toIsoString(data.createdAt) || new Date().toISOString(),
+  };
+}
+
+export function getWishUnlockStatus(wish, now = new Date()) {
+  const revealAt = wish?.revealAt || wish?.unlockAt || DEFAULT_CHRISTMAS_REVEAL_AT;
+  const revealed = isWishRevealed({ revealAt }, now);
+  return {
+    revealed,
+    status: getWishDisplayStatus({ revealAt }, now),
+    unlockAt: revealAt,
+  };
+}
+
+async function assertTreeMembership(treeId, uid) {
+  const treeSnap = await getDoc(doc(firestoreDb, TREES_COLLECTION, treeId));
+  if (!treeSnap.exists()) {
+    throw new Error('Shared tree not found.');
+  }
+  const data = treeSnap.data() || {};
+  const memberIds = Array.isArray(data.memberIds) ? data.memberIds : [];
+  if (data.ownerId !== uid && !memberIds.includes(uid)) {
+    throw new Error('Only accepted group members can leave wishes on this tree.');
+  }
+  return data;
+}
+
+/**
+ * Creates a sealed Christmas wish in trees/{treeId}/wishes/{wishId}.
+ * Authoritative senderId is always derived from firebaseAuth.currentUser.uid.
+ */
+export async function createWish({
+  treeId,
+  wishId = null,
+  senderName = '',
+  senderPhotoURL = null,
+  isAnonymous = false,
+  message = '',
+  ornamentId = null,
+}) {
+  assertDbReady();
+  const authUser = assertVerifiedAuth();
+  if (!treeId || typeof treeId !== 'string') {
+    throw new Error('Tree ID is required.');
+  }
+
+  const trimmedMsg = String(message || '').trim();
+  if (trimmedMsg.length < WISH_MIN_LENGTH) {
+    throw new Error(`Your wish must be at least ${WISH_MIN_LENGTH} characters.`);
+  }
+  if (trimmedMsg.length > WISH_MAX_LENGTH) {
+    throw new Error(`Your wish must be ${WISH_MAX_LENGTH} characters or fewer.`);
+  }
+
+  await assertTreeMembership(treeId, authUser.uid);
+
+  const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION);
+  const docRef = wishId ? doc(colRef, wishId) : doc(colRef);
+
+  // Prevent duplicate submissions on retries if the same wishId already exists
+  if (wishId) {
+    const existing = await getDoc(docRef);
+    if (existing.exists()) {
+      return serializeWishDoc(existing.id, existing.data(), treeId);
+    }
+  }
+
+  const anon = Boolean(isAnonymous);
+  const resolvedName = anon
+    ? 'Anonymous'
+    : String(senderName || authUser.displayName || 'Friend').trim().slice(0, 40) || 'Friend';
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    wishId: docRef.id,
+    treeId,
+    senderId: authUser.uid,
+    senderName: resolvedName,
+    senderPhotoURL: anon ? null : senderPhotoURL || authUser.photoURL || null,
+    isAnonymous: anon,
+    message: trimmedMsg,
+    ornamentId: ornamentId ?? null,
+    visibility: 'friends',
+    revealAt: DEFAULT_CHRISTMAS_REVEAL_AT,
+    unlockAt: DEFAULT_CHRISTMAS_REVEAL_AT,
+    status: 'locked',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  await setDoc(docRef, payload);
+  return serializeWishDoc(
+    docRef.id,
+    {
+      ...payload,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    treeId
+  );
+}
+
 /**
  * Fetches wishes for trees/{treeId}/wishes.
- * Note: Firestore rules restrict reads to owner/members and enforce Dec 25 unlock
- * via request.time for non-senders; Cloud Functions are recommended for returning
- * masked wish metadata prior to December 25.
+ * Before December 25, Firestore rules block reading other members' locked wishes;
+ * if the full query is denied, falls back to reading the caller's own wishes.
  */
-export async function getTreeWishes(treeId) {
+export async function getTreeWishes(treeId, { uid = null } = {}) {
   assertDbReady();
   if (!treeId || typeof treeId !== 'string') {
     throw new Error('Tree ID is required.');
   }
 
   const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION);
-  const q = query(colRef, orderBy('createdAt', 'desc'));
-  const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  try {
+    const q = query(colRef, orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => serializeWishDoc(d.id, d.data(), treeId));
+  } catch (err) {
+    const callerUid = uid || firebaseAuth?.currentUser?.uid;
+    if (err?.code === 'permission-denied' && callerUid) {
+      const ownQ = query(colRef, where('senderId', '==', callerUid));
+      const ownSnap = await getDocs(ownQ);
+      return ownSnap.docs
+        .map((d) => serializeWishDoc(d.id, d.data(), treeId))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    }
+    throw err;
+  }
 }
 
-export function subscribeToTreeWishes(treeId, onData, onError) {
+export async function getWishById(treeId, wishId) {
+  assertDbReady();
+  if (!treeId || !wishId) return null;
+  const snap = await getDoc(
+    doc(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION, wishId)
+  );
+  if (!snap.exists()) return null;
+  return serializeWishDoc(snap.id, snap.data(), treeId);
+}
+
+export async function updateWish(
+  treeId,
+  wishId,
+  { message, senderName, isAnonymous, ornamentId } = {}
+) {
+  assertDbReady();
+  const authUser = assertVerifiedAuth();
+  if (!treeId || !wishId) {
+    throw new Error('Tree ID and Wish ID are required.');
+  }
+
+  const ref = doc(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION, wishId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    throw new Error('Wish not found.');
+  }
+  const existing = snap.data() || {};
+  if (existing.senderId !== authUser.uid) {
+    throw new Error('You can only edit your own wish.');
+  }
+
+  const updates = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof message === 'string') {
+    const trimmed = message.trim();
+    if (trimmed.length < WISH_MIN_LENGTH) {
+      throw new Error(`Your wish must be at least ${WISH_MIN_LENGTH} characters.`);
+    }
+    if (trimmed.length > WISH_MAX_LENGTH) {
+      throw new Error(`Your wish must be ${WISH_MAX_LENGTH} characters or fewer.`);
+    }
+    updates.message = trimmed;
+  }
+
+  if (typeof isAnonymous === 'boolean') {
+    updates.isAnonymous = isAnonymous;
+    updates.senderName = isAnonymous
+      ? 'Anonymous'
+      : String(senderName || authUser.displayName || existing.senderName || 'Friend')
+          .trim()
+          .slice(0, 40) || 'Friend';
+  } else if (typeof senderName === 'string' && !existing.isAnonymous) {
+    const trimmedName = senderName.trim().slice(0, 40);
+    if (trimmedName) updates.senderName = trimmedName;
+  }
+
+  if (ornamentId !== undefined) {
+    updates.ornamentId = ornamentId;
+  }
+
+  await updateDoc(ref, updates);
+  return serializeWishDoc(
+    wishId,
+    {
+      ...existing,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    },
+    treeId
+  );
+}
+
+export async function deleteWish(treeId, wishId) {
+  assertDbReady();
+  const authUser = assertVerifiedAuth();
+  if (!treeId || !wishId) {
+    throw new Error('Tree ID and Wish ID are required.');
+  }
+  const ref = doc(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION, wishId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return true;
+  if (snap.data()?.senderId !== authUser.uid) {
+    throw new Error('You can only delete your own wish.');
+  }
+  await deleteDoc(ref);
+  return true;
+}
+
+export function subscribeToTreeWishes(treeId, onData, onError, { uid = null } = {}) {
   if (!isFirebaseConfigured || !firestoreDb || !treeId) {
     onData?.([]);
     return () => {};
   }
   const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION);
-  const q = query(colRef, orderBy('createdAt', 'desc'));
-  return onSnapshot(
-    q,
+  let active = true;
+  let fallbackUnsub = null;
+
+  const fullQ = query(colRef, orderBy('createdAt', 'desc'));
+  const mainUnsub = onSnapshot(
+    fullQ,
     (snap) => {
-      onData?.(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      if (!active) return;
+      onData?.(snap.docs.map((d) => serializeWishDoc(d.id, d.data(), treeId)));
     },
     (error) => {
+      if (!active) return;
+      const callerUid = uid || firebaseAuth?.currentUser?.uid;
+      if (error?.code === 'permission-denied' && callerUid && !fallbackUnsub) {
+        const ownQ = query(colRef, where('senderId', '==', callerUid));
+        fallbackUnsub = onSnapshot(
+          ownQ,
+          (ownSnap) => {
+            if (!active) return;
+            const list = ownSnap.docs
+              .map((d) => serializeWishDoc(d.id, d.data(), treeId))
+              .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+            onData?.(list);
+          },
+          (fallbackErr) => {
+            onError?.(fallbackErr);
+          }
+        );
+        return;
+      }
       onError?.(error);
     }
   );
+
+  return () => {
+    active = false;
+    mainUnsub();
+    if (fallbackUnsub) fallbackUnsub();
+  };
 }

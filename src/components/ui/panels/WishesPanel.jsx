@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ChevronRight,
@@ -9,9 +9,19 @@ import {
   Sparkles,
   Users,
 } from 'lucide-react';
-import { useAppSelector } from '../../../app/hooks';
+import { useAppDispatch, useAppSelector } from '../../../app/hooks';
 import { selectSavedTrees } from '../../../features/savedTrees/savedTreesSlice';
-import { makeSelectAuthorizedTreeWishes } from '../../../features/wishes/wishesSlice';
+import {
+  makeSelectAuthorizedTreeWishes,
+  setCloudTreeWishes,
+  setCloudTreeWishesError,
+} from '../../../features/wishes/wishesSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../../services/firebase/firebase';
+import { subscribeToTreeWishes } from '../../../services/firebase/wishService';
 import { ORNAMENT_ITEMS } from '../../../data/decorationCatalog';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { formatRevealDateLabel } from '../../../utils/christmasReveal';
@@ -35,8 +45,17 @@ export default function WishesPanel({
   sharedTree = null,
   onOpenShare = null,
 }) {
+  const dispatch = useAppDispatch();
   const savedTrees = useAppSelector(selectSavedTrees);
-  const currentUser = SIMULATED_CURRENT_USER;
+  const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const currentUser = authUser || SIMULATED_CURRENT_USER;
+  const useCloudWishes = Boolean(
+    isFirebaseConfigured &&
+      isAuthenticated &&
+      authUser?.id &&
+      !authUser?.isPreviewSession
+  );
 
   const ownedTrees = useMemo(
     () => savedTrees.filter((t) => t.ownerId === currentUser.id),
@@ -60,6 +79,27 @@ export default function WishesPanel({
     () => canViewTreeWishes(targetTree, currentUser.id),
     [targetTree, currentUser.id]
   );
+
+  useEffect(() => {
+    if (!useCloudWishes || !targetTree?.id || !isMember) return undefined;
+    const treeId = targetTree.id;
+    const unsub = subscribeToTreeWishes(
+      treeId,
+      (cloudWishes) => {
+        dispatch(setCloudTreeWishes({ treeId, wishes: cloudWishes }));
+      },
+      (err) => {
+        dispatch(
+          setCloudTreeWishesError({
+            treeId,
+            message: err?.message || 'Could not sync wishes.',
+          })
+        );
+      },
+      { uid: currentUser.id }
+    );
+    return () => unsub();
+  }, [useCloudWishes, targetTree?.id, isMember, currentUser.id, dispatch]);
 
   const selectAuthorizedWishes = useMemo(makeSelectAuthorizedTreeWishes, []);
   const wishes = useAppSelector((state) =>

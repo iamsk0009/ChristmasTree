@@ -59,10 +59,25 @@ import {
   selectSavedTrees,
   selectSavedTreesRuleMessage,
   setActiveSharedTree,
+  setCloudTreeContributions,
+  setCloudTreeMembers,
+  setCloudTreeOrnaments,
+  submitCloudSharedContribution,
   syncLinkedPersonalTree,
+  upsertCloudSharedTree,
 } from '../features/savedTrees/savedTreesSlice';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { selectCurrentUser } from '../features/auth/authSlice';
+import {
+  getSharedTreeByShareIdOrToken,
+  serializeSharedTreeForRedux,
+  subscribeToTree,
+  subscribeToTreeMembers,
+} from '../services/firebase/treeService';
+import {
+  subscribeToTreeContributions,
+  subscribeToTreeOrnaments,
+} from '../services/firebase/ornamentService';
 import {
   createCloudPersonalTree,
   loadCloudPersonalTree,
@@ -107,6 +122,7 @@ export default function CreatorPage() {
       !authUser?.isPreviewSession
   );
   const loadedCloudIdRef = useRef(null);
+  const contribSubmittingRef = useRef(false);
   const [festiveToast, setFestiveToast] = useState(null);
   const handleDismissFestiveToast = useCallback(() => setFestiveToast(null), []);
 
@@ -229,10 +245,82 @@ export default function CreatorPage() {
   const linkedPersonalSharedTree = useMemo(
     () =>
       savedTrees.find(
-        (t) => t.linkedFromPersonal && t.ownerId === SIMULATED_CURRENT_USER.id
+        (t) => t.linkedFromPersonal && t.ownerId === currentUserId
       ) || null,
-    [savedTrees]
+    [savedTrees, currentUserId]
   );
+
+  // Real-time Firestore synchronization for active shared tree (tree, ornaments, members, contributions)
+  useEffect(() => {
+    if (!isFirebaseConfigured || !effectiveSharedId) return undefined;
+    let active = true;
+
+    if (!activeSharedTree) {
+      getSharedTreeByShareIdOrToken(effectiveSharedId)
+        .then((cloudTree) => {
+          if (active && cloudTree) {
+            dispatch(upsertCloudSharedTree(cloudTree));
+          }
+        })
+        .catch(() => {});
+    }
+
+    const targetTreeId = activeSharedTree?.id;
+    if (!targetTreeId) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const unsubTree = subscribeToTree(
+      targetTreeId,
+      (docTree) => {
+        if (docTree) {
+          dispatch(
+            upsertCloudSharedTree(serializeSharedTreeForRedux(docTree.id, docTree))
+          );
+        }
+      },
+      () => {}
+    );
+    const unsubOrnaments = subscribeToTreeOrnaments(
+      targetTreeId,
+      (ornaments) => {
+        if (Array.isArray(ornaments)) {
+          dispatch(setCloudTreeOrnaments({ treeId: targetTreeId, ornaments }));
+        }
+      },
+      () => {}
+    );
+    const unsubMembers = subscribeToTreeMembers(
+      targetTreeId,
+      (members) => {
+        if (Array.isArray(members) && members.length > 0) {
+          dispatch(setCloudTreeMembers({ treeId: targetTreeId, members }));
+        }
+      },
+      () => {}
+    );
+    const unsubContribs = subscribeToTreeContributions(
+      targetTreeId,
+      (contributions) => {
+        if (Array.isArray(contributions)) {
+          dispatch(
+            setCloudTreeContributions({ treeId: targetTreeId, contributions })
+          );
+        }
+      },
+      () => {}
+    );
+
+    return () => {
+      active = false;
+      unsubTree();
+      unsubOrnaments();
+      unsubMembers();
+      unsubContribs();
+    };
+  }, [effectiveSharedId, activeSharedTree?.id, dispatch]);
 
   const shareModalTree = activeSharedTree || linkedPersonalSharedTree;
 
@@ -250,7 +338,7 @@ export default function CreatorPage() {
     return (activeSharedTree.members || []).some((m) => m.id === currentUserId);
   }, [activeSharedTree, currentUserId]);
 
-  const handlePlaceSharedDecoration = (payload) => {
+  const handlePlaceSharedDecoration = async (payload) => {
     if (!activeSharedTree) return;
     if (!isCurrentUserMember) {
       navigate(`/join/${activeSharedTree.shareId}`);
@@ -261,34 +349,71 @@ export default function CreatorPage() {
       contributorId: currentUserId,
       catalogId: payload.catalogId || payload.shape,
     });
+
+    if (!validation.allowed) {
+      handlePlacementRejected(validation.reason);
+      return;
+    }
+
+    const decorationPayload = {
+      decorationId: payload.id,
+      sharedTreeId: activeSharedTree.sharedTreeId,
+      contributorId: currentUserId,
+      contributorName: currentUserName,
+      catalogId: payload.catalogId || payload.shape,
+      decorationType: payload.shape,
+      name: payload.name,
+      color: payload.color,
+      position: payload.position,
+      rotation: payload.rotation,
+      scale: payload.scale,
+      metalness: payload.metalness,
+      roughness: payload.roughness,
+    };
+
+    if (canUseCloudPersonal) {
+      if (contribSubmittingRef.current) {
+        handlePlacementRejected('Your decoration is already being saved...');
+        return;
+      }
+      contribSubmittingRef.current = true;
+      try {
+        const res = await dispatch(
+          submitCloudSharedContribution({
+            treeId: activeSharedTree.id,
+            decoration: decorationPayload,
+          })
+        ).unwrap();
+        setSelectedSharedDecorationId(res.ornamentId || res.decoration?.decorationId || null);
+        setFestiveToast({
+          title: 'Tree decorated successfully!',
+          message:
+            "You've added your one decoration! Invite friends so everyone can contribute to your Christmas tree. 🎄",
+        });
+      } catch (err) {
+        handlePlacementRejected(
+          typeof err === 'string'
+            ? err
+            : err?.message || 'Could not save your contribution.'
+        );
+      } finally {
+        contribSubmittingRef.current = false;
+      }
+      return;
+    }
+
     dispatch(
       addGroupContribution({
         sharedTreeId: activeSharedTree.sharedTreeId,
-        decoration: {
-          decorationId: payload.id,
-          sharedTreeId: activeSharedTree.sharedTreeId,
-          contributorId: currentUserId,
-          contributorName: currentUserName,
-          catalogId: payload.catalogId || payload.shape,
-          decorationType: payload.shape,
-          name: payload.name,
-          color: payload.color,
-          position: payload.position,
-          rotation: payload.rotation,
-          scale: payload.scale,
-          metalness: payload.metalness,
-          roughness: payload.roughness,
-        },
+        decoration: decorationPayload,
       })
     );
     setSelectedSharedDecorationId(payload.id);
-    if (validation.allowed) {
-      setFestiveToast({
-        title: 'Tree decorated successfully!',
-        message:
-          "You've added your one decoration! Invite friends so everyone can contribute to your Christmas tree. 🎄",
-      });
-    }
+    setFestiveToast({
+      title: 'Tree decorated successfully!',
+      message:
+        "You've added your one decoration! Invite friends so everyone can contribute to your Christmas tree. 🎄",
+    });
   };
 
   const unlinkedPreviewConfig = useMemo(
@@ -316,8 +441,8 @@ export default function CreatorPage() {
         scale: o.scale,
         metalness: o.metalness,
         roughness: o.roughness,
-        contributorId: SIMULATED_CURRENT_USER.id,
-        contributorName: SIMULATED_CURRENT_USER.name,
+        contributorId: currentUserId,
+        contributorName: currentUserName,
       })),
       topper: topperState,
       lighting: lightsConfig,

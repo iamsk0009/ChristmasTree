@@ -38,13 +38,12 @@ import {
 } from '../../../features/tree/treeSlice';
 import { resetOrnamentsAll } from '../../../features/ornaments/ornamentSlice';
 import { resetTopperAll } from '../../../features/topper/topperSlice';
-import { updateSharedTreeConfig } from '../../../features/savedTrees/savedTreesSlice';
 import {
   beginHistoryTransaction,
   commitHistoryTransaction,
 } from '../../../features/history/personalHistory';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
-import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
+import { useSharedTreeOwnerConfig } from '../../../hooks/useSharedTreeOwnerConfig';
 
 const FOLIAGE_PRESETS = [
   { label: 'Classic Fir', value: '#176B38' },
@@ -90,8 +89,8 @@ export default function CreateTreePanel({ onCollapse, sharedTree = null }) {
   const reduxShowTrunk = useAppSelector(selectShowTrunk);
   const reduxRotationY = useAppSelector(selectTreeRotation);
 
-  const isSharedMode = Boolean(sharedTree);
-  const isOwner = !isSharedMode || sharedTree.ownerId === SIMULATED_CURRENT_USER.id;
+  const { isSharedMode, isOwner, updateSharedConfig: syncSharedConfig } =
+    useSharedTreeOwnerConfig(sharedTree);
   const sharedConfig = sharedTree?.treeConfiguration || {};
   const sliderHistory = useSliderHistory(isSharedMode);
 
@@ -122,12 +121,9 @@ export default function CreateTreePanel({ onCollapse, sharedTree = null }) {
 
   const updateSharedConfig = (patch) => {
     if (!isSharedMode || !isOwner) return;
-    dispatch(
-      updateSharedTreeConfig({
-        sharedTreeId: sharedTree.id,
-        actorId: sharedTree.ownerId,
-        treeConfiguration: { ...sharedConfig, ...patch },
-      })
+    syncSharedConfig(
+      { treeConfiguration: { ...sharedConfig, ...patch } },
+      { debounceMs: 280 }
     );
   };
 
