@@ -194,8 +194,12 @@ export default function ShareTreePanel({
 
   if (!isOpen) return null;
 
-  const shareUrl = sharedTree
-    ? `${window.location.origin}/tree/${sharedTree.shareId || sharedTree.id}`
+  const treeShareKey = sharedTree ? sharedTree.shareId || sharedTree.id : '';
+  const invitationUrl = treeShareKey
+    ? `${window.location.origin}/join/${treeShareKey}`
+    : '';
+  const openTreeUrl = treeShareKey
+    ? `${window.location.origin}/tree/${treeShareKey}`
     : '';
 
   const triggerToast = () => {
@@ -205,18 +209,19 @@ export default function ShareTreePanel({
   };
 
   const handleCopyLink = async () => {
-    if (!shareUrl) return;
+    if (!invitationUrl) return;
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
+        await navigator.clipboard.writeText(invitationUrl);
       } else {
         const textarea = document.createElement('textarea');
-        textarea.value = shareUrl;
+        textarea.value = invitationUrl;
         textarea.setAttribute('readonly', '');
         textarea.style.position = 'fixed';
         textarea.style.opacity = '0';
         document.body.appendChild(textarea);
         textarea.select();
+        textarea.setSelectionRange(0, invitationUrl.length);
         const ok = document.execCommand('copy');
         document.body.removeChild(textarea);
         if (!ok) throw new Error('Copy failed');
@@ -354,17 +359,17 @@ export default function ShareTreePanel({
     }
   };
 
-  const whatsappUrl = shareUrl
+  const whatsappUrl = invitationUrl
     ? `https://wa.me/?text=${encodeURIComponent(
-        `Let's decorate a Christmas tree together! Join my Christmas tree here: ${shareUrl}`
+        `Let's decorate a Christmas tree together! Join my Christmas tree here: ${invitationUrl}`
       )}`
     : '';
 
-  const emailHref = shareUrl
+  const emailHref = invitationUrl
     ? `mailto:?subject=${encodeURIComponent(
         `Join my Christmas tree: ${sharedTree?.groupName || 'My Christmas Tree'}`
       )}&body=${encodeURIComponent(
-        `Let's decorate a Christmas tree together!\n\nOpen my shared Christmas tree here: ${shareUrl}`
+        `Let's decorate a Christmas tree together!\n\nOpen my shared Christmas tree here: ${invitationUrl}`
       )}`
     : '';
 
@@ -520,7 +525,7 @@ export default function ShareTreePanel({
                       Invitation Link
                     </span>
                     <a
-                      href={shareUrl}
+                      href={openTreeUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D6AD43] hover:underline"
@@ -537,7 +542,7 @@ export default function ShareTreePanel({
                     <input
                       type="text"
                       readOnly
-                      value={shareUrl}
+                      value={invitationUrl}
                       aria-label="Share invitation URL"
                       onFocus={(e) => e.target.select()}
                       className="min-w-0 flex-1 rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3 py-2.5 font-mono text-[11px] text-[#F7F3E9]/90 outline-none focus:border-[#D6AD43]"

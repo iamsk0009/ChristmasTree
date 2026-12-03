@@ -286,17 +286,27 @@ export default function SharedTreePage() {
           </h1>
           <p className="mt-2 max-w-md text-xs leading-relaxed text-[#8BA399]">
             {cloudAccessDenied
-              ? 'This shared Christmas tree is private. Sign in with your verified account to view or join it.'
+              ? isAuthenticated
+                ? 'This shared Christmas tree is private. Join this tree with your invitation to view and contribute.'
+                : 'This shared Christmas tree is private. Sign in with your verified account to view or join it.'
               : 'This holiday tree link may have expired or been removed.'}
           </p>
           <div className="mt-6 flex gap-3">
-            {cloudAccessDenied && (
+            {cloudAccessDenied && !isAuthenticated && (
               <Link
                 to="/login"
                 state={{ from: `/tree/${shareId}`, authRequired: true }}
                 className="rounded-xl bg-[#D6AD43] px-4 py-2 text-xs font-semibold text-[#061812] hover:bg-[#E7C66E]"
               >
                 Sign In
+              </Link>
+            )}
+            {cloudAccessDenied && isAuthenticated && (
+              <Link
+                to={`/join/${shareId}`}
+                className="rounded-xl bg-[#D6AD43] px-4 py-2 text-xs font-semibold text-[#061812] hover:bg-[#E7C66E]"
+              >
+                Join This Tree
               </Link>
             )}
             <Link
