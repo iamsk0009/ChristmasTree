@@ -51,14 +51,19 @@ export default function ShareTreePanel({
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const useCloudShared = Boolean(
-    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreview
+    isFirebaseConfigured &&
+      isAuthenticated &&
+      authUser?.id &&
+      !authUser?.isPreviewSession
   );
-  const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
+  const currentUserId =
+    authUser?.id || (!isFirebaseConfigured ? SIMULATED_CURRENT_USER.id : null);
 
   const [treeNameInput, setTreeNameInput] = useState('My Christmas Tree');
   const [inviteEmailInput, setInviteEmailInput] = useState('');
   const [inviteStatusMsg, setInviteStatusMsg] = useState('');
   const [inviteErrorMsg, setInviteErrorMsg] = useState('');
+  const [createErrorMsg, setCreateErrorMsg] = useState('');
   const [isSendingInvite, setIsSendingInvite] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const createLockRef = useRef(false);
@@ -124,11 +129,24 @@ export default function ShareTreePanel({
     setShowToast(false);
     setShowAllMembers(false);
     setIsCreating(false);
+    setCreateErrorMsg('');
+    setInviteErrorMsg('');
+    setInviteStatusMsg('');
     createLockRef.current = false;
     if (!sharedTree) {
       setTreeNameInput('My Christmas Tree');
     }
   }, [sharedTree?.id, isOpen]);
+
+  const treeInvites = useMemo(() => {
+    if (!sharedTree) return [];
+    return pendingInvitations.filter(
+      (inv) =>
+        (inv.sharedTreeId === sharedTree.sharedTreeId ||
+          inv.treeId === sharedTree.id) &&
+        inv.status === 'pending'
+    );
+  }, [pendingInvitations, sharedTree]);
 
   const members = useMemo(() => {
     if (!sharedTree) return [];
@@ -228,6 +246,7 @@ export default function ShareTreePanel({
 
     createLockRef.current = true;
     setIsCreating(true);
+    setCreateErrorMsg('');
 
     const trimmedName = treeNameInput.trim() || 'My Christmas Tree';
     const themeLabels = {
@@ -270,23 +289,18 @@ export default function ShareTreePanel({
         );
       }
       onTreeCreated?.();
-    } catch {
+    } catch (err) {
+      setCreateErrorMsg(
+        typeof err === 'string'
+          ? err
+          : err?.message || 'Could not create your shared tree. Please try again.'
+      );
       createLockRef.current = false;
       setIsCreating(false);
     }
   };
 
-  const treeInvites = useMemo(() => {
-    if (!sharedTree) return [];
-    return pendingInvitations.filter(
-      (inv) =>
-        (inv.sharedTreeId === sharedTree.sharedTreeId ||
-          inv.treeId === sharedTree.id) &&
-        inv.status === 'pending'
-    );
-  }, [pendingInvitations, sharedTree]);
-
-  const isOwner = Boolean(sharedTree && sharedTree.ownerId === currentUserId);
+  const isOwner = Boolean(sharedTree && currentUserId && sharedTree.ownerId === currentUserId);
 
   const handleSendEmailInvite = async (e) => {
     e.preventDefault();
@@ -712,6 +726,12 @@ export default function ShareTreePanel({
                   <Lock className="h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
                   <span>Private · Friends Only by default</span>
                 </div>
+
+                {createErrorMsg && (
+                  <p className="mt-3 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                    {createErrorMsg}
+                  </p>
+                )}
 
                 <button
                   type="submit"
