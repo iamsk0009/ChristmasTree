@@ -16,7 +16,7 @@ export default function LeaderboardPodium({ topThree, onInspectTree }) {
         : 'grid-cols-1 md:grid-cols-3';
 
   return (
-    <div className={`mt-12 grid items-end gap-8 md:gap-5 lg:gap-6 ${gridColsClass}`}>
+    <div className={`mt-7 grid items-end gap-6 sm:mt-8 md:gap-5 lg:gap-6 ${gridColsClass}`}>
       {second && (
         <LeaderboardCard
           group={second}

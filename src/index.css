@@ -142,11 +142,76 @@
   animation-iteration-count: infinite;
 }
 
+@keyframes ct-loader-star-glow {
+  0%,
+  100% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes ct-loader-sparkle {
+  0%,
+  100% {
+    opacity: 0.15;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.15);
+  }
+}
+
+@keyframes ct-loader-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes ct-loader-ambient {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(1.05);
+  }
+}
+
+.ct-loader-star-glow {
+  animation: ct-loader-star-glow 2.8s ease-in-out infinite;
+}
+
+.ct-loader-sparkle {
+  animation: ct-loader-sparkle 2.4s ease-in-out infinite;
+}
+
+.ct-loader-shimmer {
+  animation: ct-loader-shimmer 2.1s ease-in-out infinite;
+}
+
+.ct-loader-ambient {
+  animation: ct-loader-ambient 5s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wish-popup-enter,
   .wish-ornament-float,
   .auth-card-enter,
-  .auth-snow-dot {
+  .auth-snow-dot,
+  .ct-loader-star-glow,
+  .ct-loader-sparkle,
+  .ct-loader-shimmer,
+  .ct-loader-ambient {
     animation: none !important;
   }
 }

@@ -415,4 +415,121 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
       })
     );
   });
+
+  it('17. Lights singleton allows 1 contribution and rejects a 2nd Lights contribution', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'B');
+    const dbA = authedDb('owner-a', 'a@example.com');
+    const dbB = authedDb('member-b', 'b@example.com');
+
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'lights'));
+    await assertFails(performSparkContribution(dbB, 'tree-1', 'member-b', 'lights'));
+  });
+
+  it('18. Topper singleton allows 1 contribution and rejects a 2nd Topper contribution', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'B');
+    const dbA = authedDb('owner-a', 'a@example.com');
+    const dbB = authedDb('member-b', 'b@example.com');
+
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'topper'));
+    await assertFails(performSparkContribution(dbB, 'tree-1', 'member-b', 'topper'));
+  });
+
+  it('19. Owner cannot bypass 1-contribution limit or directly overwrite shared lighting/topper', async () => {
+    const dbA = authedDb('owner-a', 'a@example.com');
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'classic-bauble'));
+    await assertFails(performSparkContribution(dbA, 'tree-1', 'owner-a', 'lights'));
+    await assertFails(
+      updateDoc(doc(dbA, 'trees', 'tree-1'), {
+        lighting: { enabled: true, style: 'warm-white' },
+      })
+    );
+  });
+
+  it('20. Gift catalog items enforce 5-per-item independently', async () => {
+    const giftMembers = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6'];
+    for (const m of giftMembers) {
+      await addMemberWithRulesDisabled('tree-1', m, m);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const db = authedDb(giftMembers[i], `${giftMembers[i]}@example.com`);
+      await assertSucceeds(performSparkContribution(db, 'tree-1', giftMembers[i], 'crimson-gift'));
+    }
+    const db6 = authedDb('m6', 'm6@example.com');
+    await assertFails(performSparkContribution(db6, 'tree-1', 'm6', 'crimson-gift'));
+    await assertSucceeds(performSparkContribution(db6, 'tree-1', 'm6', 'emerald-gift'));
+  });
+
+  it('21. Direct ornament creation without incrementing typeCounts is rejected', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'B');
+    const dbA = authedDb('owner-a', 'a@example.com');
+    const dbB = authedDb('member-b', 'b@example.com');
+
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'lights'));
+
+    // Member B attempts to skip updating typeCounts/lights while creating contributions/member-b + ornament
+    await assertFails(
+      runTransaction(dbB, async (tx) => {
+        const treeRef = doc(dbB, 'trees', 'tree-1');
+        const contribRef = doc(treeRef, 'contributions', 'member-b');
+        const ornamentRef = doc(treeRef, 'ornaments', 'orn-bypass');
+        const treeSnap = await tx.get(treeRef);
+        const treeData = treeSnap.data();
+
+        tx.set(contribRef, {
+          contributionId: 'member-b',
+          participantId: 'member-b',
+          treeId: 'tree-1',
+          ornamentId: 'orn-bypass',
+          catalogId: 'lights',
+          status: 'active',
+          createdAt: serverTimestamp(),
+        });
+        tx.set(ornamentRef, {
+          id: 'orn-bypass',
+          contributorId: 'member-b',
+          contributionId: 'member-b',
+          catalogId: 'lights',
+          treeId: 'tree-1',
+        });
+        tx.update(treeRef, {
+          usedContributionUserIds: [...treeData.usedContributionUserIds, 'member-b'],
+          contributorIds: [...treeData.contributorIds, 'member-b'],
+          ornamentCount: (treeData.ornamentCount || 0) + 1,
+          updatedAt: serverTimestamp(),
+        });
+      })
+    );
+  });
+
+  it('22. Legacy active Lights/Topper without contributorId cannot be overwritten', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'trees', 'tree-1'), {
+        lighting: { enabled: true, style: 'warm-white' },
+        topper: { type: 'golden-star', color: '#FACC15' },
+      });
+    });
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'B');
+    const dbB = authedDb('member-b', 'b@example.com');
+
+    await assertFails(performSparkContribution(dbB, 'tree-1', 'member-b', 'lights'));
+    await assertFails(performSparkContribution(dbB, 'tree-1', 'member-b', 'topper'));
+  });
+
+  it('23. Legacy ornament deletion enforces ownership and rejects unrelated members', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'B');
+    await addMemberWithRulesDisabled('tree-1', 'member-c', 'C');
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'trees', 'tree-1', 'ornaments', 'legacy-orn-b'), {
+        id: 'legacy-orn-b',
+        contributorId: 'member-b',
+        catalogId: 'classic-bauble',
+        treeId: 'tree-1',
+      });
+    });
+
+    const dbC = authedDb('member-c', 'c@example.com');
+    const dbB = authedDb('member-b', 'b@example.com');
+    await assertFails(deleteDoc(doc(dbC, 'trees', 'tree-1', 'ornaments', 'legacy-orn-b')));
+    await assertSucceeds(deleteDoc(doc(dbB, 'trees', 'tree-1', 'ornaments', 'legacy-orn-b')));
+  });
 });

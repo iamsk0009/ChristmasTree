@@ -46,6 +46,8 @@ import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { DECOR_CATEGORIES, ORNAMENT_ITEMS } from '../../../data/decorationCatalog';
 import {
   countDecorationType,
+  getParticipantContribution,
+  getRemainingTypeSlots,
   MAX_ORNAMENTS_PER_TYPE,
 } from '../../../utils/contributionRules';
 
@@ -95,13 +97,12 @@ export default function DecoratePanel({
   const isSharedMode = Boolean(sharedTree);
   const sliderHistory = useSliderHistory(isSharedMode);
   const sharedDecorations = isSharedMode ? sharedTree.decorations || [] : [];
-  const usedIds = isSharedMode
-    ? sharedTree.usedContributionUserIds || sharedTree.contributors || []
-    : [];
-  const hasUsedSharedSlot = isSharedMode && usedIds.includes(currentUserId);
-  const myActiveContribution = isSharedMode
-    ? sharedDecorations.find((d) => d.contributorId === currentUserId) || null
-    : null;
+  const participantState = isSharedMode
+    ? getParticipantContribution(sharedTree, currentUserId)
+    : { hasUsedSlot: false, contribution: null, activeDecoration: null };
+  const hasUsedSharedSlot = participantState.hasUsedSlot;
+  const myActiveContribution = participantState.activeDecoration;
+  const myContributionRecord = participantState.contribution;
 
   const selectedSharedItem = isSharedMode
     ? sharedDecorations.find((d) => d.decorationId === selectedSharedDecorationId) || null
@@ -197,8 +198,8 @@ export default function DecoratePanel({
           <p className="mt-0.5 text-[10.5px] text-[#8BA399]">
             {isSharedMode
               ? hasUsedSharedSlot
-                ? "You've already decorated this tree!"
-                : 'Select one decoration, then click the tree to place.'
+                ? 'Your 1 contribution slot for this shared tree has been used.'
+                : 'You can contribute 1 decoration total (ornament, lights, topper, or gift). Select an item and tap the tree.'
               : 'Select an item, then click the tree to place.'}
           </p>
         </div>
@@ -219,12 +220,15 @@ export default function DecoratePanel({
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
           <div className="space-y-1">
             <p className="font-semibold text-[#F7F3E9]">
-              You&apos;ve already decorated this tree!
+              Contribution Slot Used (1/1)
             </p>
             <p className="text-[10.5px] text-[#F5D78E]/90">
               {myActiveContribution
-                ? `Your ornament (${myActiveContribution.name || 'Decoration'}) is on the tree. Invite friends so everyone can add theirs!`
-                : 'Your contribution slot for this tree has already been used. Invite friends to add theirs!'}
+                ? `Contributed: ${myActiveContribution.name || 'Decoration'}. `
+                : myContributionRecord
+                  ? `Contributed: ${myContributionRecord.decorationConfiguration?.name || myContributionRecord.ornamentType || myContributionRecord.catalogId} (${myContributionRecord.status === 'deleted' ? 'removed' : 'active'}). `
+                  : 'Your single contribution slot is permanently used. '}
+              Deleting a decoration does not restore your contribution slot.
             </p>
           </div>
         </div>
@@ -257,8 +261,8 @@ export default function DecoratePanel({
           const active = activeCatalogId === item.id;
           const Icon = SHAPE_ICONS[item.shape] || Sparkles;
           const treeItems = isSharedMode ? sharedTree.decorations || [] : personalItems;
-          const usedCount = countDecorationType(treeItems, item.id);
-          const atTypeLimit = usedCount >= MAX_ORNAMENTS_PER_TYPE;
+          const remaining = getRemainingTypeSlots(treeItems, item.id, sharedTree);
+          const atTypeLimit = remaining <= 0;
           const isDisabled = hasUsedSharedSlot || atTypeLimit;
           return (
             <button
@@ -267,8 +271,8 @@ export default function DecoratePanel({
               disabled={isDisabled}
               title={
                 atTypeLimit
-                  ? `Maximum ${MAX_ORNAMENTS_PER_TYPE} of ${item.name} reached`
-                  : `${usedCount}/${MAX_ORNAMENTS_PER_TYPE} placed`
+                  ? `Limit reached (${MAX_ORNAMENTS_PER_TYPE}/${MAX_ORNAMENTS_PER_TYPE})`
+                  : `${remaining}/${MAX_ORNAMENTS_PER_TYPE} available`
               }
               onClick={() => {
                 dispatch(setActiveSection('decorate'));
@@ -295,7 +299,7 @@ export default function DecoratePanel({
                     atTypeLimit ? 'text-[#FDA4AF]' : 'text-[#8BA399]/80'
                   }`}
                 >
-                  {atTypeLimit ? 'Limit 5/5' : `${usedCount}/${MAX_ORNAMENTS_PER_TYPE}`}
+                  {atTypeLimit ? '0/5 full' : `${remaining}/${MAX_ORNAMENTS_PER_TYPE} available`}
                 </span>
               </span>
             </button>

@@ -8,6 +8,7 @@ import {
   countDecorationType,
   getDecorationCatalogId,
   MAX_ORNAMENTS_PER_TYPE,
+  validateSharedContribution,
 } from '../../utils/contributionRules';
 import {
   createSharedTree,
@@ -184,7 +185,7 @@ export const removeCloudSharedContribution = createAsyncThunk(
   'savedTrees/removeCloudSharedContribution',
   async ({ treeId, decorationId, contributorId }, { rejectWithValue }) => {
     try {
-      await removeSharedTreeContribution({ treeId });
+      await removeSharedTreeContribution({ treeId, decorationId });
       return { treeId, decorationId, contributorId };
     } catch (err) {
       return rejectWithValue(err.message || 'Could not remove your contribution.');
@@ -492,22 +493,14 @@ const savedTreesSlice = createSlice({
       const tree = state.trees.find((t) => t.sharedTreeId === sharedTreeId || t.id === sharedTreeId);
       if (!tree || !decoration?.contributorId) return;
 
-      const usedIds = Array.isArray(tree.usedContributionUserIds)
-        ? tree.usedContributionUserIds
-        : tree.contributors;
-
-      if (
-        usedIds.includes(decoration.contributorId) ||
-        tree.contributors.includes(decoration.contributorId)
-      ) {
-        state.lastRuleMessage =
-          'One friend can only add one decoration to this shared tree.';
-        return;
-      }
-
       const catalogId = getDecorationCatalogId(decoration);
-      if (catalogId && countDecorationType(tree.decorations, catalogId) >= MAX_ORNAMENTS_PER_TYPE) {
-        state.lastRuleMessage = `Maximum ${MAX_ORNAMENTS_PER_TYPE} of this ornament type reached on this tree.`;
+      const check = validateSharedContribution({
+        tree,
+        contributorId: decoration.contributorId,
+        catalogId,
+      });
+      if (!check.allowed) {
+        state.lastRuleMessage = check.reason;
         return;
       }
 
@@ -516,6 +509,23 @@ const savedTreesSlice = createSlice({
       }
       tree.usedContributionUserIds.push(decoration.contributorId);
       tree.contributors.push(decoration.contributorId);
+
+      if (catalogId === 'lights' && decoration.lightingConfig) {
+        tree.lighting = {
+          ...decoration.lightingConfig,
+          enabled: true,
+          contributorId: decoration.contributorId,
+          contributionId: decoration.contributorId,
+          decorationId: decoration.decorationId,
+        };
+      } else if (catalogId === 'topper' && decoration.topperConfig) {
+        tree.topper = {
+          ...decoration.topperConfig,
+          contributorId: decoration.contributorId,
+          contributionId: decoration.contributorId,
+          decorationId: decoration.decorationId,
+        };
+      }
 
       // Ensure contributor is listed as an accepted member
       if (!Array.isArray(tree.members)) tree.members = [];
@@ -1052,6 +1062,22 @@ const savedTreesSlice = createSlice({
           if (!Array.isArray(tree.contributors)) tree.contributors = [];
           if (!tree.contributors.includes(uid)) tree.contributors.push(uid);
         }
+        if (decoration.catalogId === 'lights' && decoration.lightingConfig) {
+          tree.lighting = {
+            ...decoration.lightingConfig,
+            enabled: true,
+            contributorId: uid,
+            contributionId: uid,
+            decorationId: decId,
+          };
+        } else if (decoration.catalogId === 'topper' && decoration.topperConfig) {
+          tree.topper = {
+            ...decoration.topperConfig,
+            contributorId: uid,
+            contributionId: uid,
+            decorationId: decId,
+          };
+        }
         state.lastRuleMessage = null;
       })
       .addCase(submitCloudSharedContribution.rejected, (state, action) => {
@@ -1065,6 +1091,12 @@ const savedTreesSlice = createSlice({
         if (dec && updates) {
           Object.assign(dec, updates);
         }
+        if (updates?.lightingConfig) {
+          tree.lighting = { ...(tree.lighting || {}), ...updates.lightingConfig, enabled: true };
+        }
+        if (updates?.topperConfig) {
+          tree.topper = { ...(tree.topper || {}), ...updates.topperConfig };
+        }
         state.lastRuleMessage = null;
       })
       .addCase(updateCloudSharedContribution.rejected, (state, action) => {
@@ -1074,6 +1106,14 @@ const savedTreesSlice = createSlice({
         const { treeId, decorationId, contributorId } = action.payload || {};
         const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
         if (!tree) return;
+        const removedDec = (tree.decorations || []).find(
+          (d) => (d.decorationId || d.id) === decorationId || d.contributorId === contributorId
+        );
+        const existingContrib = Array.isArray(tree.contributions)
+          ? tree.contributions.find((item) => item.participantId === contributorId)
+          : null;
+        const removedCatalogId = removedDec?.catalogId || existingContrib?.catalogId;
+
         tree.decorations = (tree.decorations || []).filter(
           (d) => (d.decorationId || d.id) !== decorationId && d.contributorId !== contributorId
         );
@@ -1085,9 +1125,25 @@ const savedTreesSlice = createSlice({
         if (contributorId && !tree.usedContributionUserIds.includes(contributorId)) {
           tree.usedContributionUserIds.push(contributorId);
         }
-        if (Array.isArray(tree.contributions)) {
-          const c = tree.contributions.find((item) => item.participantId === contributorId);
-          if (c) c.status = 'deleted';
+        if (existingContrib) {
+          existingContrib.status = 'deleted';
+        }
+        if (removedCatalogId === 'lights') {
+          tree.lighting = {
+            ...(tree.lighting || {}),
+            enabled: false,
+            contributorId: null,
+            contributionId: null,
+            decorationId: null,
+          };
+        } else if (removedCatalogId === 'topper') {
+          tree.topper = {
+            ...(tree.topper || {}),
+            type: 'none',
+            contributorId: null,
+            contributionId: null,
+            decorationId: null,
+          };
         }
         state.lastRuleMessage = null;
       })

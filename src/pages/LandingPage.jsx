@@ -6,7 +6,6 @@ import HeroSection from '../components/landing/HeroSection';
 import HowItWorks from '../components/landing/HowItWorks';
 import FriendsGroupLeaderboard from '../components/landing/leaderboard/FriendsGroupLeaderboard';
 import SocialExperience from '../components/landing/SocialExperience';
-import TreeGallery from '../components/landing/TreeGallery';
 import FinalCTA from '../components/landing/FinalCTA';
 import LandingFooter from '../components/landing/LandingFooter';
 
@@ -71,7 +70,6 @@ export default function LandingPage() {
         <HowItWorks />
         <FriendsGroupLeaderboard />
         <SocialExperience />
-        <TreeGallery />
         <FinalCTA />
       </main>
       <LandingFooter />

@@ -31,6 +31,24 @@ const TREE_DRAG_SENSITIVITY = 0.0075;
 const TREE_DRAG_DEADZONE_PX = 4;
 const DEFAULT_CAMERA_POSITION = [0, 2.15, 6.45];
 const DEFAULT_CAMERA_TARGET = [0, 1.68, 0];
+const MOBILE_PORTRAIT_CAMERA_POSITION = [0, 2.0, 7.85];
+const MOBILE_PORTRAIT_CAMERA_TARGET = [0, 1.56, 0];
+
+function getResponsiveCameraConfig(width, height) {
+  const safeHeight = Math.max(1, height || 1);
+  const isMobilePortrait = width < 768 && width / safeHeight < 0.88;
+  return isMobilePortrait
+    ? {
+        position: MOBILE_PORTRAIT_CAMERA_POSITION,
+        target: MOBILE_PORTRAIT_CAMERA_TARGET,
+        fov: 44,
+      }
+    : {
+        position: DEFAULT_CAMERA_POSITION,
+        target: DEFAULT_CAMERA_TARGET,
+        fov: 40,
+      };
+}
 
 const THEME_LIGHTING = {
   'classic-red': {
@@ -199,19 +217,36 @@ function ThemeLighting({ preset, shadowMapSize = [1024, 1024], shadowsEnabled = 
 }
 
 function CameraController({ controlsRef, cameraAction }) {
-  const { camera } = useThree();
+  const { camera, size } = useThree();
+  const isMobilePortrait = size.width < 768 && size.width / Math.max(1, size.height) < 0.88;
+  const lastModeRef = useRef(null);
+
+  useEffect(() => {
+    if (lastModeRef.current === isMobilePortrait) return;
+    lastModeRef.current = isMobilePortrait;
+    const cfg = getResponsiveCameraConfig(size.width, size.height);
+    camera.position.set(...cfg.position);
+    camera.fov = cfg.fov;
+    camera.updateProjectionMatrix();
+    if (controlsRef.current) {
+      controlsRef.current.target.set(...cfg.target);
+      controlsRef.current.update();
+    }
+  }, [camera, controlsRef, isMobilePortrait, size.width, size.height]);
 
   useEffect(() => {
     if (!cameraAction || !cameraAction.seq) return;
     if (cameraAction.type === 'reset' || cameraAction.type === 'front') {
-      camera.position.set(...DEFAULT_CAMERA_POSITION);
+      const cfg = getResponsiveCameraConfig(size.width, size.height);
+      camera.position.set(...cfg.position);
+      camera.fov = cfg.fov;
       camera.updateProjectionMatrix();
       if (controlsRef.current) {
-        controlsRef.current.target.set(...DEFAULT_CAMERA_TARGET);
+        controlsRef.current.target.set(...cfg.target);
         controlsRef.current.update();
       }
     }
-  }, [camera, controlsRef, cameraAction]);
+  }, [camera, controlsRef, cameraAction, size.width, size.height]);
 
   return null;
 }
@@ -662,7 +697,7 @@ export default function ChristmasScene({
           dampingFactor={0.06}
           target={DEFAULT_CAMERA_TARGET}
           minDistance={3.0}
-          maxDistance={10.5}
+          maxDistance={12.0}
           minPolarAngle={0.22}
           maxPolarAngle={Math.PI / 2 - 0.05}
         />

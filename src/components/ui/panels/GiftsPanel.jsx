@@ -38,6 +38,8 @@ import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { GIFT_ITEMS } from '../../../data/decorationCatalog';
 import {
   countDecorationType,
+  getParticipantContribution,
+  getRemainingTypeSlots,
   MAX_ORNAMENTS_PER_TYPE,
 } from '../../../utils/contributionRules';
 
@@ -76,13 +78,12 @@ export default function GiftsPanel({
   const isSharedMode = Boolean(sharedTree);
   const sliderHistory = useSliderHistory(isSharedMode);
   const sharedDecorations = isSharedMode ? sharedTree.decorations || [] : [];
-  const usedIds = isSharedMode
-    ? sharedTree.usedContributionUserIds || sharedTree.contributors || []
-    : [];
-  const hasUsedSharedSlot = isSharedMode && usedIds.includes(currentUserId);
-  const myActiveContribution = isSharedMode
-    ? sharedDecorations.find((d) => d.contributorId === currentUserId) || null
-    : null;
+  const participantState = isSharedMode
+    ? getParticipantContribution(sharedTree, currentUserId)
+    : { hasUsedSlot: false, contribution: null, activeDecoration: null };
+  const hasUsedSharedSlot = participantState.hasUsedSlot;
+  const myActiveContribution = participantState.activeDecoration;
+  const myContributionRecord = participantState.contribution;
 
   const selectedSharedItem = isSharedMode
     ? sharedDecorations.find(
@@ -172,7 +173,9 @@ export default function GiftsPanel({
           </h2>
           <p className="mt-0.5 text-[10.5px] text-[#8BA399]">
             {isSharedMode
-              ? 'One friend = one decoration on this shared tree.'
+              ? hasUsedSharedSlot
+                ? 'Your 1 contribution slot for this shared tree has been used.'
+                : 'You can contribute 1 decoration total (ornament, lights, topper, or gift). Select a gift and tap the snow.'
               : 'Select a gift box, then click the snowy ground around the tree.'}
           </p>
         </div>
@@ -193,12 +196,15 @@ export default function GiftsPanel({
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
           <div className="space-y-1">
             <p className="font-semibold text-[#F7F3E9]">
-              You&apos;ve already decorated this tree!
+              Contribution Slot Used (1/1)
             </p>
             <p className="text-[10.5px] text-[#F5D78E]/90">
               {myActiveContribution
-                ? `Your ornament (${myActiveContribution.name || 'Decoration'}) is on the tree. Invite friends so everyone can add theirs!`
-                : 'Your contribution slot for this tree has already been used. Invite friends to add theirs!'}
+                ? `Contributed: ${myActiveContribution.name || 'Gift'}. `
+                : myContributionRecord
+                  ? `Contributed: ${myContributionRecord.decorationConfiguration?.name || myContributionRecord.ornamentType || myContributionRecord.catalogId} (${myContributionRecord.status === 'deleted' ? 'removed' : 'active'}). `
+                  : 'Your single contribution slot is permanently used. '}
+              Deleting a decoration does not restore your contribution slot.
             </p>
           </div>
         </div>
@@ -209,8 +215,8 @@ export default function GiftsPanel({
         {GIFT_ITEMS.map((item) => {
           const active = activeCatalogId === item.id;
           const treeItems = isSharedMode ? sharedTree.decorations || [] : personalItems;
-          const usedCount = countDecorationType(treeItems, item.id);
-          const atTypeLimit = usedCount >= MAX_ORNAMENTS_PER_TYPE;
+          const remaining = getRemainingTypeSlots(treeItems, item.id, sharedTree);
+          const atTypeLimit = remaining <= 0;
           const isDisabled = hasUsedSharedSlot || atTypeLimit;
           return (
             <button
@@ -243,7 +249,7 @@ export default function GiftsPanel({
                       atTypeLimit ? 'text-[#FDA4AF]' : 'text-[#8BA399]'
                     }`}
                   >
-                    {atTypeLimit ? 'Limit 5/5' : `${usedCount}/${MAX_ORNAMENTS_PER_TYPE}`}
+                    {atTypeLimit ? '0/5 full' : `${remaining}/${MAX_ORNAMENTS_PER_TYPE} available`}
                   </span>
                 </div>
                 <span className="block text-[10px] text-[#8BA399]">

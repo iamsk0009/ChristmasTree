@@ -13,24 +13,27 @@ import {
 } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
 import { TREES_COLLECTION } from './treeService';
-import { MAX_ORNAMENTS_PER_TYPE } from '../../utils/contributionRules';
+import { DECORATION_ITEMS } from '../../data/decorationCatalog';
+import {
+  getCatalogItemLimit,
+  MAX_ORNAMENTS_PER_TYPE,
+  SINGLETON_CATALOG_IDS,
+} from '../../utils/contributionRules';
 
 export const ORNAMENTS_SUBCOLLECTION = 'ornaments';
 export const CONTRIBUTIONS_SUBCOLLECTION = 'contributions';
 export const TYPE_COUNTS_SUBCOLLECTION = 'typeCounts';
 
 const ALLOWED_CATALOG_IDS = new Set([
-  'classic-bauble',
-  'champagne-bauble',
-  'sapphire-bauble',
-  'golden-bell',
-  'silver-bell',
+  ...DECORATION_ITEMS.map((item) => item.id),
+  'lights',
+  'topper',
+  // Legacy catalog ID aliases
   'star-ornament',
   'crystal-star',
   'candy-cane',
   'gingerbread',
   'snow-globe',
-  'velvet-bow',
   'gift',
   'bauble',
   'bell',
@@ -172,6 +175,53 @@ function sanitizeVector3(val, fallback) {
   );
 }
 
+function sanitizeLightingConfig(raw = {}) {
+  return {
+    enabled: true,
+    style: String(raw.style || 'warm-white').slice(0, 40),
+    useCustomColor: Boolean(raw.useCustomColor),
+    customColor:
+      typeof raw.customColor === 'string'
+        ? raw.customColor.slice(0, 24)
+        : '#FFF0B8',
+    brightness:
+      typeof raw.brightness === 'number' && Number.isFinite(raw.brightness)
+        ? Math.min(3, Math.max(0.2, Number(raw.brightness.toFixed(3))))
+        : 1.15,
+    glowIntensity:
+      typeof raw.glowIntensity === 'number' && Number.isFinite(raw.glowIntensity)
+        ? Math.min(3, Math.max(0.2, Number(raw.glowIntensity.toFixed(3))))
+        : 1.4,
+    density:
+      typeof raw.density === 'number' && Number.isFinite(raw.density)
+        ? Math.min(1, Math.max(0.1, Number(raw.density.toFixed(3))))
+        : 0.65,
+  };
+}
+
+function sanitizeTopperConfig(raw = {}) {
+  const type = String(raw.type || 'golden-star').slice(0, 40);
+  if (!type || type === 'none') {
+    throw new Error('Please choose a topper style before contributing.');
+  }
+  return {
+    type,
+    color: typeof raw.color === 'string' ? raw.color.slice(0, 24) : '#FACC15',
+    scale:
+      typeof raw.scale === 'number' && Number.isFinite(raw.scale)
+        ? Math.min(2, Math.max(0.4, Number(raw.scale.toFixed(3))))
+        : 1,
+    rotationY:
+      typeof raw.rotationY === 'number' && Number.isFinite(raw.rotationY)
+        ? Number(raw.rotationY.toFixed(4))
+        : 0,
+    glowIntensity:
+      typeof raw.glowIntensity === 'number' && Number.isFinite(raw.glowIntensity)
+        ? Math.min(3, Math.max(0, Number(raw.glowIntensity.toFixed(3))))
+        : 1.2,
+  };
+}
+
 function validateDecorationPayload(decoration) {
   if (!decoration || typeof decoration !== 'object') {
     throw new Error('Decoration configuration is required.');
@@ -182,13 +232,22 @@ function validateDecorationPayload(decoration) {
   const decorationType = String(decoration.decorationType || decoration.shape || catalogId).trim();
 
   if (!catalogId || !ALLOWED_CATALOG_IDS.has(catalogId)) {
-    throw new Error('Invalid ornament type selected.');
+    throw new Error('Invalid decoration type selected.');
   }
 
-  return {
+  const base = {
     catalogId,
     decorationType,
-    name: String(decoration.name || 'Ornament').trim().slice(0, 60),
+    name: String(
+      decoration.name ||
+        (catalogId === 'lights'
+          ? 'Fairy Lights'
+          : catalogId === 'topper'
+            ? 'Tree Topper'
+            : 'Ornament')
+    )
+      .trim()
+      .slice(0, 60),
     color: typeof decoration.color === 'string' ? decoration.color.slice(0, 24) : '#D92626',
     position: sanitizeVector3(decoration.position, [0, 1.5, 0.8]),
     rotation: sanitizeVector3(decoration.rotation, [0, 0, 0]),
@@ -205,6 +264,14 @@ function validateDecorationPayload(decoration) {
         ? Math.min(1, Math.max(0, Number(decoration.roughness)))
         : 0.25,
   };
+
+  if (catalogId === 'lights') {
+    base.lightingConfig = sanitizeLightingConfig(decoration.lightingConfig || decoration);
+  } else if (catalogId === 'topper') {
+    base.topperConfig = sanitizeTopperConfig(decoration.topperConfig || decoration);
+  }
+
+  return base;
 }
 
 function mapFirestoreContributionError(err, fallbackMsg) {
@@ -290,12 +357,27 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         throw new Error('You have already used your one contribution slot for this shared tree.');
       }
 
+      const maxLimit = getCatalogItemLimit(config.catalogId);
       const currentTypeCount = typeCountSnap.exists()
         ? Number(typeCountSnap.data()?.count || 0)
         : 0;
-      if (currentTypeCount >= MAX_ORNAMENTS_PER_TYPE) {
+      const legacySingletonTaken =
+        !typeCountSnap.exists() &&
+        ((config.catalogId === 'lights' &&
+          (treeData.lighting?.enabled === true ||
+            Boolean(treeData.lighting?.contributorId && treeData.lighting?.enabled !== false))) ||
+          (config.catalogId === 'topper' &&
+            Boolean(treeData.topper?.type && treeData.topper.type !== 'none')));
+
+      if (legacySingletonTaken || currentTypeCount >= maxLimit) {
+        if (config.catalogId === 'lights') {
+          throw new Error('Lights have already been added to this shared tree (limit: 1).');
+        }
+        if (config.catalogId === 'topper') {
+          throw new Error('A topper has already been added to this shared tree (limit: 1).');
+        }
         throw new Error(
-          `Maximum ${MAX_ORNAMENTS_PER_TYPE} of this ornament type reached on this tree.`
+          `Maximum ${maxLimit} of this ornament type reached on this tree.`
         );
       }
 
@@ -361,12 +443,30 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         ? existingContribs
         : [...existingContribs, uid];
 
-      tx.update(treeRef, {
+      const treeUpdatePayload = {
         usedContributionUserIds: nextUsed,
         contributorIds: nextContribs,
         ornamentCount: Number(treeData.ornamentCount || 0) + 1,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (config.catalogId === 'lights' && config.lightingConfig) {
+        treeUpdatePayload.lighting = {
+          ...config.lightingConfig,
+          enabled: true,
+          contributorId: uid,
+          contributionId: uid,
+          decorationId: ornamentRef.id,
+        };
+      } else if (config.catalogId === 'topper' && config.topperConfig) {
+        treeUpdatePayload.topper = {
+          ...config.topperConfig,
+          contributorId: uid,
+          contributionId: uid,
+          decorationId: ornamentRef.id,
+        };
+      }
+
+      tx.update(treeRef, treeUpdatePayload);
 
       const nowIso = new Date().toISOString();
       return {
@@ -391,7 +491,7 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
  * Atomically marks a participant's contribution as deleted, removes the visible
  * ornament, and decrements active typeCount WITHOUT restoring their contribution slot.
  */
-export async function removeSharedTreeContribution({ treeId }) {
+export async function removeSharedTreeContribution({ treeId, decorationId = null }) {
   assertDbReady();
   const authUser = assertVerifiedAuth();
   const uid = authUser.uid;
@@ -412,9 +512,64 @@ export async function removeSharedTreeContribution({ treeId }) {
       if (!treeSnap.exists()) {
         throw new Error('Shared tree not found.');
       }
+
+      const treeData = treeSnap.data() || {};
+
+      // Legacy fallback path: ornament created before contributions/{uid} existed.
       if (!contribSnap.exists()) {
-        throw new Error('You do not have a contribution on this shared tree.');
+        if (!decorationId || typeof decorationId !== 'string') {
+          throw new Error(
+            'Cannot delete legacy decoration: ownership cannot be verified without a decoration ID.'
+          );
+        }
+        const legacyOrnamentRef = doc(treeRef, ORNAMENTS_SUBCOLLECTION, decorationId);
+        const legacyOrnamentSnap = await tx.get(legacyOrnamentRef);
+        if (!legacyOrnamentSnap.exists()) {
+          throw new Error('Legacy decoration not found.');
+        }
+
+        const legacyData = legacyOrnamentSnap.data() || {};
+        const legacyContributorId =
+          typeof legacyData.contributorId === 'string' && legacyData.contributorId.trim()
+            ? legacyData.contributorId.trim()
+            : null;
+        const isOwner = treeData.ownerId === uid;
+
+        if (!legacyContributorId && !isOwner) {
+          throw new Error(
+            'Cannot delete legacy decoration: contributor identity cannot be verified.'
+          );
+        }
+        if (legacyContributorId && legacyContributorId !== uid && !isOwner) {
+          throw new Error('You can only delete your own legacy decoration.');
+        }
+
+        tx.delete(legacyOrnamentRef);
+
+        const existingUsed = Array.isArray(treeData.usedContributionUserIds)
+          ? treeData.usedContributionUserIds
+          : [];
+        const nextUsed =
+          legacyContributorId && !existingUsed.includes(legacyContributorId)
+            ? [...existingUsed, legacyContributorId]
+            : existingUsed;
+        const nextContribs = legacyContributorId
+          ? (Array.isArray(treeData.contributorIds) ? treeData.contributorIds : []).filter(
+              (id) => id !== legacyContributorId
+            )
+          : Array.isArray(treeData.contributorIds)
+            ? treeData.contributorIds
+            : [];
+
+        tx.update(treeRef, {
+          usedContributionUserIds: nextUsed,
+          contributorIds: nextContribs,
+          ornamentCount: Math.max(0, Number(treeData.ornamentCount || 0) - 1),
+          updatedAt: serverTimestamp(),
+        });
+        return;
       }
+
       const contrib = contribSnap.data() || {};
       if (contrib.participantId !== uid) {
         throw new Error('You can only remove your own contribution.');
@@ -448,16 +603,42 @@ export async function removeSharedTreeContribution({ treeId }) {
         });
       }
 
-      const treeData = treeSnap.data() || {};
       const nextContribs = (
         Array.isArray(treeData.contributorIds) ? treeData.contributorIds : []
       ).filter((id) => id !== uid);
 
-      tx.update(treeRef, {
+      const treeUpdateOnDelete = {
         contributorIds: nextContribs,
         ornamentCount: Math.max(0, Number(treeData.ornamentCount || 0) - 1),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (catalogId === 'lights') {
+        treeUpdateOnDelete.lighting = {
+          enabled: false,
+          style: 'warm-white',
+          useCustomColor: false,
+          customColor: '#FFF0B8',
+          brightness: 1.15,
+          glowIntensity: 1.4,
+          density: 0.65,
+          contributorId: null,
+          contributionId: null,
+          decorationId: null,
+        };
+      } else if (catalogId === 'topper') {
+        treeUpdateOnDelete.topper = {
+          type: 'none',
+          color: '#F2C94C',
+          scale: 1,
+          rotationY: 0,
+          glowIntensity: 1.2,
+          contributorId: null,
+          contributionId: null,
+          decorationId: null,
+        };
+      }
+
+      tx.update(treeRef, treeUpdateOnDelete);
     });
 
     return { ok: true, contributionId: uid, status: 'deleted' };
@@ -479,7 +660,10 @@ export async function updateSharedTreeContribution({ treeId, updates }) {
 
   try {
     await runTransaction(firestoreDb, async (tx) => {
-      const contribSnap = await tx.get(contributionRef);
+      const [treeSnap, contribSnap] = await Promise.all([
+        tx.get(treeRef),
+        tx.get(contributionRef),
+      ]);
       if (!contribSnap.exists()) {
         throw new Error('Contribution not found.');
       }
@@ -506,6 +690,36 @@ export async function updateSharedTreeContribution({ treeId, updates }) {
       }
 
       tx.update(doc(treeRef, ORNAMENTS_SUBCOLLECTION, contrib.ornamentId), safeUpdates);
+
+      if (contrib.catalogId === 'lights' && updates?.lightingConfig) {
+        const nextLighting = sanitizeLightingConfig({
+          ...(treeSnap.data()?.lighting || {}),
+          ...updates.lightingConfig,
+        });
+        tx.update(treeRef, {
+          lighting: {
+            ...nextLighting,
+            contributorId: uid,
+            contributionId: uid,
+            decorationId: contrib.ornamentId,
+          },
+          updatedAt: serverTimestamp(),
+        });
+      } else if (contrib.catalogId === 'topper' && updates?.topperConfig) {
+        const nextTopper = sanitizeTopperConfig({
+          ...(treeSnap.data()?.topper || {}),
+          ...updates.topperConfig,
+        });
+        tx.update(treeRef, {
+          topper: {
+            ...nextTopper,
+            contributorId: uid,
+            contributionId: uid,
+            decorationId: contrib.ornamentId,
+          },
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
 
     return { ok: true };

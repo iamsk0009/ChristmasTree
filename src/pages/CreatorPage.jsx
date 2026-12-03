@@ -97,6 +97,8 @@ import FestiveToast from '../components/ui/FestiveToast';
 import LeftSidebar from '../components/ui/LeftSidebar';
 import CustomizationPanel from '../components/ui/CustomizationPanel';
 import BottomDecorBar from '../components/ui/BottomDecorBar';
+import MobileDecorBottomSheet from '../components/ui/MobileDecorBottomSheet';
+import MobileExpandableDrawer from '../components/ui/MobileExpandableDrawer';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
 import ARLaunchButton from '../features/ar-studio/components/ARLaunchButton';
 
@@ -480,7 +482,10 @@ export default function CreatorPage() {
 
   const [isSceneReady, setIsSceneReady] = useState(false);
   const [loadError, setLoadError] = useState(null);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [isMobileDrawerExpanded, setIsMobileDrawerExpanded] = useState(false);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [studioInspection, setStudioInspection] = useState(false);
   const [cameraAction, setCameraAction] = useState({ type: 'reset', seq: 0 });
@@ -816,6 +821,9 @@ export default function CreatorPage() {
       dispatch(setActiveSection('tree'));
       return;
     }
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      return;
+    }
     setIsSidebarOpen(true);
   };
 
@@ -854,6 +862,7 @@ export default function CreatorPage() {
                 (hit?.shape || hit?.decorationType) === 'gift' ||
                 hit?.category === 'gifts';
               dispatch(setActiveSection(isGift ? 'gifts' : 'decorate'));
+              setIsMobileDrawerExpanded(false);
               setIsSidebarOpen(true);
             }}
             onPlaceSharedDecoration={handlePlaceSharedDecoration}
@@ -916,7 +925,7 @@ export default function CreatorPage() {
                 onClick={() => triggerCamera('front')}
                 title="Front view"
                 aria-label="Front view"
-                className="flex h-7 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium text-[#F7F3E9]/85 transition-colors hover:bg-white/10 sm:px-2.5"
+                className="hidden sm:flex h-7 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium text-[#F7F3E9]/85 transition-colors hover:bg-white/10 sm:px-2.5"
               >
                 <Eye className="h-3 w-3 text-[#D6AD43]" />
                 <span className="hidden sm:inline">Front</span>
@@ -936,13 +945,13 @@ export default function CreatorPage() {
               </button>
             </div>
 
-            <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 disabled={saveStatus === 'saving'}
                 onClick={handleSaveChanges}
                 title={saveError || 'Save current tree and decorations'}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold tracking-wide shadow-lg backdrop-blur-md transition-all disabled:cursor-not-allowed disabled:opacity-60 ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold tracking-wide shadow-lg backdrop-blur-md transition-all disabled:cursor-not-allowed disabled:opacity-60 sm:px-3 ${
                   saveStatus === 'error'
                     ? 'border-rose-400/55 bg-rose-950/90 text-rose-200 hover:border-rose-300'
                     : saveStatus === 'saved'
@@ -955,43 +964,66 @@ export default function CreatorPage() {
                 {saveStatus === 'saving' ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Saving...</span>
+                    <span className="hidden sm:inline">Saving...</span>
+                    <span className="sm:hidden">Saving</span>
                   </>
                 ) : saveStatus === 'saved' ? (
                   <>
                     <Check className="h-3.5 w-3.5" />
-                    <span>
+                    <span className="hidden sm:inline">
                       {!activeSharedTree && canUseCloudPersonal && cloudSaveStatus === 'saved_cloud'
                         ? 'Saved to Cloud'
                         : 'Saved Locally'}
                     </span>
+                    <span className="sm:hidden">Saved</span>
                   </>
                 ) : saveStatus === 'error' ? (
                   <>
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>{canUseCloudPersonal ? 'Cloud Save Failed' : 'Save Failed'}</span>
+                    <span className="hidden sm:inline">
+                      {canUseCloudPersonal ? 'Cloud Save Failed' : 'Save Failed'}
+                    </span>
+                    <span className="sm:hidden">Retry</span>
                   </>
                 ) : (
                   <>
                     <Save className="h-3.5 w-3.5" />
-                    <span>{hasUnsavedChanges ? 'Save Changes *' : 'Save Changes'}</span>
+                    <span className="hidden sm:inline">
+                      {hasUnsavedChanges ? 'Save Changes *' : 'Save Changes'}
+                    </span>
+                    <span className="sm:hidden">
+                      {hasUnsavedChanges ? 'Save *' : 'Save'}
+                    </span>
                   </>
                 )}
               </button>
+
+              {!activeSharedTree && (
+                <button
+                  type="button"
+                  onClick={() => setIsShareOpen(true)}
+                  aria-label="Share tree"
+                  className="sm:hidden inline-flex h-8 items-center gap-1 rounded-full border border-[#D6AD43]/40 bg-[#061812]/88 px-2.5 text-[11px] font-semibold text-[#F5D78E] shadow-lg backdrop-blur-md"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-[#D6AD43]" />
+                  <span>Share</span>
+                </button>
+              )}
 
               <ARLaunchButton sharedTree={activeSharedTree} />
             </div>
 
             {/* Shared Tree Context Banner */}
             {activeSharedTree && (
-              <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-[#D6AD43]/35 bg-[#041512]/90 px-3 py-1.5 text-xs shadow-xl backdrop-blur-xl sm:gap-2 sm:py-2">
+              <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-full sm:rounded-2xl border border-[#D6AD43]/35 bg-[#041512]/90 px-2.5 py-1 text-xs shadow-xl backdrop-blur-xl sm:gap-2 sm:px-3 sm:py-2">
                 <button
                   type="button"
                   onClick={() => navigate('/my-trees')}
-                  className="inline-flex items-center gap-1 rounded-full border border-[#F7F3E9]/15 bg-white/5 px-2.5 py-1 text-[10.5px] font-medium text-[#F7F3E9]/85 transition-colors hover:border-[#D6AD43]/40 hover:text-[#F5D78E]"
+                  aria-label="Back to My Trees"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#F7F3E9]/15 bg-white/5 px-2 py-0.5 text-[10.5px] font-medium text-[#F7F3E9]/85 transition-colors hover:border-[#D6AD43]/40 hover:text-[#F5D78E] sm:px-2.5 sm:py-1"
                 >
                   <ArrowLeft className="h-3 w-3" />
-                  My Trees
+                  <span className="hidden sm:inline">My Trees</span>
                 </button>
 
                 <span className="flex items-center gap-1.5 font-semibold tracking-wide text-[#F5D78E]">
@@ -999,13 +1031,13 @@ export default function CreatorPage() {
                   <span className="hidden text-[10px] uppercase tracking-[0.14em] text-[#8BA399] sm:inline">
                     SHARED TREE ·
                   </span>
-                  <span className="max-w-[140px] truncate sm:max-w-none">
+                  <span className="max-w-[100px] truncate sm:max-w-none">
                     {activeSharedTree.groupName}
                   </span>
                 </span>
 
                 <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                  className={`hidden sm:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
                     activeSharedTree.visibility === 'public'
                       ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
                       : 'border-amber-400/30 bg-amber-500/15 text-amber-200'
@@ -1027,15 +1059,20 @@ export default function CreatorPage() {
                   }`}
                 >
                   <Sparkles className="h-2.5 w-2.5" />
-                  {hasCurrentUserUsedSlot
-                    ? 'Your 1 decoration placed'
-                    : '1 decoration slot open'}
+                  <span className="hidden sm:inline">
+                    {hasCurrentUserUsedSlot
+                      ? 'Your 1 decoration placed'
+                      : '1 decoration slot open'}
+                  </span>
+                  <span className="sm:hidden">
+                    {hasCurrentUserUsedSlot ? '1/1' : '0/1'}
+                  </span>
                 </span>
 
                 <button
                   type="button"
                   onClick={() => setIsShareOpen(true)}
-                  className="inline-flex items-center gap-1 rounded-full bg-[#D6AD43] px-2.5 py-1 text-[10.5px] font-semibold text-[#061812] transition-colors hover:bg-[#E7C66E]"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#D6AD43] px-2.5 py-0.5 text-[10.5px] font-semibold text-[#061812] transition-colors hover:bg-[#E7C66E] sm:py-1"
                 >
                   <Share2 className="h-3 w-3" />
                   Share
@@ -1126,7 +1163,7 @@ export default function CreatorPage() {
               type="button"
               onClick={() => setIsSidebarOpen(true)}
               aria-label="Open customization panel"
-              className="flex absolute bottom-24 right-3 z-20 items-center gap-2 rounded-full border border-[#D6AD43]/40 bg-[#071C16]/90 px-3.5 py-2 text-xs font-medium text-[#F7F3E9] shadow-xl backdrop-blur-xl transition-all hover:border-[#D6AD43] hover:text-[#D6AD43] lg:bottom-auto lg:right-4 lg:top-1/2 lg:-translate-y-1/2"
+              className="hidden lg:flex absolute right-4 top-1/2 -translate-y-1/2 z-20 items-center gap-2 rounded-full border border-[#D6AD43]/40 bg-[#071C16]/90 px-3.5 py-2 text-xs font-medium text-[#F7F3E9] shadow-xl backdrop-blur-xl transition-all hover:border-[#D6AD43] hover:text-[#D6AD43]"
             >
               <ChevronLeft className="h-3.5 w-3.5 text-[#D6AD43]" />
               <SlidersHorizontal className="h-3.5 w-3.5 text-[#D6AD43]" />
@@ -1134,23 +1171,81 @@ export default function CreatorPage() {
             </button>
           )}
 
+          {/* Mobile Tap-to-Place Floating Pill */}
+          {isPlacementArmed &&
+            !(activeSharedTree && hasCurrentUserUsedSlot) &&
+            !isSidebarOpen &&
+            !placementFeedback && (
+              <div className="md:hidden pointer-events-none absolute inset-x-0 bottom-2.5 z-20 flex justify-center px-3">
+                <div className="flex items-center gap-2 rounded-full border border-[#D6AD43]/40 bg-[#041512]/90 px-3.5 py-1.5 text-[11px] text-[#F5D78E] shadow-lg backdrop-blur-md">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/30"
+                    style={{ backgroundColor: armedCatalogItem.defaultColor }}
+                  />
+                  <span>
+                    Tap{' '}
+                    {armedCatalogItem.placementMode === 'ground'
+                      ? 'ground'
+                      : 'tree'}{' '}
+                    to place <strong>{armedCatalogItem.name}</strong>
+                  </span>
+                </div>
+              </div>
+            )}
+
           <BottomDecorBar
             isSidebarOpen={isSidebarOpen}
             onOpenDecorate={() => setIsSidebarOpen(true)}
           />
         </div>
 
-        {/* Mobile & Tablet Bottom Sheet */}
+        {/* Mobile Contextual Peek Bar (when Customize drawer is closed) */}
+        {!isSidebarOpen && (
+          <MobileDecorBottomSheet
+            sharedTree={activeSharedTree}
+            onOpenCustomize={() => {
+              setIsMobileDrawerExpanded(false);
+              setIsSidebarOpen(true);
+            }}
+          />
+        )}
+
+        {/* Mobile & Tablet Expandable Customization Drawer */}
         {isSidebarOpen && (
-          <div className="lg:hidden flex max-h-[42vh] md:max-h-[38vh] shrink-0 flex-col border-t border-[#D6AD43]/20 bg-[#071C16]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-2xl">
+          <MobileExpandableDrawer
+            title={
+              {
+                tree: 'Tree Studio',
+                themes: 'Themes',
+                environment: 'Themes',
+                decorate: 'Ornaments',
+                lights: 'Lights',
+                topper: 'Topper',
+                gifts: 'Gifts',
+                ornaments: 'Gifts',
+                wishes: 'Wishes',
+              }[activeSection] || 'Tree Studio'
+            }
+            isExpanded={isMobileDrawerExpanded}
+            onExpandedChange={setIsMobileDrawerExpanded}
+            onClose={() => {
+              setIsSidebarOpen(false);
+              setIsMobileDrawerExpanded(false);
+            }}
+          >
             <CustomizationPanel
-              onCollapse={() => setIsSidebarOpen(false)}
+              onCollapse={() => {
+                setIsSidebarOpen(false);
+                setIsMobileDrawerExpanded(false);
+              }}
               sharedTree={activeSharedTree}
               selectedSharedDecorationId={selectedSharedDecorationId}
               onSelectSharedDecoration={setSelectedSharedDecorationId}
               onOpenShare={() => setIsShareOpen(true)}
+              isMobileCompact={!isMobileDrawerExpanded}
+              onExpandMobile={() => setIsMobileDrawerExpanded(true)}
             />
-          </div>
+          </MobileExpandableDrawer>
         )}
       </div>
 

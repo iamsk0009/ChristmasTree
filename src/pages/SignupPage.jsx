@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -21,8 +21,11 @@ import {
   setPendingRedirectTo,
 } from '../features/auth/authSlice';
 import {
+  clearSavedAuthRedirectTarget,
+  getSavedAuthRedirectTarget,
   refreshCurrentUser,
   registerWithEmail,
+  saveAuthRedirectTarget,
   sendVerificationEmail,
   signInWithGoogle,
 } from '../services/firebase/authService';
@@ -44,7 +47,24 @@ export default function SignupPage() {
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const storeAuthError = useAppSelector(selectAuthError);
   const pendingRedirectTo = useAppSelector(selectPendingRedirectTo);
-  const redirectTarget = pendingRedirectTo || location.state?.from || '/my-trees';
+  const savedRedirect = getSavedAuthRedirectTarget();
+  const redirectTarget =
+    pendingRedirectTo || location.state?.from || savedRedirect || '/my-trees';
+
+  useEffect(() => {
+    if (location.state?.from) {
+      saveAuthRedirectTarget(location.state.from);
+    }
+  }, [location.state?.from]);
+
+  useEffect(() => {
+    if (!authLoading && isAuthenticated) {
+      clearSavedAuthRedirectTarget();
+      if (pendingRedirectTo) {
+        dispatch(setPendingRedirectTo(null));
+      }
+    }
+  }, [authLoading, isAuthenticated, pendingRedirectTo, dispatch]);
 
   const [form, setForm] = useState({
     fullName: '',
@@ -172,6 +192,8 @@ export default function SignupPage() {
       const refreshed = await refreshCurrentUser();
       dispatch(setFirebaseAuthUser(refreshed));
       if (refreshed?.emailVerified) {
+        clearSavedAuthRedirectTarget();
+        dispatch(setPendingRedirectTo(null));
         navigate(redirectTarget, { replace: true });
       } else {
         setAuthError(
@@ -195,8 +217,9 @@ export default function SignupPage() {
       const result = await signInWithGoogle(redirectTarget);
       if (result.redirecting) return;
       dispatch(setFirebaseAuthUser(result.user));
-      dispatch(setPendingRedirectTo(null));
       if (result.emailVerified) {
+        clearSavedAuthRedirectTarget();
+        dispatch(setPendingRedirectTo(null));
         navigate(redirectTarget, { replace: true });
       }
     } catch (err) {

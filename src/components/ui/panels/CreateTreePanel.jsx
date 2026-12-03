@@ -1,5 +1,6 @@
 import {
   ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
   Maximize2,
@@ -76,7 +77,12 @@ function Divider() {
   return <div className="my-3.5 h-px bg-[#F7F3E9]/8" />;
 }
 
-export default function CreateTreePanel({ onCollapse, sharedTree = null }) {
+export default function CreateTreePanel({
+  onCollapse,
+  sharedTree = null,
+  isMobileCompact = false,
+  onExpandMobile = null,
+}) {
   const dispatch = useAppDispatch();
   const reduxStyleId = useAppSelector(selectTreeStyleId);
   const reduxColor = useAppSelector(selectTreeColor);
@@ -349,9 +355,22 @@ export default function CreateTreePanel({ onCollapse, sharedTree = null }) {
         </div>
       </section>
 
-      <Divider />
+      {isMobileCompact ? (
+        <div className="pt-3.5">
+          <button
+            type="button"
+            onClick={() => onExpandMobile?.()}
+            className="flex min-h-[42px] w-full items-center justify-between rounded-xl border border-[#D6AD43]/30 bg-[#0B291F]/80 px-3.5 py-2 text-left text-[11px] font-medium text-[#F5D78E] transition-colors hover:border-[#D6AD43]"
+          >
+            <span>More controls (Scale, Width, Trunk, Rotation)</span>
+            <ChevronUp className="h-4 w-4 shrink-0 text-[#D6AD43]" />
+          </button>
+        </div>
+      ) : (
+        <>
+          <Divider />
 
-      {/* ── Scale & Proportions ────────────────── */}
+          {/* ── Scale & Proportions ────────────────── */}
       <section className="space-y-3">
         <div>
           <SectionLabel icon={Maximize2}>Tree Scale</SectionLabel>
@@ -572,6 +591,8 @@ export default function CreateTreePanel({ onCollapse, sharedTree = null }) {
           </div>
         </button>
       </section>
+        </>
+      )}
       </div>
     </div>
   );

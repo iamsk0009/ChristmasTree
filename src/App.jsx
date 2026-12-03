@@ -66,18 +66,22 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    let unsubscribe = () => {};
+
     resolveGoogleRedirectResult().then(({ user, redirectTo, error }) => {
       if (!active) return;
       if (error) dispatch(setAuthError(error));
+      if (redirectTo) dispatch(setPendingRedirectTo(redirectTo));
       if (user) {
         dispatch(setFirebaseAuthUser(user));
-        if (redirectTo) dispatch(setPendingRedirectTo(redirectTo));
       }
+
+      unsubscribe = observeAuthState((observedUser) => {
+        if (!active) return;
+        dispatch(setFirebaseAuthUser(observedUser));
+      });
     });
 
-    const unsubscribe = observeAuthState((user) => {
-      dispatch(setFirebaseAuthUser(user));
-    });
     return () => {
       active = false;
       unsubscribe();

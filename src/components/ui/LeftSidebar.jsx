@@ -51,7 +51,7 @@ export default function LeftSidebar({ onSelectCategory }) {
   return (
     <aside
       aria-label="Customization categories"
-      className="ct-scroll z-20 flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-[#D6AD43]/15 bg-[#061812]/92 px-2 py-1.5 backdrop-blur-xl lg:w-[78px] lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:border-b-0 lg:border-r lg:py-3"
+      className="ct-scroll z-20 flex shrink-0 snap-x snap-mandatory flex-row gap-1.5 overflow-x-auto border-b border-[#D6AD43]/15 bg-[#061812]/92 px-2.5 py-1.5 backdrop-blur-xl lg:w-[78px] lg:flex-col lg:gap-1 lg:overflow-x-hidden lg:overflow-y-auto lg:border-b-0 lg:border-r lg:px-2 lg:py-3"
     >
       {SIDEBAR_ITEMS.map(({ id, label, Icon, activePhase }) => {
         const active = activeSection === id;
@@ -62,11 +62,11 @@ export default function LeftSidebar({ onSelectCategory }) {
             onClick={() => handleClick(id)}
             title={activePhase ? label : `${label} (Phase 04+)`}
             className={`
-              relative flex shrink-0 flex-col items-center justify-center gap-1 rounded-xl px-2.5 py-2
-              text-[9.5px] font-medium transition-all duration-200 lg:w-full lg:px-1
+              relative flex min-h-[44px] min-w-[54px] shrink-0 snap-start flex-col items-center justify-center gap-1 rounded-xl px-2.5 py-1.5
+              text-[10px] font-medium transition-all duration-200 lg:min-h-0 lg:min-w-0 lg:w-full lg:px-1 lg:py-2 lg:text-[9.5px]
               ${
                 active
-                  ? 'border border-[#D6AD43]/50 bg-[#D6AD43]/12 text-[#F7F3E9]'
+                  ? 'border border-[#D6AD43]/60 bg-[#D6AD43]/15 text-[#F7F3E9] shadow-[0_0_12px_rgba(214,173,67,0.16)]'
                   : 'border border-transparent text-[#8BA399] hover:bg-white/5 hover:text-[#F7F3E9]'
               }
             `}

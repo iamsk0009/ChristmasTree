@@ -57,8 +57,8 @@ export default function BottomDecorBar({
 
   return (
     <div
-      className={`pointer-events-none absolute inset-x-0 bottom-2.5 z-20 flex-col items-center gap-2 px-3 pb-[env(safe-area-inset-bottom)] transition-[padding] duration-300 ${
-        isSidebarOpen ? 'hidden lg:flex lg:pr-[330px]' : 'flex'
+      className={`pointer-events-none absolute inset-x-0 bottom-2.5 z-20 hidden lg:flex flex-col items-center gap-2 px-3 pb-[env(safe-area-inset-bottom)] transition-[padding] duration-300 ${
+        isSidebarOpen ? 'lg:pr-[330px]' : ''
       }`}
     >
       {/* Row 1: Compact quick-arm item strip */}

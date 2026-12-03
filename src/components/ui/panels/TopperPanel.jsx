@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import {
   Bell,
   ChevronRight,
   Crown,
   Gift,
   Heart,
+  Lock,
   Moon,
   Pencil,
   Ribbon,
@@ -23,8 +25,25 @@ import {
   setTopperScale,
   setTopperType,
 } from '../../../features/topper/topperSlice';
+import {
+  addGroupContribution,
+  removeCloudSharedContribution,
+  removeOwnContribution,
+  submitCloudSharedContribution,
+  updateCloudSharedContribution,
+  updateOwnContribution,
+} from '../../../features/savedTrees/savedTreesSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../../services/firebase/firebase';
+import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
-import { useSharedTreeOwnerConfig } from '../../../hooks/useSharedTreeOwnerConfig';
+import {
+  getParticipantContribution,
+  isSingletonActiveOnTree,
+} from '../../../utils/contributionRules';
 import { TOPPER_OPTIONS } from '../../../data/decorationCatalog';
 
 const TOPPER_ICONS = {
@@ -51,31 +70,162 @@ function getPercent(value, min, max) {
 export default function TopperPanel({ onCollapse, sharedTree = null }) {
   const dispatch = useAppDispatch();
   const reduxTopper = useAppSelector(selectTopperState);
+  const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
+  const currentUserName = authUser?.name || SIMULATED_CURRENT_USER.name;
+  const useCloudShared = Boolean(
+    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
+  );
 
-  const { isSharedMode, isOwner, updateSharedConfig } =
-    useSharedTreeOwnerConfig(sharedTree);
+  const isSharedMode = Boolean(sharedTree);
   const sharedTopper = sharedTree?.topper || {};
   const sliderHistory = useSliderHistory(isSharedMode);
-  const activeType = isSharedMode ? sharedTopper.type || 'none' : reduxTopper.type;
+  const participantState = isSharedMode
+    ? getParticipantContribution(sharedTree, currentUserId)
+    : { hasUsedSlot: false, contribution: null, activeDecoration: null };
+  const isTopperTaken = isSharedMode && isSingletonActiveOnTree(sharedTree, 'topper');
+  const isMyTopperContribution =
+    isSharedMode &&
+    ((participantState.contribution?.status === 'active' &&
+      participantState.contribution?.catalogId === 'topper') ||
+      (sharedTopper.contributorId === currentUserId &&
+        sharedTopper.type &&
+        sharedTopper.type !== 'none'));
+  const canContributeTopper =
+    isSharedMode && !participantState.hasUsedSlot && !isTopperTaken;
+  const canInteract = !isSharedMode || canContributeTopper || isMyTopperContribution;
+  const isOwner = canInteract;
+
+  const [draftTopper, setDraftTopper] = useState({
+    type: sharedTopper.type && sharedTopper.type !== 'none' ? sharedTopper.type : 'golden-star',
+    color: sharedTopper.color || '#FACC15',
+    scale: sharedTopper.scale ?? 1,
+    rotationY: sharedTopper.rotationY ?? 0,
+    glowIntensity: sharedTopper.glowIntensity ?? 1.2,
+  });
+
+  const activeType = isSharedMode
+    ? canContributeTopper
+      ? draftTopper.type
+      : sharedTopper.type || 'none'
+    : reduxTopper.type;
   const defaultColor =
     TOPPER_OPTIONS.find((opt) => opt.id === activeType)?.defaultColor || '#F2C94C';
 
   const topper = isSharedMode
-    ? {
-        type: activeType,
-        color: sharedTopper.color || defaultColor,
-        scale: sharedTopper.scale ?? 1,
-        rotationY: sharedTopper.rotationY ?? 0,
-        glowIntensity: sharedTopper.glowIntensity ?? 1.2,
-      }
+    ? canContributeTopper
+      ? draftTopper
+      : {
+          type: activeType,
+          color: sharedTopper.color || defaultColor,
+          scale: sharedTopper.scale ?? 1,
+          rotationY: sharedTopper.rotationY ?? 0,
+          glowIntensity: sharedTopper.glowIntensity ?? 1.2,
+        }
     : reduxTopper;
 
   const updateSharedTopper = (patch) => {
-    if (!isSharedMode || !isOwner) return;
-    updateSharedConfig(
-      { topper: { ...sharedTopper, ...patch } },
-      { debounceMs: 280 }
-    );
+    if (!isSharedMode) return;
+    if (canContributeTopper) {
+      setDraftTopper((prev) => ({ ...prev, ...patch }));
+      return;
+    }
+    if (!isMyTopperContribution) return;
+    if (patch.type === 'none') {
+      handleRemoveTopperContribution();
+      return;
+    }
+    const nextTopper = { ...topper, ...patch };
+    const decorationId =
+      sharedTopper.decorationId ||
+      participantState.activeDecoration?.decorationId ||
+      participantState.contribution?.ornamentId;
+    if (useCloudShared) {
+      dispatch(
+        updateCloudSharedContribution({
+          treeId: sharedTree.id,
+          decorationId,
+          contributorId: currentUserId,
+          updates: { topperConfig: nextTopper },
+        })
+      );
+    } else {
+      dispatch(
+        updateOwnContribution({
+          sharedTreeId: sharedTree.sharedTreeId,
+          decorationId,
+          contributorId: currentUserId,
+          updates: { topperConfig: nextTopper },
+        })
+      );
+    }
+  };
+
+  const handleContributeTopper = () => {
+    if (!canContributeTopper) return;
+    const chosenType =
+      draftTopper.type && draftTopper.type !== 'none'
+        ? draftTopper.type
+        : 'golden-star';
+    const topperConfig = { ...draftTopper, type: chosenType };
+    const optionName =
+      TOPPER_OPTIONS.find((opt) => opt.id === chosenType)?.name || 'Tree Topper';
+    if (useCloudShared) {
+      dispatch(
+        submitCloudSharedContribution({
+          treeId: sharedTree.id,
+          decoration: {
+            catalogId: 'topper',
+            decorationType: 'topper',
+            name: optionName,
+            color: topperConfig.color,
+            topperConfig,
+          },
+        })
+      );
+    } else {
+      dispatch(
+        addGroupContribution({
+          sharedTreeId: sharedTree.sharedTreeId,
+          decoration: {
+            decorationId: `topper-${Date.now()}`,
+            contributorId: currentUserId,
+            contributorName: currentUserName,
+            catalogId: 'topper',
+            decorationType: 'topper',
+            name: optionName,
+            color: topperConfig.color,
+            topperConfig,
+          },
+        })
+      );
+    }
+  };
+
+  const handleRemoveTopperContribution = () => {
+    if (!isMyTopperContribution) return;
+    const decorationId =
+      sharedTopper.decorationId ||
+      participantState.activeDecoration?.decorationId ||
+      participantState.contribution?.ornamentId;
+    if (useCloudShared) {
+      dispatch(
+        removeCloudSharedContribution({
+          treeId: sharedTree.id,
+          decorationId,
+          contributorId: currentUserId,
+        })
+      );
+    } else {
+      dispatch(
+        removeOwnContribution({
+          sharedTreeId: sharedTree.sharedTreeId,
+          decorationId,
+          contributorId: currentUserId,
+        })
+      );
+    }
   };
 
   return (
@@ -101,9 +251,31 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
         )}
       </div>
 
-      {isSharedMode && !isOwner && (
-        <div className="mb-3 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
-          Read-only: Only <span className="font-semibold text-amber-100">{sharedTree.ownerName}</span> can edit the topper on this shared tree.
+      {isSharedMode && (
+        <div className="mb-3 space-y-2">
+          <div className="flex items-center justify-between rounded-xl border border-[#D6AD43]/25 bg-[#051816]/85 px-3 py-2 text-[11px]">
+            <span className="font-medium text-[#F7F3E9]">Tree-wide Topper</span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                isTopperTaken
+                  ? 'border border-amber-400/30 bg-amber-500/15 text-amber-200'
+                  : 'border border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
+              }`}
+            >
+              {isTopperTaken ? 'Already added (0/1)' : 'Available (1/1)'}
+            </span>
+          </div>
+
+          {!canContributeTopper && !isMyTopperContribution && (
+            <div className="flex items-start gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#D6AD43]/10 p-2.5 text-[11px] text-[#F5D78E]">
+              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
+              <p className="text-[10.5px]">
+                {participantState.hasUsedSlot
+                  ? 'You have already used your 1 contribution slot on this shared tree. Deleting a decoration does not restore it.'
+                  : 'A topper has already been added to this shared tree (limit: 1 per tree).'}
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -259,22 +431,39 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
             />
           </label>
 
-          <button
-            type="button"
-            disabled={!isOwner}
-            onClick={() =>
-              isSharedMode
-                ? updateSharedTopper({ type: 'none' })
-                : dispatch(removeTopper())
-            }
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Remove Topper
-          </button>
+          {(!isSharedMode || isMyTopperContribution) && (
+            <button
+              type="button"
+              disabled={!isOwner}
+              onClick={() =>
+                isSharedMode
+                  ? handleRemoveTopperContribution()
+                  : dispatch(removeTopper())
+              }
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>
+                {isSharedMode
+                  ? 'Remove My Topper (Slot stays used)'
+                  : 'Remove Topper'}
+              </span>
+            </button>
+          )}
         </div>
       )}
       </div>
+
+      {isSharedMode && canContributeTopper && (
+        <button
+          type="button"
+          onClick={handleContributeTopper}
+          className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>Contribute Tree Topper (Uses 1/1 Slot)</span>
+        </button>
+      )}
     </div>
   );
 }

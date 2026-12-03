@@ -126,10 +126,10 @@ export default function TopNav() {
       </nav>
 
       {/* Right: Notifications & Profile Dropdown */}
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <Link
           to="/my-trees"
-          className="md:hidden rounded-full border border-[#D6AD43]/30 bg-[#0B291F] px-3 py-1 text-[10px] font-medium text-[#D6AD43]"
+          className="md:hidden shrink-0 rounded-full border border-[#D6AD43]/30 bg-[#0B291F] px-2.5 py-1 text-[10px] font-medium text-[#D6AD43]"
         >
           My Trees
         </Link>

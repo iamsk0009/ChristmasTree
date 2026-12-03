@@ -72,11 +72,15 @@ export default function CustomizationPanel({
   selectedSharedDecorationId = null,
   onSelectSharedDecoration = null,
   onOpenShare = null,
+  isMobileCompact = false,
+  onExpandMobile = null,
 }) {
   const dispatch = useAppDispatch();
   const activeSection = useAppSelector(selectActiveSection);
   const pendingInvitations = useAppSelector(selectPendingInvitations);
-  const [membersOpen, setMembersOpen] = useState(true);
+  const [membersOpen, setMembersOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const panelRef = useRef(null);
   const prevSectionRef = useRef(activeSection);
 
@@ -107,7 +111,14 @@ export default function CustomizationPanel({
 
   const renderPanel = () => {
     if (activeSection === 'tree') {
-      return <CreateTreePanel onCollapse={onCollapse} sharedTree={sharedTree} />;
+      return (
+        <CreateTreePanel
+          onCollapse={onCollapse}
+          sharedTree={sharedTree}
+          isMobileCompact={isMobileCompact}
+          onExpandMobile={onExpandMobile}
+        />
+      );
     }
     if (activeSection === 'themes' || activeSection === 'environment') {
       return <ThemePanel onCollapse={onCollapse} sharedTree={sharedTree} />;
@@ -153,21 +164,28 @@ export default function CustomizationPanel({
   return (
     <div ref={panelRef} className="ct-scroll flex-1 overflow-y-auto">
       {sharedTree && (
-        <div className="border-b border-[#D6AD43]/20 bg-[#051816]/90 px-4 py-3">
+        <div className="border-b border-[#D6AD43]/20 bg-[#051816]/90 px-4 py-2.5 lg:py-3">
           <button
             type="button"
             onClick={() => setMembersOpen((v) => !v)}
-            className="flex w-full items-center justify-between text-left"
+            aria-expanded={membersOpen}
+            className="flex w-full items-center justify-between gap-2 text-left"
           >
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-[#F5D78E]">
-              <Users className="h-3.5 w-3.5 text-[#D6AD43]" />
-              {sharedTree.groupName} · Group
+            <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[#F5D78E]">
+              <Users className="h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
+              <span className="truncate">{sharedTree.groupName}</span>
             </span>
-            <ChevronDown
-              className={`h-4 w-4 text-[#8BA399] transition-transform ${
-                membersOpen ? 'rotate-180' : ''
-              }`}
-            />
+            <span className="flex shrink-0 items-center gap-2 text-[10.5px] text-[#8BA399]">
+              <span className="rounded-full border border-[#D6AD43]/25 bg-[#0B291F] px-2 py-0.5 text-[#F7F3E9]/85">
+                {sharedTree.members?.length || 1} members ·{' '}
+                {sharedTree.decorations?.length || 0} decor
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 text-[#8BA399] transition-transform ${
+                  membersOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </span>
           </button>
           {membersOpen && (
             <div className="mt-3">

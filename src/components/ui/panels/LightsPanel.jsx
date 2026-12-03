@@ -1,11 +1,29 @@
-import { ChevronRight, Lightbulb, Pencil, Sparkles } from 'lucide-react';
+import { useState } from 'react';
+import { ChevronRight, Lightbulb, Lock, Pencil, Sparkles, Trash2 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../../app/hooks';
 import {
   selectLightsConfig,
   setLightsConfig,
 } from '../../../features/ornaments/ornamentSlice';
+import {
+  addGroupContribution,
+  removeCloudSharedContribution,
+  removeOwnContribution,
+  submitCloudSharedContribution,
+  updateCloudSharedContribution,
+  updateOwnContribution,
+} from '../../../features/savedTrees/savedTreesSlice';
+import {
+  selectCurrentUser,
+  selectIsAuthenticated,
+} from '../../../features/auth/authSlice';
+import { isFirebaseConfigured } from '../../../services/firebase/firebase';
+import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
-import { useSharedTreeOwnerConfig } from '../../../hooks/useSharedTreeOwnerConfig';
+import {
+  getParticipantContribution,
+  isSingletonActiveOnTree,
+} from '../../../utils/contributionRules';
 import { LIGHT_STYLES } from '../../../data/decorationCatalog';
 
 function getPercent(value, min, max) {
@@ -16,35 +34,149 @@ function getPercent(value, min, max) {
 export default function LightsPanel({ onCollapse, sharedTree = null }) {
   const dispatch = useAppDispatch();
   const reduxLights = useAppSelector(selectLightsConfig);
+  const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
+  const currentUserName = authUser?.name || SIMULATED_CURRENT_USER.name;
+  const useCloudShared = Boolean(
+    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
+  );
 
-  const { isSharedMode, isOwner, updateSharedConfig } =
-    useSharedTreeOwnerConfig(sharedTree);
+  const isSharedMode = Boolean(sharedTree);
   const sharedLighting = sharedTree?.lighting || {};
   const sliderHistory = useSliderHistory(isSharedMode);
+  const participantState = isSharedMode
+    ? getParticipantContribution(sharedTree, currentUserId)
+    : { hasUsedSlot: false, contribution: null, activeDecoration: null };
+  const isLightsTaken = isSharedMode && isSingletonActiveOnTree(sharedTree, 'lights');
+  const isMyLightsContribution =
+    isSharedMode &&
+    ((participantState.contribution?.status === 'active' &&
+      participantState.contribution?.catalogId === 'lights') ||
+      (sharedLighting.contributorId === currentUserId && sharedLighting.enabled !== false));
+  const canContributeLights =
+    isSharedMode && !participantState.hasUsedSlot && !isLightsTaken;
+  const canEditLights = !isSharedMode || isMyLightsContribution;
+  const canInteract = !isSharedMode || canContributeLights || isMyLightsContribution;
+  const isOwner = canInteract;
+
+  const [draftLights, setDraftLights] = useState({
+    enabled: true,
+    style: sharedLighting.style || 'warm-white',
+    useCustomColor: Boolean(sharedLighting.useCustomColor),
+    customColor: sharedLighting.customColor || sharedLighting.color || '#FFF0B8',
+    brightness: sharedLighting.brightness ?? 1.15,
+    glowIntensity: sharedLighting.glowIntensity ?? 1.4,
+    density: sharedLighting.density ?? 0.65,
+  });
 
   const lights = isSharedMode
-    ? {
-        enabled: sharedLighting.enabled ?? true,
-        style: sharedLighting.style || 'warm-gold',
-        useCustomColor: Boolean(sharedLighting.useCustomColor),
-        customColor:
-          sharedLighting.customColor || sharedLighting.color || '#FFF0B8',
-        brightness: sharedLighting.brightness ?? 1.15,
-        glowIntensity: sharedLighting.glowIntensity ?? 1.4,
-        density: sharedLighting.density ?? 0.65,
-      }
+    ? canContributeLights
+      ? draftLights
+      : {
+          enabled: sharedLighting.enabled ?? false,
+          style: sharedLighting.style || 'warm-white',
+          useCustomColor: Boolean(sharedLighting.useCustomColor),
+          customColor:
+            sharedLighting.customColor || sharedLighting.color || '#FFF0B8',
+          brightness: sharedLighting.brightness ?? 1.15,
+          glowIntensity: sharedLighting.glowIntensity ?? 1.4,
+          density: sharedLighting.density ?? 0.65,
+        }
     : reduxLights;
 
   const updateLights = (patch) => {
     if (isSharedMode) {
-      if (!isOwner) return;
-      updateSharedConfig(
-        { lighting: { ...sharedLighting, ...patch } },
-        { debounceMs: 280 }
-      );
+      if (canContributeLights) {
+        setDraftLights((prev) => ({ ...prev, ...patch }));
+        return;
+      }
+      if (!isMyLightsContribution) return;
+      const nextLighting = { ...lights, ...patch, enabled: true };
+      const decorationId =
+        sharedLighting.decorationId ||
+        participantState.activeDecoration?.decorationId ||
+        participantState.contribution?.ornamentId;
+      if (useCloudShared) {
+        dispatch(
+          updateCloudSharedContribution({
+            treeId: sharedTree.id,
+            decorationId,
+            contributorId: currentUserId,
+            updates: { lightingConfig: nextLighting },
+          })
+        );
+      } else {
+        dispatch(
+          updateOwnContribution({
+            sharedTreeId: sharedTree.sharedTreeId,
+            decorationId,
+            contributorId: currentUserId,
+            updates: { lightingConfig: nextLighting },
+          })
+        );
+      }
       return;
     }
     dispatch(setLightsConfig(patch));
+  };
+
+  const handleContributeLights = () => {
+    if (!canContributeLights) return;
+    const lightingConfig = { ...draftLights, enabled: true };
+    if (useCloudShared) {
+      dispatch(
+        submitCloudSharedContribution({
+          treeId: sharedTree.id,
+          decoration: {
+            catalogId: 'lights',
+            decorationType: 'lights',
+            name: 'Fairy Lights',
+            lightingConfig,
+          },
+        })
+      );
+    } else {
+      dispatch(
+        addGroupContribution({
+          sharedTreeId: sharedTree.sharedTreeId,
+          decoration: {
+            decorationId: `lights-${Date.now()}`,
+            contributorId: currentUserId,
+            contributorName: currentUserName,
+            catalogId: 'lights',
+            decorationType: 'lights',
+            name: 'Fairy Lights',
+            lightingConfig,
+          },
+        })
+      );
+    }
+  };
+
+  const handleRemoveLightsContribution = () => {
+    if (!isMyLightsContribution) return;
+    const decorationId =
+      sharedLighting.decorationId ||
+      participantState.activeDecoration?.decorationId ||
+      participantState.contribution?.ornamentId;
+    if (useCloudShared) {
+      dispatch(
+        removeCloudSharedContribution({
+          treeId: sharedTree.id,
+          decorationId,
+          contributorId: currentUserId,
+        })
+      );
+    } else {
+      dispatch(
+        removeOwnContribution({
+          sharedTreeId: sharedTree.sharedTreeId,
+          decorationId,
+          contributorId: currentUserId,
+        })
+      );
+    }
   };
 
   return (
@@ -70,9 +202,31 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
         )}
       </div>
 
-      {isSharedMode && !isOwner && (
-        <div className="mb-3 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
-          Read-only: Only <span className="font-semibold text-amber-100">{sharedTree.ownerName}</span> can edit fairy lights on this shared tree.
+      {isSharedMode && (
+        <div className="mb-3 space-y-2">
+          <div className="flex items-center justify-between rounded-xl border border-[#D6AD43]/25 bg-[#051816]/85 px-3 py-2 text-[11px]">
+            <span className="font-medium text-[#F7F3E9]">Tree-wide Lights</span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                isLightsTaken
+                  ? 'border border-amber-400/30 bg-amber-500/15 text-amber-200'
+                  : 'border border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
+              }`}
+            >
+              {isLightsTaken ? 'Already added (0/1)' : 'Available (1/1)'}
+            </span>
+          </div>
+
+          {!canContributeLights && !isMyLightsContribution && (
+            <div className="flex items-start gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#D6AD43]/10 p-2.5 text-[11px] text-[#F5D78E]">
+              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
+              <p className="text-[10.5px]">
+                {participantState.hasUsedSlot
+                  ? 'You have already used your 1 contribution slot on this shared tree. Deleting a decoration does not restore it.'
+                  : 'Lights have already been added to this shared tree (limit: 1 per tree).'}
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -250,6 +404,28 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
         </label>
       </div>
       </div>
+
+      {isSharedMode && canContributeLights && (
+        <button
+          type="button"
+          onClick={handleContributeLights}
+          className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>Contribute Fairy Lights (Uses 1/1 Slot)</span>
+        </button>
+      )}
+
+      {isSharedMode && isMyLightsContribution && (
+        <button
+          type="button"
+          onClick={handleRemoveLightsContribution}
+          className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          <span>Remove My Lights (Slot stays used)</span>
+        </button>
+      )}
     </div>
   );
 }

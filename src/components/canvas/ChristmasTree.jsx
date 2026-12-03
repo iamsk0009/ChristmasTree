@@ -149,7 +149,18 @@ function ChristmasTree({
   const personalItems = useAppSelector(selectOrnamentItems);
   const personalSelectedId = useAppSelector(selectSelectedOrnamentId);
   const allWishes = useAppSelector(selectAllWishes);
-  const existingItems = sharedTree ? (sharedTree.decorations || []) : personalItems;
+  const rawExistingItems = sharedTree ? (sharedTree.decorations || []) : personalItems;
+  const existingItems = useMemo(
+    () =>
+      rawExistingItems.filter(
+        (item) =>
+          item?.catalogId !== 'lights' &&
+          item?.catalogId !== 'topper' &&
+          item?.decorationType !== 'lights' &&
+          item?.decorationType !== 'topper'
+      ),
+    [rawExistingItems]
+  );
   const activeSelectedId = sharedTree ? selectedSharedDecorationId : personalSelectedId;
   const handleSelectItem = sharedTree
     ? onSelectSharedDecoration
