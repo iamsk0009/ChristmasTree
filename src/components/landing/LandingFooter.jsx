@@ -51,18 +51,41 @@ export default function LandingFooter() {
           <span className="text-[#F7F3E9]/45">Contact</span>
         </nav>
 
-        {/* Social Icon Placeholders */}
-        <div className="flex items-center gap-2.5">
-          {[Globe, Instagram, Share2, Mail].map((Icon, idx) => (
-            <span
-              key={idx}
-              aria-hidden="true"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-[#F7F3E9]/10 bg-[#071C16] text-[#F7F3E9]/50"
-            >
-              <Icon className="h-3.5 w-3.5" />
-            </span>
-          ))}
-        </div>
+        {/* Social Icon Links */}
+<div className="flex items-center gap-2.5">
+
+  {/* Website */}
+  <a
+    href="https://www.equanimoustech.com/"
+    target="_blank"
+    rel="noopener noreferrer"
+    aria-label="Website"
+    className="flex h-8 w-8 items-center justify-center rounded-full border border-[#F7F3E9]/10 bg-[#071C16] text-[#F7F3E9]/50 hover:text-[#D6AD43]"
+  >
+    <Globe className="h-3.5 w-3.5" />
+  </a>
+
+  {/* Instagram */}
+  <a
+    href="https://www.instagram.com/equanimous.tech"
+    target="_blank"
+    rel="noopener noreferrer"
+    aria-label="Instagram"
+    className="flex h-8 w-8 items-center justify-center rounded-full border border-[#F7F3E9]/10 bg-[#071C16] text-[#F7F3E9]/50 hover:text-[#D6AD43]"
+  >
+    <Instagram className="h-3.5 w-3.5" />
+  </a>
+
+  {/* Email */}
+  <a
+    href="mailto:contact@equanimoustech.com"
+    aria-label="Email"
+    className="flex h-8 w-8 items-center justify-center rounded-full border border-[#F7F3E9]/10 bg-[#071C16] text-[#F7F3E9]/50 hover:text-[#D6AD43]"
+  >
+    <Mail className="h-3.5 w-3.5" />
+  </a>
+
+</div>
       </div>
 
       <div className="mx-auto mt-8 max-w-7xl border-t border-[#F7F3E9]/8 px-5 pt-6 text-center text-[11px] text-[#F7F3E9]/40 sm:px-8 md:text-left">

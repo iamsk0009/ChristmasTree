@@ -1,4 +1,4 @@
-import { Component } from 'react';
+  import { Component } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 
 /**
