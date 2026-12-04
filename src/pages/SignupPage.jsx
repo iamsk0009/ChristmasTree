@@ -307,7 +307,7 @@ export default function SignupPage() {
           </p>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} noValidate className="space-y-3">
+        <form onSubmit={handleSubmit} noValidate className="space-y-3 px-3.5 sm:px-8">
           <AuthField
             id="signup-fullname"
             name="fullName"

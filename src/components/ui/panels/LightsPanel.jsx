@@ -3,8 +3,10 @@ import { ChevronRight, Lightbulb, Lock, Pencil, Sparkles, Trash2 } from 'lucide-
 import { useAppDispatch, useAppSelector } from '../../../app/hooks';
 import {
   selectLightsConfig,
+  selectOrnamentItems,
   setLightsConfig,
 } from '../../../features/ornaments/ornamentSlice';
+import { selectTopperState } from '../../../features/topper/topperSlice';
 import {
   addGroupContribution,
   removeCloudSharedContribution,
@@ -21,8 +23,11 @@ import { isFirebaseConfigured } from '../../../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import {
+  canParticipantSelectCatalogType,
+  canPersonalSelectCatalogType,
   getParticipantContribution,
   isSingletonActiveOnTree,
+  ONE_TYPE_AT_A_TIME_MESSAGE,
 } from '../../../utils/contributionRules';
 import { LIGHT_STYLES } from '../../../data/decorationCatalog';
 
@@ -34,6 +39,8 @@ function getPercent(value, min, max) {
 export default function LightsPanel({ onCollapse, sharedTree = null }) {
   const dispatch = useAppDispatch();
   const reduxLights = useAppSelector(selectLightsConfig);
+  const personalItems = useAppSelector(selectOrnamentItems);
+  const personalTopper = useAppSelector(selectTopperState);
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
@@ -54,10 +61,29 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
     ((participantState.contribution?.status === 'active' &&
       participantState.contribution?.catalogId === 'lights') ||
       (sharedLighting.contributorId === currentUserId && sharedLighting.enabled !== false));
+  const lightsTypeCheck = isSharedMode
+    ? canParticipantSelectCatalogType({
+        tree: sharedTree,
+        contributorId: currentUserId,
+        catalogId: 'lights',
+      })
+    : canPersonalSelectCatalogType({
+        items: personalItems,
+        lights: reduxLights,
+        topper: personalTopper,
+        catalogId: 'lights',
+      });
   const canContributeLights =
-    isSharedMode && !participantState.hasUsedSlot && !isLightsTaken;
-  const canEditLights = !isSharedMode || isMyLightsContribution;
-  const canInteract = !isSharedMode || canContributeLights || isMyLightsContribution;
+    isSharedMode &&
+    !participantState.hasUsedSlot &&
+    !isLightsTaken &&
+    lightsTypeCheck.allowed;
+  const canEditLights = !isSharedMode
+    ? lightsTypeCheck.allowed || reduxLights.enabled
+    : isMyLightsContribution;
+  const canInteract = isSharedMode
+    ? canContributeLights || isMyLightsContribution
+    : canEditLights;
   const isOwner = canInteract;
 
   const [draftLights, setDraftLights] = useState({
@@ -202,6 +228,15 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
         )}
       </div>
 
+      {!isSharedMode && !lightsTypeCheck.allowed && !reduxLights.enabled && (
+        <div
+          role="alert"
+          className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
+        >
+          {ONE_TYPE_AT_A_TIME_MESSAGE}
+        </div>
+      )}
+
       {isSharedMode && (
         <div className="mb-3 space-y-2">
           <div className="flex items-center justify-between rounded-xl border border-[#D6AD43]/25 bg-[#051816]/85 px-3 py-2 text-[11px]">
@@ -216,6 +251,16 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
               {isLightsTaken ? 'Already added (0/1)' : 'Available (1/1)'}
             </span>
           </div>
+          {!participantState.hasUsedSlot &&
+            !isMyLightsContribution &&
+            !lightsTypeCheck.allowed && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
+              >
+                {ONE_TYPE_AT_A_TIME_MESSAGE}
+              </div>
+            )}
 
           {!canContributeLights && !isMyLightsContribution && (
             <div className="flex items-start gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#D6AD43]/10 p-2.5 text-[11px] text-[#F5D78E]">

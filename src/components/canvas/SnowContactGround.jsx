@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { ContactShadows } from '@react-three/drei';
 
@@ -255,6 +255,7 @@ function applySnowShader(material) {
 }
 
 function SnowContactGround({ studioInspection = false }) {
+  const resourceLifecycleRef = useRef(0);
   const { colorMap, bumpMap, roughnessMap, alphaMap } = useMemo(
     () => buildSnowTextures(),
     []
@@ -262,14 +263,27 @@ function SnowContactGround({ studioInspection = false }) {
   const snowGeometry = useMemo(() => buildSnowGeometry(), []);
 
   useEffect(() => {
+    // React StrictMode replays effect cleanup/setup while keeping this component
+    // and its memoized resources mounted. Defer texture disposal so that replay
+    // can cancel it before resources still in use are released.
+    resourceLifecycleRef.current += 1;
     return () => {
-      colorMap.dispose();
-      bumpMap.dispose();
-      roughnessMap.dispose();
-      alphaMap.dispose();
-      snowGeometry.dispose();
+      const cleanupVersion = ++resourceLifecycleRef.current;
+      const disposeTextures = () => {
+        if (resourceLifecycleRef.current !== cleanupVersion) return;
+        colorMap.dispose();
+        bumpMap.dispose();
+        roughnessMap.dispose();
+        alphaMap.dispose();
+      };
+
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(disposeTextures);
+      } else {
+        Promise.resolve().then(disposeTextures);
+      }
     };
-  }, [colorMap, bumpMap, roughnessMap, alphaMap, snowGeometry]);
+  }, [colorMap, bumpMap, roughnessMap, alphaMap]);
 
   return (
     <group name="snow-contact-ground">
@@ -310,7 +324,14 @@ function SnowContactGround({ studioInspection = false }) {
         raycast={() => null}
       >
         <planeGeometry args={[10, 10]} />
-        <shadowMaterial transparent opacity={0.12} color="#243447" />
+        <shadowMaterial
+          transparent
+          opacity={0.12}
+          color="#243447"
+          polygonOffset
+          polygonOffsetFactor={1}
+          polygonOffsetUnits={1}
+        />
       </mesh>
 
       {/* Soft blue-grey ContactShadows baked once (frames={1}) to avoid re-rendering 1.47M tree tris every frame */}

@@ -41,6 +41,8 @@ import {
 export default function ShareTreePanel({
   isOpen,
   sharedTree,
+  personalTreeId = null,
+  personalTreeName = 'My Christmas Tree',
   unlinkedPreviewConfig,
   onClose,
   onCreateSharedTree,
@@ -241,11 +243,6 @@ export default function ShareTreePanel({
     e?.preventDefault();
     if (createLockRef.current || isCreating || sharedTree) return;
 
-    const existingLinked = savedTrees.find(
-      (t) => t.linkedFromPersonal && t.ownerId === currentUserId
-    );
-    if (existingLinked) return;
-
     if (onCreateSharedTree) {
       onCreateSharedTree();
       return;
@@ -285,6 +282,7 @@ export default function ShareTreePanel({
             topper: unlinkedPreviewConfig?.topper || null,
             lighting: unlinkedPreviewConfig?.lighting,
             linkedFromPersonal: true,
+            sourcePersonalTreeId: personalTreeId || null,
           })
         ).unwrap();
       } else {
@@ -303,6 +301,7 @@ export default function ShareTreePanel({
             },
             lighting: unlinkedPreviewConfig?.lighting,
             linkedFromPersonal: true,
+            sourcePersonalTreeId: personalTreeId || null,
           })
         );
         const nextSavedTrees = store.getState().savedTrees;
@@ -425,98 +424,10 @@ export default function ShareTreePanel({
         </div>
       )}
 
-      {!sharedTree ? (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="ct-scroll flex max-h-[92vh] w-full max-w-md flex-col overflow-y-auto rounded-t-3xl border border-[#D6AD43]/40 bg-[#041815] text-[#F7F3E9] shadow-[0_28px_80px_rgba(0,0,0,0.75)] sm:rounded-3xl"
-        >
-          <div className="flex items-start justify-between gap-4 border-b border-[#F7F3E9]/10 px-5 py-4 sm:px-6">
-            <div>
-              <h2
-                id="share-panel-title"
-                className="font-editorial text-2xl font-semibold text-[#F7F3E9]"
-              >
-                Create Your Christmas Group
-              </h2>
-              <p className="mt-1 text-xs leading-relaxed text-[#8BA399]">
-                Give your group a name and invite friends to decorate together.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isCreating}
-              aria-label="Close group creation modal"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#F7F3E9]/15 bg-[#061812] text-[#8BA399] hover:border-[#D6AD43]/50 hover:text-[#F7F3E9] disabled:opacity-50"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <form onSubmit={handleCreateSharedTree} noValidate className="p-5 sm:p-6">
-            <div>
-              <label
-                htmlFor="shared-tree-name-input"
-                className="mb-1.5 block text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#D6AD43]"
-              >
-                Group Name
-              </label>
-              <input
-                id="shared-tree-name-input"
-                type="text"
-                required
-                maxLength={60}
-                autoFocus
-                value={treeNameInput}
-                onChange={(e) => {
-                  setTreeNameInput(e.target.value);
-                  if (createErrorMsg) setCreateErrorMsg('');
-                }}
-                placeholder="Our Family Christmas 2026"
-                className="w-full rounded-xl border border-[#D6AD43]/30 bg-[#031214] px-3.5 py-2.5 text-xs text-[#F7F3E9] placeholder-[#8BA399]/60 outline-none focus:border-[#D6AD43]"
-              />
-            </div>
-
-            <div className="mt-3 flex items-center gap-2 rounded-xl border border-[#F7F3E9]/10 bg-[#031214]/70 px-3 py-2 text-[11px] text-[#8BA399]">
-              <Lock className="h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
-              <span>Private · Friends Only by default</span>
-            </div>
-
-            {createErrorMsg && (
-              <p
-                role="alert"
-                className="mt-3 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200"
-              >
-                {createErrorMsg}
-              </p>
-            )}
-
-            <div className="mt-5 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={isCreating}
-                className="inline-flex min-h-[42px] items-center justify-center rounded-xl border border-[#F7F3E9]/15 bg-[#061812] px-4 py-2 text-xs font-medium text-[#F7F3E9]/85 transition-colors hover:border-[#D6AD43]/40 hover:text-[#F7F3E9] disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={isCreating}
-                className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-5 py-2 text-xs font-semibold text-[#071C16] shadow-lg transition-all hover:brightness-105 disabled:opacity-60"
-              >
-                <Plus className="h-4 w-4" />
-                {isCreating ? 'Creating...' : 'Create Group & Share'}
-              </button>
-            </div>
-          </form>
-        </div>
-      ) : (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="ct-scroll flex max-h-[92vh] w-full max-w-3xl flex-col overflow-y-auto rounded-t-3xl border border-[#D6AD43]/40 bg-[#041815] text-[#F7F3E9] shadow-[0_28px_80px_rgba(0,0,0,0.75)] sm:rounded-3xl"
-        >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="ct-scroll flex max-h-[92vh] w-full max-w-3xl flex-col overflow-y-auto rounded-t-3xl border border-[#D6AD43]/40 bg-[#041815] text-[#F7F3E9] shadow-[0_28px_80px_rgba(0,0,0,0.75)] sm:rounded-3xl"
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-[#F7F3E9]/10 px-5 py-4 sm:px-6">
           <div>
@@ -527,16 +438,14 @@ export default function ShareTreePanel({
               >
                 Share Your Christmas Tree
               </h2>
-              {sharedTree && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[#D6AD43]/40 bg-[#0B291F] px-2.5 py-0.5 text-[10px] font-medium text-[#D6AD43]">
-                  {sharedTree.visibility === 'public' ? (
-                    <Globe className="h-3 w-3" />
-                  ) : (
-                    <Lock className="h-3 w-3" />
-                  )}
-                  {privacyLabel}
-                </span>
-              )}
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#D6AD43]/40 bg-[#0B291F] px-2.5 py-0.5 text-[10px] font-medium text-[#D6AD43]">
+                {sharedTree?.visibility === 'public' ? (
+                  <Globe className="h-3 w-3" />
+                ) : (
+                  <Lock className="h-3 w-3" />
+                )}
+                {sharedTree ? privacyLabel : 'Private · Friends Only'}
+              </span>
             </div>
             <p className="mt-0.5 text-xs text-[#8BA399]">
               Invite your friends to decorate and leave Christmas wishes together.
@@ -546,8 +455,9 @@ export default function ShareTreePanel({
           <button
             type="button"
             onClick={onClose}
+            disabled={isCreating}
             aria-label="Close share panel"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#F7F3E9]/15 bg-[#061812] text-[#8BA399] hover:border-[#D6AD43]/50 hover:text-[#F7F3E9]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#F7F3E9]/15 bg-[#061812] text-[#8BA399] hover:border-[#D6AD43]/50 hover:text-[#F7F3E9] disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -566,7 +476,7 @@ export default function ShareTreePanel({
               ) : previewEntry?.url ? (
                 <img
                   src={previewEntry.url}
-                  alt={`${sharedTree?.groupName || 'Personal'} Christmas tree preview`}
+                  alt={`${sharedTree?.groupName || personalTreeName || 'Personal'} Christmas tree preview`}
                   width={previewEntry.width || 480}
                   height={previewEntry.height || 560}
                   loading="lazy"
@@ -585,40 +495,37 @@ export default function ShareTreePanel({
               )}
             </div>
 
-            {sharedTree ? (
-              <div className="rounded-2xl border border-[#F7F3E9]/10 bg-[#061812]/80 p-3.5 text-xs">
-                <dl className="grid grid-cols-2 gap-y-1.5 text-[11px]">
-                  <dt className="text-[#8BA399]">Tree Name</dt>
-                  <dd className="truncate text-right font-semibold text-[#F7F3E9]">
-                    {sharedTree.groupName}
-                  </dd>
-                  <dt className="text-[#8BA399]">Owner</dt>
-                  <dd className="text-right text-[#F7F3E9]/90">
-                    {sharedTree.ownerName || 'You'}
-                  </dd>
-                  <dt className="text-[#8BA399]">Privacy</dt>
-                  <dd className="text-right text-[#D6AD43]">
-                    {privacyLabel}
-                  </dd>
-                  <dt className="text-[#8BA399]">Decorations</dt>
-                  <dd className="text-right font-mono text-[#F7F3E9]">
-                    {sharedTree.decorations?.length || 0}
-                  </dd>
-                </dl>
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/90 p-3.5 text-center">
-                <p className="text-xs font-medium text-[#F7F3E9]">
-                  Personal Workspace Tree
-                </p>
-                <p className="mt-1 text-[11px] text-[#8BA399]">
-                  Your current tree style, ornaments, lights, and topper will be preserved.
-                </p>
-              </div>
-            )}
+            <div className="rounded-2xl border border-[#F7F3E9]/10 bg-[#061812]/80 p-3.5 text-xs">
+              <dl className="grid grid-cols-2 gap-y-1.5 text-[11px]">
+                <dt className="text-[#8BA399]">
+                  {sharedTree ? 'Group Name' : 'Tree Name'}
+                </dt>
+                <dd className="truncate text-right font-semibold text-[#F7F3E9]">
+                  {sharedTree
+                    ? sharedTree.groupName
+                    : treeNameInput.trim() || personalTreeName || 'My Christmas Tree'}
+                </dd>
+                <dt className="text-[#8BA399]">Owner</dt>
+                <dd className="text-right text-[#F7F3E9]/90">
+                  {sharedTree
+                    ? sharedTree.ownerName || 'You'
+                    : authUser?.name || 'You'}
+                </dd>
+                <dt className="text-[#8BA399]">Privacy</dt>
+                <dd className="text-right text-[#D6AD43]">
+                  {sharedTree ? privacyLabel : 'Private · Friends Only'}
+                </dd>
+                <dt className="text-[#8BA399]">Decorations</dt>
+                <dd className="text-right font-mono text-[#F7F3E9]">
+                  {sharedTree
+                    ? sharedTree.decorations?.length || 0
+                    : unlinkedPreviewConfig?.decorations?.length || 0}
+                </dd>
+              </dl>
+            </div>
           </div>
 
-          {/* Right: Sharing Actions or Create Shared Tree */}
+          {/* Right: Create Group (Initial) or Sharing Actions (Created) */}
           <div className="flex flex-col gap-4 md:col-span-7">
             {sharedTree ? (
               <>
@@ -801,17 +708,17 @@ export default function ShareTreePanel({
             ) : (
               <form
                 onSubmit={handleCreateSharedTree}
-                className="flex flex-1 flex-col justify-center rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/85 p-6"
+                noValidate
+                className="flex flex-1 flex-col justify-center rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/85 p-5 sm:p-6"
               >
                 <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl border border-[#D6AD43]/35 bg-[#D6AD43]/12">
                   <Users className="h-5 w-5 text-[#D6AD43]" />
                 </div>
                 <h3 className="text-center font-editorial text-2xl font-semibold text-[#F7F3E9]">
-                  Create a Shared Tree to Invite Friends
+                  Create Your Christmas Group
                 </h3>
                 <p className="mx-auto mt-2 max-w-sm text-center text-xs leading-relaxed text-[#8BA399]">
-                  Generate a private invitation link for your current tree so friends
-                  can admire it, hang ornaments, and leave sealed Christmas wishes.
+                  Give your group a name and invite friends to decorate together while keeping your current tree&apos;s look and decorations.
                 </p>
 
                 <div className="mt-5">
@@ -819,15 +726,20 @@ export default function ShareTreePanel({
                     htmlFor="shared-tree-name-input"
                     className="mb-1.5 block text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#D6AD43]"
                   >
-                    Shared Tree Name
+                    Group Name
                   </label>
                   <input
                     id="shared-tree-name-input"
                     type="text"
-                    maxLength={48}
+                    required
+                    maxLength={60}
+                    autoFocus
                     value={treeNameInput}
-                    onChange={(e) => setTreeNameInput(e.target.value)}
-                    placeholder="My Christmas Tree"
+                    onChange={(e) => {
+                      setTreeNameInput(e.target.value);
+                      if (createErrorMsg) setCreateErrorMsg('');
+                    }}
+                    placeholder="Our Family Christmas 2026"
                     className="w-full rounded-xl border border-[#D6AD43]/30 bg-[#031214] px-3.5 py-2.5 text-xs text-[#F7F3E9] placeholder-[#8BA399]/60 outline-none focus:border-[#D6AD43]"
                   />
                 </div>
@@ -838,7 +750,10 @@ export default function ShareTreePanel({
                 </div>
 
                 {createErrorMsg && (
-                  <p className="mt-3 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                  <p
+                    role="alert"
+                    className="mt-3 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200"
+                  >
                     {createErrorMsg}
                   </p>
                 )}
@@ -849,14 +764,13 @@ export default function ShareTreePanel({
                   className="mt-5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-6 py-2.5 text-xs font-semibold text-[#071C16] shadow-lg transition-all hover:brightness-105 disabled:opacity-60"
                 >
                   <Plus className="h-4 w-4" />
-                  Create a Shared Tree
+                  {isCreating ? 'Creating Group...' : 'Create Group & Share'}
                 </button>
               </form>
             )}
           </div>
         </div>
-        </div>
-      )}
+      </div>
     </div>
   );
 }

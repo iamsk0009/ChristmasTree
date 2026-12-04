@@ -2,10 +2,12 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
+  startAfter,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -19,7 +21,7 @@ function assertDbReady() {
   }
 }
 
-export async function getUserNotifications(uid) {
+export async function getUserNotifications(uid, { limitCount = 50, startAfterDoc = null } = {}) {
   assertDbReady();
   if (!uid || typeof uid !== 'string') {
     throw new Error('Authenticated user UID is required.');
@@ -29,13 +31,15 @@ export async function getUserNotifications(uid) {
   const q = query(
     colRef,
     where('recipientId', '==', uid),
-    orderBy('createdAt', 'desc')
+    orderBy('createdAt', 'desc'),
+    ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+    limit(limitCount)
   );
   const snap = await getDocs(q);
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
-export function subscribeToUserNotifications(uid, onData, onError) {
+export function subscribeToUserNotifications(uid, onData, onError, { limitCount = 50 } = {}) {
   if (!isFirebaseConfigured || !firestoreDb || !uid) {
     onData?.([]);
     return () => {};
@@ -44,7 +48,8 @@ export function subscribeToUserNotifications(uid, onData, onError) {
   const q = query(
     colRef,
     where('recipientId', '==', uid),
-    orderBy('createdAt', 'desc')
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
   );
   return onSnapshot(
     q,

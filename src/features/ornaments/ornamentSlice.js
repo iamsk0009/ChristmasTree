@@ -3,6 +3,8 @@ import {
   countDecorationType,
   getDecorationCatalogId,
   MAX_ORNAMENTS_PER_TYPE,
+  ONE_TYPE_AT_A_TIME_MESSAGE,
+  validatePersonalContribution,
 } from '../../utils/contributionRules';
 
 const ORNAMENT_STORAGE_KEY = 'christmastree_ornaments_v1';
@@ -88,8 +90,13 @@ const ornamentSlice = createSlice({
     addOrnament(state, action) {
       const item = action.payload;
       const catalogId = getDecorationCatalogId(item);
-      if (catalogId && countDecorationType(state.items, catalogId) >= MAX_ORNAMENTS_PER_TYPE) {
-        state.lastRuleMessage = `Maximum ${MAX_ORNAMENTS_PER_TYPE} of this item allowed per tree.`;
+      const validation = validatePersonalContribution({
+        items: state.items,
+        lights: state.lights,
+        catalogId,
+      });
+      if (!validation.allowed) {
+        state.lastRuleMessage = validation.reason;
         return;
       }
       pushHistory(state);
@@ -214,8 +221,13 @@ const ornamentSlice = createSlice({
       savePersistedOrnaments(state);
     },
     setLightsConfig(state, action) {
+      if (action.payload?.enabled === true && state.items.length > 0) {
+        state.lastRuleMessage = ONE_TYPE_AT_A_TIME_MESSAGE;
+        return;
+      }
       pushHistory(state);
       state.lights = { ...state.lights, ...action.payload };
+      state.lastRuleMessage = null;
       savePersistedOrnaments(state);
     },
     undoOrnaments(state) {

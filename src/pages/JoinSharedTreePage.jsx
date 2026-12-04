@@ -59,6 +59,7 @@ export default function JoinSharedTreePage() {
   );
   const currentUser = authUser || SIMULATED_CURRENT_USER;
   const [joinedNow, setJoinedNow] = useState(false);
+  const [isJoining, setIsJoining] = useState(false);
   const [declinedNow, setDeclinedNow] = useState(false);
   const [isLoadingCloudTree, setIsLoadingCloudTree] = useState(false);
   const [joinError, setJoinError] = useState('');
@@ -101,8 +102,10 @@ export default function JoinSharedTreePage() {
 
   const isAlreadyMember = useMemo(() => {
     if (!tree) return false;
+    if (tree.isMember) return true;
     if (tree.ownerId === currentUser.id) return true;
-    return (tree.members || []).some((m) => m.id === currentUser.id);
+    if (Array.isArray(tree.memberIds) && tree.memberIds.includes(currentUser.id)) return true;
+    return (tree.members || []).some((m) => (m.id || m.uid) === currentUser.id);
   }, [tree, currentUser.id]);
 
   const matchingInviteRecord = useMemo(() => {
@@ -145,8 +148,19 @@ export default function JoinSharedTreePage() {
   }, [tree, isAlreadyMember, matchingInviteRecord, inviteEmail, currentUser.email]);
 
   const handleJoinTree = async () => {
-    if (!tree || invitationStatus === 'declined' || invitationStatus === 'expired' || invitationStatus === 'not_authorized') return;
+    if (
+      !tree ||
+      isJoining ||
+      isAlreadyMember ||
+      invitationStatus === 'accepted' ||
+      invitationStatus === 'declined' ||
+      invitationStatus === 'expired' ||
+      invitationStatus === 'not_authorized'
+    ) {
+      return;
+    }
     setJoinError('');
+    setIsJoining(true);
 
     if (useCloudShared) {
       try {
@@ -161,6 +175,7 @@ export default function JoinSharedTreePage() {
         ).unwrap();
       } catch (err) {
         setJoinError(typeof err === 'string' ? err : err?.message || 'Could not join shared tree.');
+        setIsJoining(false);
         return;
       }
     } else {
@@ -190,6 +205,7 @@ export default function JoinSharedTreePage() {
 
     dispatch(setActiveSharedTree(tree.id));
     setJoinedNow(true);
+    setIsJoining(false);
     clearTimeout(navTimerRef.current);
     navTimerRef.current = setTimeout(() => {
       navigate(`/create?sharedTreeId=${encodeURIComponent(tree.id)}`);
@@ -339,8 +355,9 @@ export default function JoinSharedTreePage() {
                 </div>
 
                 <div className="mt-4 rounded-2xl border border-[#D6AD43]/25 bg-[#D6AD43]/8 p-3.5 text-xs leading-relaxed text-[#F5D78E]">
-                  <strong className="font-semibold">Group Rule:</strong> One friend can
-                  place <strong>1 special decoration</strong> on this shared tree.
+                  <strong className="font-semibold">Group Rule:</strong> Decorate using
+                  the tree&apos;s decoration limits, edit or remove items anytime, and press{' '}
+                  <strong>Finish Decoration</strong> when you&apos;re done.
                 </div>
               </div>
 
@@ -372,9 +389,9 @@ export default function JoinSharedTreePage() {
                   </div>
                 ) : isAlreadyMember || invitationStatus === 'accepted' ? (
                   <>
-                    <div className="flex items-center gap-2 text-xs text-emerald-300">
+                    <div className="flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      <span>You&apos;re already a member of this group.</span>
+                      <span>Already a Member · You&apos;re part of this shared tree.</span>
                     </div>
                     <button
                       type="button"
@@ -390,11 +407,12 @@ export default function JoinSharedTreePage() {
                   <>
                     <button
                       type="button"
+                      disabled={isJoining}
                       onClick={handleJoinTree}
-                      className="flex w-full items-center justify-center gap-2 rounded-full bg-[#D6AD43] py-3 text-xs font-semibold text-[#061812] shadow-lg transition-colors hover:bg-[#E7C66E]"
+                      className="flex w-full items-center justify-center gap-2 rounded-full bg-[#D6AD43] py-3 text-xs font-semibold text-[#061812] shadow-lg transition-colors hover:bg-[#E7C66E] disabled:opacity-65"
                     >
                       <Users className="h-4 w-4" />
-                      Join {tree.groupName}
+                      {isJoining ? 'Joining...' : `Join ${tree.groupName}`}
                       <ArrowRight className="h-4 w-4" />
                     </button>
                     {matchingPendingInvite && (

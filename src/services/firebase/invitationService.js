@@ -11,6 +11,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
@@ -84,7 +85,11 @@ export function serializeInvitationDoc(id, data = {}) {
 /**
  * Fetches invitations addressed to the user's verified email or sent by the user.
  */
-export async function getUserInvitations(uid, email) {
+export async function getUserInvitations(
+  uid,
+  email,
+  { limitCount = 50, includeReceived = true, includeSent = true, startAfterDoc = null } = {}
+) {
   assertDbReady();
   const normalizedEmail = String(email || '').trim().toLowerCase();
   if (!uid && !normalizedEmail) {
@@ -93,21 +98,29 @@ export async function getUserInvitations(uid, email) {
 
   const colRef = collection(firestoreDb, INVITATIONS_COLLECTION);
   const queries = [];
-  if (normalizedEmail) {
+  if (includeReceived && normalizedEmail) {
     queries.push(
       getDocs(
         query(
           colRef,
           where('inviteeEmail', '==', normalizedEmail),
-          orderBy('createdAt', 'desc')
+          orderBy('createdAt', 'desc'),
+          ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+          limit(limitCount)
         )
       )
     );
   }
-  if (uid) {
+  if (includeSent && uid) {
     queries.push(
       getDocs(
-        query(colRef, where('inviterId', '==', uid), orderBy('createdAt', 'desc'))
+        query(
+          colRef,
+          where('inviterId', '==', uid),
+          orderBy('createdAt', 'desc'),
+          ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+          limit(limitCount)
+        )
       )
     );
   }
@@ -120,7 +133,7 @@ export async function getUserInvitations(uid, email) {
   return Array.from(byId.values());
 }
 
-export function subscribeToUserInvitations(email, onData, onError) {
+export function subscribeToUserInvitations(email, onData, onError, { limitCount = 50 } = {}) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
   if (!isFirebaseConfigured || !firestoreDb || !normalizedEmail) {
     onData?.([]);
@@ -131,7 +144,8 @@ export function subscribeToUserInvitations(email, onData, onError) {
   const q = query(
     colRef,
     where('inviteeEmail', '==', normalizedEmail),
-    orderBy('createdAt', 'desc')
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
   );
   return onSnapshot(
     q,
@@ -144,18 +158,20 @@ export function subscribeToUserInvitations(email, onData, onError) {
   );
 }
 
-export function subscribeToTreeInvitations(treeId, onData, onError) {
-  if (!isFirebaseConfigured || !firestoreDb || !treeId) {
+export function subscribeToTreeInvitations(treeId, onData, onError, { limitCount = 100 } = {}) {
+  const callerUid = firebaseAuth?.currentUser?.uid;
+  if (!isFirebaseConfigured || !firestoreDb || !treeId || !callerUid) {
     onData?.([]);
     return () => {};
   }
   const colRef = collection(firestoreDb, INVITATIONS_COLLECTION);
-  const q = query(colRef, where('treeId', '==', treeId));
+  const q = query(colRef, where('inviterId', '==', callerUid), limit(limitCount));
   return onSnapshot(
     q,
     (snap) => {
       const list = snap.docs
         .map((d) => serializeInvitationDoc(d.id, d.data()))
+        .filter((inv) => inv.treeId === treeId)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       onData?.(list);
     },
@@ -191,15 +207,18 @@ export async function createInvitation({
 
   const colRef = collection(firestoreDb, INVITATIONS_COLLECTION);
   const existingSnap = await getDocs(
-    query(
-      colRef,
-      where('treeId', '==', resolvedTreeId),
-      where('inviteeEmail', '==', normalizedEmail),
-      where('status', '==', 'pending')
-    )
+    query(colRef, where('inviterId', '==', inviterId))
   );
   const activePending = existingSnap.docs.find((d) => {
-    const exp = toIsoString(d.data()?.expiresAt);
+    const data = d.data() || {};
+    if (
+      data.treeId !== resolvedTreeId ||
+      data.inviteeEmail !== normalizedEmail ||
+      data.status !== 'pending'
+    ) {
+      return false;
+    }
+    const exp = toIsoString(data.expiresAt);
     return !exp || new Date(exp).getTime() > Date.now();
   });
   if (activePending) {
@@ -241,24 +260,46 @@ export async function getInvitationByToken(tokenOrId) {
   assertDbReady();
   if (!tokenOrId || typeof tokenOrId !== 'string') return null;
 
+  const authUser = firebaseAuth?.currentUser;
+  if (!authUser || !authUser.uid) {
+    return null;
+  }
+
   try {
     const directSnap = await getDoc(doc(firestoreDb, INVITATIONS_COLLECTION, tokenOrId));
     if (directSnap.exists()) {
       return serializeInvitationDoc(directSnap.id, directSnap.data());
     }
   } catch {
-    // Fall through to token query
+    // Fall through to authorized email/inviter lookup
   }
 
-  const q = query(
-    collection(firestoreDb, INVITATIONS_COLLECTION),
-    where('token', '==', tokenOrId),
-    limit(1)
+  const normalizedEmail = String(authUser.email || '').trim().toLowerCase();
+  if (normalizedEmail) {
+    const byInviteeSnap = await getDocs(
+      query(
+        collection(firestoreDb, INVITATIONS_COLLECTION),
+        where('inviteeEmail', '==', normalizedEmail)
+      )
+    );
+    const matched = byInviteeSnap.docs.find((d) => d.data()?.token === tokenOrId);
+    if (matched) {
+      return serializeInvitationDoc(matched.id, matched.data());
+    }
+  }
+
+  const byInviterSnap = await getDocs(
+    query(
+      collection(firestoreDb, INVITATIONS_COLLECTION),
+      where('inviterId', '==', authUser.uid)
+    )
   );
-  const snap = await getDocs(q);
-  if (snap.empty) return null;
-  const d = snap.docs[0];
-  return serializeInvitationDoc(d.id, d.data());
+  const ownedMatch = byInviterSnap.docs.find((d) => d.data()?.token === tokenOrId);
+  if (ownedMatch) {
+    return serializeInvitationDoc(ownedMatch.id, ownedMatch.data());
+  }
+
+  return null;
 }
 
 /**
@@ -343,6 +384,7 @@ export async function getSharedTreeInvitePreview({ shareId, token = null }) {
         ? fullTreeData.contributorIds
         : [],
       decorations: [],
+      memberIds: isMember ? memberIds : [],
       members: isMember && Array.isArray(fullTreeData?.members) ? fullTreeData.members : [],
       isMember,
     },
@@ -398,6 +440,10 @@ export async function acceptInvitation({
       throw new Error('Invitation could not be found.');
     }
     invData = invSnap.data() || {};
+    resolvedTreeId = resolvedTreeId || invData.treeId;
+    if (invData.status === 'accepted' && invData.acceptedBy === uid && resolvedTreeId) {
+      return { treeId: resolvedTreeId, memberId: uid, alreadyMember: true };
+    }
     if (invData.status !== 'pending') {
       throw new Error(`This invitation has already been ${invData.status}.`);
     }
@@ -408,11 +454,24 @@ export async function acceptInvitation({
     if (invData.inviteeEmail && invData.inviteeEmail.toLowerCase() !== userEmail) {
       throw new Error('This invitation was sent to a different email address.');
     }
-    resolvedTreeId = resolvedTreeId || invData.treeId;
   }
 
   if (!resolvedTreeId) {
     throw new Error('Target shared tree could not be resolved.');
+  }
+
+  // Idempotent guard: if caller is already a member of the tree, return without duplicate writes
+  try {
+    const existingTreeSnap = await getDoc(doc(firestoreDb, TREES_COLLECTION, resolvedTreeId));
+    if (existingTreeSnap.exists()) {
+      const existingData = existingTreeSnap.data() || {};
+      const existingMembers = Array.isArray(existingData.memberIds) ? existingData.memberIds : [];
+      if (existingData.ownerId === uid || existingMembers.includes(uid)) {
+        return { treeId: resolvedTreeId, memberId: uid, alreadyMember: true };
+      }
+    }
+  } catch {
+    // Non-members cannot read private trees before joining; proceed to atomic join
   }
 
   const proofShareId = shareId || invData?.shareId || null;
@@ -469,8 +528,25 @@ export async function acceptInvitation({
     }
   );
 
-  await batch.commit();
-  return { treeId: resolvedTreeId, memberId: uid };
+  try {
+    await batch.commit();
+  } catch (err) {
+    // Handle concurrent/simultaneous join race safely: if membership already succeeded, treat as idempotent
+    try {
+      const afterSnap = await getDoc(doc(firestoreDb, TREES_COLLECTION, resolvedTreeId));
+      if (afterSnap.exists()) {
+        const afterData = afterSnap.data() || {};
+        const afterMembers = Array.isArray(afterData.memberIds) ? afterData.memberIds : [];
+        if (afterData.ownerId === uid || afterMembers.includes(uid)) {
+          return { treeId: resolvedTreeId, memberId: uid, alreadyMember: true };
+        }
+      }
+    } catch {
+      // Ignore fallback read error and rethrow original error
+    }
+    throw err;
+  }
+  return { treeId: resolvedTreeId, memberId: uid, alreadyMember: false };
 }
 
 export async function joinSharedTreeByShareLink({ treeId, shareId = null, token = null, user }) {

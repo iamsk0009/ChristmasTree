@@ -298,7 +298,7 @@ export default function LoginPage() {
           </button>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
+        <form onSubmit={handleSubmit} noValidate className="space-y-3.5 px-3.5 sm:px-8">
           <AuthField
             id="login-email"
             name="email"

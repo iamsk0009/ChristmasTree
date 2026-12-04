@@ -3,11 +3,13 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
   runTransaction,
   serverTimestamp,
+  startAfter,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -16,9 +18,12 @@ import { TREES_COLLECTION } from './treeService';
 import { DECORATION_ITEMS } from '../../data/decorationCatalog';
 import {
   getCatalogItemLimit,
+  getDecorationCatalogId,
   MAX_ORNAMENTS_PER_TYPE,
+  ONE_TYPE_AT_A_TIME_MESSAGE,
   SINGLETON_CATALOG_IDS,
 } from '../../utils/contributionRules';
+import { commitChunkedBatchOperations } from '../../utils/firestoreBatch';
 
 export const ORNAMENTS_SUBCOLLECTION = 'ornaments';
 export const CONTRIBUTIONS_SUBCOLLECTION = 'contributions';
@@ -68,14 +73,19 @@ function serializeOrnamentDoc(id, data) {
  * Note: Shared-tree ornament writes enforcing 1-per-participant & max-5-per-type
  * must be executed through trusted Cloud Functions / server validation.
  */
-export async function getTreeOrnaments(treeId) {
+export async function getTreeOrnaments(treeId, { limitCount = 500, startAfterDoc = null } = {}) {
   assertDbReady();
   if (!treeId || typeof treeId !== 'string') {
     throw new Error('Tree ID is required.');
   }
 
   const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, ORNAMENTS_SUBCOLLECTION);
-  const q = query(colRef, orderBy('createdAt', 'asc'));
+  const q = query(
+    colRef,
+    orderBy('createdAt', 'asc'),
+    ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+    limit(limitCount)
+  );
   const snap = await getDocs(q);
   return snap.docs.map((d) => serializeOrnamentDoc(d.id, d.data()));
 }
@@ -94,16 +104,17 @@ export async function syncPersonalTreeOrnaments(treeId, items = []) {
   const existingSnap = await getDocs(colRef);
   const existingIds = new Set(existingSnap.docs.map((d) => d.id));
   const nextIds = new Set();
-
-  const batch = writeBatch(firestoreDb);
+  const operations = [];
 
   for (const item of items) {
-    if (!item?.id) continue;
+    if (!item?.id || item?.status === 'deleted') continue;
     nextIds.add(item.id);
     const ref = doc(colRef, item.id);
-    batch.set(
+    operations.push({
+      type: 'set',
       ref,
-      {
+      options: { merge: true },
+      data: {
         id: item.id,
         treeId,
         catalogId: item.catalogId || item.type || item.shape || 'classic-bauble',
@@ -121,27 +132,32 @@ export async function syncPersonalTreeOrnaments(treeId, items = []) {
           : serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
-      { merge: true }
-    );
+    });
   }
 
   for (const oldDoc of existingSnap.docs) {
     if (!nextIds.has(oldDoc.id)) {
-      batch.delete(oldDoc.ref);
+      operations.push({ type: 'delete', ref: oldDoc.ref });
     }
   }
 
-  await batch.commit();
-  return items.length;
+  if (operations.length > 0) {
+    await commitChunkedBatchOperations(
+      firestoreDb,
+      (db) => writeBatch(db),
+      operations
+    );
+  }
+  return nextIds.size;
 }
 
-export function subscribeToTreeOrnaments(treeId, onData, onError) {
+export function subscribeToTreeOrnaments(treeId, onData, onError, { limitCount = 500 } = {}) {
   if (!isFirebaseConfigured || !firestoreDb || !treeId) {
     onData?.([]);
     return () => {};
   }
   const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, ORNAMENTS_SUBCOLLECTION);
-  const q = query(colRef, orderBy('createdAt', 'asc'));
+  const q = query(colRef, orderBy('createdAt', 'asc'), limit(limitCount));
   return onSnapshot(
     q,
     (snap) => {
@@ -313,22 +329,6 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
   const ornamentRef = doc(collection(treeRef, ORNAMENTS_SUBCOLLECTION));
   const typeCountRef = doc(treeRef, TYPE_COUNTS_SUBCOLLECTION, config.catalogId);
 
-  // Establish actual existing active ornament count before initializing a missing type counter
-  const preTypeCountSnap = await getDoc(typeCountRef);
-  if (!preTypeCountSnap.exists()) {
-    const existingTypeSnap = await getDocs(
-      query(
-        collection(treeRef, ORNAMENTS_SUBCOLLECTION),
-        where('catalogId', '==', config.catalogId)
-      )
-    );
-    if (existingTypeSnap.size > 0) {
-      throw new Error(
-        'This shared tree has existing ornaments that need a one-time type-counter reconciliation before adding new decorations.'
-      );
-    }
-  }
-
   try {
     const result = await runTransaction(firestoreDb, async (tx) => {
       const [treeSnap, contribSnap, typeCountSnap] = await Promise.all([
@@ -341,6 +341,19 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         throw new Error('Shared tree not found.');
       }
       const treeData = treeSnap.data() || {};
+      if (!typeCountSnap.exists() && Number(treeData.ornamentCount || 0) > 0) {
+        const existingTypeSnap = await getDocs(
+          query(
+            collection(treeRef, ORNAMENTS_SUBCOLLECTION),
+            where('catalogId', '==', config.catalogId)
+          )
+        );
+        if (existingTypeSnap.size > 0) {
+          throw new Error(
+            'This shared tree has existing ornaments that need a one-time type-counter reconciliation before adding new decorations.'
+          );
+        }
+      }
       if (treeData.isShared !== true) {
         throw new Error('Target tree is not a shared tree.');
       }
@@ -353,8 +366,36 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
       const usedIds = Array.isArray(treeData.usedContributionUserIds)
         ? treeData.usedContributionUserIds
         : [];
-      if (contribSnap.exists() || usedIds.includes(uid)) {
-        throw new Error('You have already used your one contribution slot for this shared tree.');
+      if (contribSnap.exists() && contribSnap.data()?.status === 'completed') {
+        throw new Error('Your decoration is complete! Your contributions are now locked.');
+      }
+
+      if (
+        (treeData.lighting?.contributorId === uid &&
+          treeData.lighting?.enabled !== false &&
+          config.catalogId !== 'lights') ||
+        (treeData.topper?.contributorId === uid &&
+          treeData.topper?.type &&
+          treeData.topper.type !== 'none' &&
+          config.catalogId !== 'topper')
+      ) {
+        throw new Error(ONE_TYPE_AT_A_TIME_MESSAGE);
+      }
+
+      const userOrnamentsSnap = await getDocs(
+        query(
+          collection(treeRef, ORNAMENTS_SUBCOLLECTION),
+          where('contributorId', '==', uid)
+        )
+      );
+      const hasDifferentActiveType = userOrnamentsSnap.docs.some((d) => {
+        const data = d.data() || {};
+        if (data.status === 'deleted') return false;
+        const existingCatalogId = getDecorationCatalogId(data);
+        return Boolean(existingCatalogId && existingCatalogId !== config.catalogId);
+      });
+      if (hasDifferentActiveType) {
+        throw new Error(ONE_TYPE_AT_A_TIME_MESSAGE);
       }
 
       const maxLimit = getCatalogItemLimit(config.catalogId);
@@ -391,8 +432,10 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         ornamentType: config.decorationType,
         catalogId: config.catalogId,
         decorationConfiguration: config,
-        status: 'active',
-        createdAt: serverTimestamp(),
+        status: 'editing',
+        createdAt: contribSnap.exists()
+          ? contribSnap.data()?.createdAt || serverTimestamp()
+          : serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
 
@@ -419,7 +462,17 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         updatedAt: serverTimestamp(),
       };
 
-      tx.set(contributionRef, contributionDoc);
+      if (contribSnap.exists()) {
+        tx.update(contributionRef, {
+          ornamentId: ornamentRef.id,
+          ornamentType: config.decorationType,
+          catalogId: config.catalogId,
+          decorationConfiguration: config,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(contributionRef, contributionDoc);
+      }
       tx.set(ornamentRef, ornamentDoc);
       if (typeCountSnap.exists()) {
         tx.update(typeCountRef, {
@@ -488,8 +541,8 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
 }
 
 /**
- * Atomically marks a participant's contribution as deleted, removes the visible
- * ornament, and decrements active typeCount WITHOUT restoring their contribution slot.
+ * Atomically deletes one of a participant's decorations while in 'editing' status
+ * and decrements active typeCount to restore available catalog quantity.
  */
 export async function removeSharedTreeContribution({ treeId, decorationId = null }) {
   assertDbReady();
@@ -514,86 +567,80 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
       }
 
       const treeData = treeSnap.data() || {};
-
-      // Legacy fallback path: ornament created before contributions/{uid} existed.
-      if (!contribSnap.exists()) {
-        if (!decorationId || typeof decorationId !== 'string') {
-          throw new Error(
-            'Cannot delete legacy decoration: ownership cannot be verified without a decoration ID.'
-          );
-        }
-        const legacyOrnamentRef = doc(treeRef, ORNAMENTS_SUBCOLLECTION, decorationId);
-        const legacyOrnamentSnap = await tx.get(legacyOrnamentRef);
-        if (!legacyOrnamentSnap.exists()) {
-          throw new Error('Legacy decoration not found.');
-        }
-
-        const legacyData = legacyOrnamentSnap.data() || {};
-        const legacyContributorId =
-          typeof legacyData.contributorId === 'string' && legacyData.contributorId.trim()
-            ? legacyData.contributorId.trim()
-            : null;
-        const isOwner = treeData.ownerId === uid;
-
-        if (!legacyContributorId && !isOwner) {
-          throw new Error(
-            'Cannot delete legacy decoration: contributor identity cannot be verified.'
-          );
-        }
-        if (legacyContributorId && legacyContributorId !== uid && !isOwner) {
-          throw new Error('You can only delete your own legacy decoration.');
-        }
-
-        tx.delete(legacyOrnamentRef);
-
-        const existingUsed = Array.isArray(treeData.usedContributionUserIds)
-          ? treeData.usedContributionUserIds
-          : [];
-        const nextUsed =
-          legacyContributorId && !existingUsed.includes(legacyContributorId)
-            ? [...existingUsed, legacyContributorId]
-            : existingUsed;
-        const nextContribs = legacyContributorId
-          ? (Array.isArray(treeData.contributorIds) ? treeData.contributorIds : []).filter(
-              (id) => id !== legacyContributorId
-            )
-          : Array.isArray(treeData.contributorIds)
-            ? treeData.contributorIds
-            : [];
-
-        tx.update(treeRef, {
-          usedContributionUserIds: nextUsed,
-          contributorIds: nextContribs,
-          ornamentCount: Math.max(0, Number(treeData.ornamentCount || 0) - 1),
-          updatedAt: serverTimestamp(),
-        });
-        return;
+      if (contribSnap.exists() && contribSnap.data()?.status === 'completed') {
+        throw new Error('Your decoration is complete! Your contributions are now locked.');
       }
 
-      const contrib = contribSnap.data() || {};
-      if (contrib.participantId !== uid) {
-        throw new Error('You can only remove your own contribution.');
-      }
-      if (contrib.status === 'deleted') {
-        throw new Error('This contribution has already been deleted.');
+      const targetDecorationId = decorationId || contribSnap.data()?.ornamentId || null;
+      if (!targetDecorationId || typeof targetDecorationId !== 'string') {
+        throw new Error('Decoration ID is required to delete a decoration.');
       }
 
-      const catalogId = contrib.catalogId;
+      const ornamentRef = doc(treeRef, ORNAMENTS_SUBCOLLECTION, targetDecorationId);
+      const ornamentSnap = await tx.get(ornamentRef);
+      if (!ornamentSnap.exists()) {
+        throw new Error('Decoration not found.');
+      }
+
+      const ornamentData = ornamentSnap.data() || {};
+      const ornContributorId =
+        typeof ornamentData.contributorId === 'string' && ornamentData.contributorId.trim()
+          ? ornamentData.contributorId.trim()
+          : null;
+      const isOwner = treeData.ownerId === uid;
+
+      if (!ornContributorId && !isOwner) {
+        throw new Error('You can only delete your own decoration.');
+      }
+      if (ornContributorId && ornContributorId !== uid && !isOwner) {
+        throw new Error('You can only delete your own decoration.');
+      }
+
+      // Use the catalog ID from the decoration document being deleted.
+      const catalogId = ornamentData.catalogId || ornamentData.shape || ornamentData.decorationType;
+
+      // One-decoration-type-at-a-time check: the decoration being deleted belongs to
+      // this participant, so its catalogId IS their active type. Deleting it is always
+      // allowed from a type-lock perspective — no cross-type conflict is possible here.
+      // The check below guards the edge case where the tree-level lighting/topper fields
+      // are owned by this user but the ornament being deleted is a different type,
+      // which would indicate a data inconsistency rather than a user action to block.
+      if (
+        (treeData.lighting?.contributorId === uid &&
+          treeData.lighting?.enabled !== false &&
+          catalogId !== 'lights') ||
+        (treeData.topper?.contributorId === uid &&
+          treeData.topper?.type &&
+          treeData.topper.type !== 'none' &&
+          catalogId !== 'topper')
+      ) {
+        throw new Error(ONE_TYPE_AT_A_TIME_MESSAGE);
+      }
+
+      const userOrnamentsSnap = await getDocs(
+        query(
+          collection(treeRef, ORNAMENTS_SUBCOLLECTION),
+          where('contributorId', '==', uid)
+        )
+      );
+      const hasDifferentActiveType = userOrnamentsSnap.docs.some((d) => {
+        const data = d.data() || {};
+        if (data.status === 'deleted') return false;
+        // Exclude the decoration being deleted from the type-conflict check.
+        if (d.id === targetDecorationId) return false;
+        const existingCatalogId = getDecorationCatalogId(data);
+        return Boolean(existingCatalogId && existingCatalogId !== catalogId);
+      });
+      if (hasDifferentActiveType) {
+        throw new Error(ONE_TYPE_AT_A_TIME_MESSAGE);
+      }
+
       const typeCountRef = catalogId
         ? doc(treeRef, TYPE_COUNTS_SUBCOLLECTION, catalogId)
         : null;
       const typeCountSnap = typeCountRef ? await tx.get(typeCountRef) : null;
 
-      if (contrib.ornamentId) {
-        tx.delete(doc(treeRef, ORNAMENTS_SUBCOLLECTION, contrib.ornamentId));
-      }
-
-      tx.update(contributionRef, {
-        status: 'deleted',
-        deletedAt: serverTimestamp(),
-        deletedBy: uid,
-        updatedAt: serverTimestamp(),
-      });
+      tx.delete(ornamentRef);
 
       if (typeCountRef && typeCountSnap?.exists()) {
         const nextCount = Math.max(0, Number(typeCountSnap.data()?.count || 0) - 1);
@@ -603,12 +650,7 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
         });
       }
 
-      const nextContribs = (
-        Array.isArray(treeData.contributorIds) ? treeData.contributorIds : []
-      ).filter((id) => id !== uid);
-
       const treeUpdateOnDelete = {
-        contributorIds: nextContribs,
         ornamentCount: Math.max(0, Number(treeData.ornamentCount || 0) - 1),
         updatedAt: serverTimestamp(),
       };
@@ -641,13 +683,13 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
       tx.update(treeRef, treeUpdateOnDelete);
     });
 
-    return { ok: true, contributionId: uid, status: 'deleted' };
+    return { ok: true, contributionId: uid, decorationId };
   } catch (err) {
-    throw new Error(mapFirestoreContributionError(err, 'Could not remove your contribution.'));
+    throw new Error(mapFirestoreContributionError(err, 'Could not remove your decoration.'));
   }
 }
 
-export async function updateSharedTreeContribution({ treeId, updates }) {
+export async function updateSharedTreeContribution({ treeId, decorationId = null, updates }) {
   assertDbReady();
   const authUser = assertVerifiedAuth();
   const uid = authUser.uid;
@@ -664,15 +706,61 @@ export async function updateSharedTreeContribution({ treeId, updates }) {
         tx.get(treeRef),
         tx.get(contributionRef),
       ]);
-      if (!contribSnap.exists()) {
-        throw new Error('Contribution not found.');
+
+      if (!treeSnap.exists()) {
+        throw new Error('Shared tree not found.');
       }
-      const contrib = contribSnap.data() || {};
-      if (contrib.participantId !== uid) {
+      // Fix: define treeData from the tree snapshot before any reference to it.
+      const treeData = treeSnap.data() || {};
+
+      if (contribSnap.exists() && contribSnap.data()?.status === 'completed') {
+        throw new Error('Your decoration is complete! Your contributions are now locked.');
+      }
+
+      const targetOrnamentId = decorationId || contribSnap.data()?.ornamentId;
+      if (!targetOrnamentId) {
+        throw new Error('Decoration not found.');
+      }
+      const ornamentRef = doc(treeRef, ORNAMENTS_SUBCOLLECTION, targetOrnamentId);
+      const ornamentSnap = await tx.get(ornamentRef);
+      if (!ornamentSnap.exists()) {
+        throw new Error('Decoration not found.');
+      }
+      const ornamentData = ornamentSnap.data() || {};
+      if (ornamentData.contributorId !== uid) {
         throw new Error('You can only update your own decoration.');
       }
-      if (contrib.status !== 'active' || !contrib.ornamentId) {
-        throw new Error('Deleted contributions cannot be edited.');
+
+      // Use the catalog ID from the decoration document being updated.
+      const catalogId = ornamentData.catalogId || ornamentData.decorationType;
+
+      // One-decoration-type-at-a-time check using the actual catalogId from the document.
+      if (
+        (treeData.lighting?.contributorId === uid &&
+          treeData.lighting?.enabled !== false &&
+          catalogId !== 'lights') ||
+        (treeData.topper?.contributorId === uid &&
+          treeData.topper?.type &&
+          treeData.topper.type !== 'none' &&
+          catalogId !== 'topper')
+      ) {
+        throw new Error(ONE_TYPE_AT_A_TIME_MESSAGE);
+      }
+
+      const userOrnamentsSnap = await getDocs(
+        query(
+          collection(treeRef, ORNAMENTS_SUBCOLLECTION),
+          where('contributorId', '==', uid)
+        )
+      );
+      const hasDifferentActiveType = userOrnamentsSnap.docs.some((d) => {
+        const data = d.data() || {};
+        if (data.status === 'deleted') return false;
+        const existingCatalogId = getDecorationCatalogId(data);
+        return Boolean(existingCatalogId && existingCatalogId !== catalogId);
+      });
+      if (hasDifferentActiveType) {
+        throw new Error(ONE_TYPE_AT_A_TIME_MESSAGE);
       }
 
       const safeUpdates = { updatedAt: serverTimestamp() };
@@ -689,9 +777,10 @@ export async function updateSharedTreeContribution({ treeId, updates }) {
         safeUpdates.color = updates.color.slice(0, 24);
       }
 
-      tx.update(doc(treeRef, ORNAMENTS_SUBCOLLECTION, contrib.ornamentId), safeUpdates);
+      tx.update(ornamentRef, safeUpdates);
 
-      if (contrib.catalogId === 'lights' && updates?.lightingConfig) {
+      // catalogId is already resolved above from ornamentData.
+      if (catalogId === 'lights' && updates?.lightingConfig) {
         const nextLighting = sanitizeLightingConfig({
           ...(treeSnap.data()?.lighting || {}),
           ...updates.lightingConfig,
@@ -701,11 +790,11 @@ export async function updateSharedTreeContribution({ treeId, updates }) {
             ...nextLighting,
             contributorId: uid,
             contributionId: uid,
-            decorationId: contrib.ornamentId,
+            decorationId: targetOrnamentId,
           },
           updatedAt: serverTimestamp(),
         });
-      } else if (contrib.catalogId === 'topper' && updates?.topperConfig) {
+      } else if (catalogId === 'topper' && updates?.topperConfig) {
         const nextTopper = sanitizeTopperConfig({
           ...(treeSnap.data()?.topper || {}),
           ...updates.topperConfig,
@@ -715,7 +804,7 @@ export async function updateSharedTreeContribution({ treeId, updates }) {
             ...nextTopper,
             contributorId: uid,
             contributionId: uid,
-            decorationId: contrib.ornamentId,
+            decorationId: targetOrnamentId,
           },
           updatedAt: serverTimestamp(),
         });
@@ -725,6 +814,75 @@ export async function updateSharedTreeContribution({ treeId, updates }) {
     return { ok: true };
   } catch (err) {
     throw new Error(mapFirestoreContributionError(err, 'Could not update your decoration.'));
+  }
+}
+
+/**
+ * Permanently locks a participant's shared tree decorations by transitioning
+ * contributions/{uid}.status to 'completed' (one-way, enforced by Firestore rules).
+ */
+export async function finishSharedTreeContribution({ treeId }) {
+  assertDbReady();
+  const authUser = assertVerifiedAuth();
+  const uid = authUser.uid;
+  const actorName = authUser.displayName || authUser.email || 'Friend';
+  const actorPhoto = authUser.photoURL || null;
+  if (!treeId || typeof treeId !== 'string') {
+    throw new Error('Shared tree ID is required.');
+  }
+
+  const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
+  const contributionRef = doc(treeRef, CONTRIBUTIONS_SUBCOLLECTION, uid);
+
+  try {
+    await runTransaction(firestoreDb, async (tx) => {
+      const [treeSnap, contribSnap] = await Promise.all([
+        tx.get(treeRef),
+        tx.get(contributionRef),
+      ]);
+      if (!treeSnap.exists()) {
+        throw new Error('Shared tree not found.');
+      }
+      const treeData = treeSnap.data() || {};
+      const memberIds = Array.isArray(treeData.memberIds) ? treeData.memberIds : [];
+      if (treeData.ownerId !== uid && !memberIds.includes(uid)) {
+        throw new Error('You must be a member of this shared tree.');
+      }
+      if (contribSnap.exists() && contribSnap.data()?.status === 'completed') {
+        throw new Error('Your decoration is already complete and locked.');
+      }
+
+      if (contribSnap.exists()) {
+        tx.update(contributionRef, {
+          status: 'completed',
+          completedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(contributionRef, {
+          contributionId: uid,
+          treeId,
+          participantId: uid,
+          participantName: actorName,
+          participantPhotoUrl: actorPhoto,
+          status: 'completed',
+          completedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    return {
+      ok: true,
+      contributionId: uid,
+      status: 'completed',
+      completedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    throw new Error(
+      mapFirestoreContributionError(err, 'Could not finalize your decoration.')
+    );
   }
 }
 
@@ -751,20 +909,19 @@ export async function getContributionStatus({ treeId }) {
     throw new Error('You are not a member of this shared tree.');
   }
 
-  const usedIds = Array.isArray(treeData.usedContributionUserIds)
-    ? treeData.usedContributionUserIds
-    : [];
   const contribution = contribSnap.exists() ? contribSnap.data() : null;
+  const isCompleted = contribution?.status === 'completed';
 
   return {
     isMember: true,
-    hasUsedSlot: contribSnap.exists() || usedIds.includes(uid),
-    status: contribution?.status || 'none',
+    isCompleted,
+    hasUsedSlot: isCompleted,
+    status: contribution?.status || 'editing',
     contribution,
   };
 }
 
-export function subscribeToTreeContributions(treeId, onData, onError) {
+export function subscribeToTreeContributions(treeId, onData, onError, { limitCount = 200 } = {}) {
   if (!isFirebaseConfigured || !firestoreDb || !treeId) {
     onData?.([]);
     return () => {};
@@ -775,7 +932,7 @@ export function subscribeToTreeContributions(treeId, onData, onError) {
     treeId,
     CONTRIBUTIONS_SUBCOLLECTION
   );
-  const q = query(colRef, orderBy('createdAt', 'asc'));
+  const q = query(colRef, orderBy('createdAt', 'asc'), limit(limitCount));
   return onSnapshot(
     q,
     (snap) => {

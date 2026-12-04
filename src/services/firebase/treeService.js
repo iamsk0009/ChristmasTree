@@ -10,6 +10,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
@@ -19,6 +20,7 @@ import {
   sanitizeFirestorePayload,
   sanitizeTreeConfiguration,
 } from '../../utils/firestoreSanitizer';
+import { commitChunkedBatchOperations } from '../../utils/firestoreBatch';
 
 export const TREES_COLLECTION = 'trees';
 export const MEMBERS_SUBCOLLECTION = 'members';
@@ -131,6 +133,10 @@ export async function createTreeDocument(ownerUid, treeInput) {
     memberIds: [ownerUid],
     contributorIds: [],
     usedContributionUserIds: [],
+    ornamentCount:
+      typeof treeInput?.ornamentCount === 'number' && Number.isFinite(treeInput.ornamentCount)
+        ? Math.max(0, Math.floor(treeInput.ornamentCount))
+        : 0,
     previewImageUrl: treeInput?.previewImageUrl || null,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -157,15 +163,15 @@ export async function getTreeById(treeId) {
   return serializeTreeDoc(snap.id, snap.data());
 }
 
-export async function getUserTrees(uid) {
+export async function getUserTrees(uid, { limitCount = 100 } = {}) {
   assertDbReady();
   if (!uid || typeof uid !== 'string') {
     throw new Error('Authenticated user UID is required.');
   }
 
   const colRef = collection(firestoreDb, TREES_COLLECTION);
-  const ownedQuery = query(colRef, where('ownerId', '==', uid));
-  const memberQuery = query(colRef, where('memberIds', 'array-contains', uid));
+  const ownedQuery = query(colRef, where('ownerId', '==', uid), limit(limitCount));
+  const memberQuery = query(colRef, where('memberIds', 'array-contains', uid), limit(limitCount));
 
   const [ownedSnap, memberSnap] = await Promise.all([
     getDocs(ownedQuery),
@@ -178,25 +184,27 @@ export async function getUserTrees(uid) {
   return Array.from(byId.values());
 }
 
-export async function getUserPersonalTrees(uid) {
+export async function getUserPersonalTrees(uid, { limitCount = 100, startAfterDoc = null } = {}) {
   assertDbReady();
   if (!uid || typeof uid !== 'string') {
     throw new Error('Authenticated user UID is required.');
   }
 
   const colRef = collection(firestoreDb, TREES_COLLECTION);
-  const q = query(
-    colRef,
+  const constraints = [
     where('ownerId', '==', uid),
-    where('isShared', '==', false)
-  );
+    where('isShared', '==', false),
+    ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+    limit(limitCount),
+  ];
+  const q = query(colRef, ...constraints);
   const snap = await getDocs(q);
   return snap.docs
     .map((d) => serializeTreeDoc(d.id, d.data()))
     .sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0));
 }
 
-export function subscribeToUserPersonalTrees(uid, onData, onError) {
+export function subscribeToUserPersonalTrees(uid, onData, onError, { limitCount = 100 } = {}) {
   if (!isFirebaseConfigured || !firestoreDb || !uid) {
     onData?.([]);
     return () => {};
@@ -205,7 +213,8 @@ export function subscribeToUserPersonalTrees(uid, onData, onError) {
   const q = query(
     colRef,
     where('ownerId', '==', uid),
-    where('isShared', '==', false)
+    where('isShared', '==', false),
+    limit(limitCount)
   );
   return onSnapshot(
     q,
@@ -266,6 +275,9 @@ export async function updateTreeDocument(treeId, updates) {
   if (typeof updates?.previewImageUrl === 'string' || updates?.previewImageUrl === null) {
     allowed.previewImageUrl = updates.previewImageUrl;
   }
+  if (typeof updates?.ornamentCount === 'number' && Number.isFinite(updates.ornamentCount)) {
+    allowed.ornamentCount = Math.max(0, Math.floor(updates.ornamentCount));
+  }
 
   const sanitizedAllowed = sanitizeFirestorePayload(allowed);
   if (!sanitizedAllowed || Object.keys(sanitizedAllowed).length === 0) {
@@ -300,10 +312,18 @@ export async function deletePersonalTreeWithOrnaments(treeId) {
   }
   const ornCol = collection(firestoreDb, TREES_COLLECTION, treeId, 'ornaments');
   const ornSnap = await getDocs(ornCol);
-  const batch = writeBatch(firestoreDb);
-  ornSnap.forEach((d) => batch.delete(d.ref));
-  batch.delete(doc(firestoreDb, TREES_COLLECTION, treeId));
-  await batch.commit();
+  const ornamentDeletes = ornSnap.docs.map((d) => ({
+    type: 'delete',
+    ref: d.ref,
+  }));
+  if (ornamentDeletes.length > 0) {
+    await commitChunkedBatchOperations(
+      firestoreDb,
+      (db) => writeBatch(db),
+      ornamentDeletes
+    );
+  }
+  await deleteDoc(doc(firestoreDb, TREES_COLLECTION, treeId));
   return true;
 }
 
@@ -430,13 +450,14 @@ export function serializeSharedTreeForRedux(docId, data = {}, ornaments = null, 
     id: docId,
     sharedTreeId: docId,
     shareId: data.shareId || docId,
-    shareToken: data.shareToken || null,
+    shareLinkEnabled: data.shareLinkEnabled !== false,
     groupName: data.groupName || data.treeName || 'Shared Christmas Tree',
     treeName: data.treeName || data.groupName || 'Shared Christmas Tree',
     isShared: true,
     visibility: data.visibility === 'public' ? 'public' : 'private',
     published: data.visibility === 'public',
     linkedFromPersonal: Boolean(data.linkedFromPersonal),
+    sourcePersonalTreeId: data.sourcePersonalTreeId || null,
     memberIds: Array.isArray(data.memberIds) ? data.memberIds : [base.ownerId].filter(Boolean),
     members,
     contributors: contributorIds,
@@ -466,6 +487,7 @@ export async function createSharedTree({
   lighting = null,
   environment = null,
   linkedFromPersonal = false,
+  sourcePersonalTreeId = null,
 }) {
   assertDbReady();
   if (!ownerId || typeof ownerId !== 'string') {
@@ -593,10 +615,15 @@ export async function createSharedTree({
     visibility: resolvedVisibility,
     published: resolvedVisibility === 'public',
     linkedFromPersonal: Boolean(linkedFromPersonal),
+    sourcePersonalTreeId:
+      typeof sourcePersonalTreeId === 'string' && sourcePersonalTreeId.trim()
+        ? sourcePersonalTreeId.trim()
+        : null,
     groupName: trimmedName,
     treeName: trimmedName,
     shareId,
     shareToken,
+    shareLinkEnabled: true,
     treeType: treeConfiguration?.type || 'classic',
     themeId,
     themeLabel: resolvedThemeLabel,
@@ -710,22 +737,28 @@ function serializeMemberDoc(id, data = {}) {
   };
 }
 
-export async function getTreeMembers(treeId) {
+export async function getTreeMembers(treeId, { limitCount = 100, startAfterDoc = null } = {}) {
   assertDbReady();
   if (!treeId) return [];
   const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION);
-  const snap = await getDocs(colRef);
+  const q = query(
+    colRef,
+    ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+    limit(limitCount)
+  );
+  const snap = await getDocs(q);
   return snap.docs.map((d) => serializeMemberDoc(d.id, d.data()));
 }
 
-export function subscribeToTreeMembers(treeId, onData, onError) {
+export function subscribeToTreeMembers(treeId, onData, onError, { limitCount = 100 } = {}) {
   if (!isFirebaseConfigured || !firestoreDb || !treeId) {
     onData?.([]);
     return () => {};
   }
   const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION);
+  const q = query(colRef, limit(limitCount));
   return onSnapshot(
-    colRef,
+    q,
     (snap) => {
       onData?.(snap.docs.map((d) => serializeMemberDoc(d.id, d.data())));
     },
@@ -739,6 +772,41 @@ export async function getSharedTreeByShareIdOrToken(shareIdOrToken) {
   assertDbReady();
   if (!shareIdOrToken || typeof shareIdOrToken !== 'string') return null;
 
+  let sawPermissionDenied = false;
+
+  // Prefer shareLinks/{shareId} mapping for verified users
+  if (firebaseAuth?.currentUser?.emailVerified) {
+    try {
+      const linkSnap = await getDoc(
+        doc(firestoreDb, SHARE_LINKS_COLLECTION, shareIdOrToken)
+      );
+      if (linkSnap.exists()) {
+        const linkData = linkSnap.data() || {};
+        if (linkData.active !== true || !linkData.treeId) {
+          return null;
+        }
+        const treeSnap = await getDoc(
+          doc(firestoreDb, TREES_COLLECTION, linkData.treeId)
+        );
+        if (treeSnap.exists() && treeSnap.data()?.isShared === true) {
+          const treeData = treeSnap.data();
+          if (
+            treeData.shareLinkEnabled === false ||
+            (treeData.shareId && treeData.shareId !== shareIdOrToken)
+          ) {
+            return null;
+          }
+          return serializeSharedTreeForRedux(treeSnap.id, treeData);
+        }
+        return null;
+      }
+    } catch (err) {
+      if (err?.code === 'permission-denied') {
+        sawPermissionDenied = true;
+      }
+    }
+  }
+
   try {
     const directSnap = await getDoc(doc(firestoreDb, TREES_COLLECTION, shareIdOrToken));
     if (directSnap.exists() && directSnap.data()?.isShared === true) {
@@ -746,41 +814,42 @@ export async function getSharedTreeByShareIdOrToken(shareIdOrToken) {
     }
   } catch (err) {
     if (err?.code === 'permission-denied') {
-      throw err;
+      sawPermissionDenied = true;
     }
   }
 
   const colRef = collection(firestoreDb, TREES_COLLECTION);
-  const byShareId = await getDocs(
-    query(
-      colRef,
-      where('isShared', '==', true),
-      where('shareId', '==', shareIdOrToken),
-      limit(1)
-    )
-  );
-  if (!byShareId.empty) {
-    const d = byShareId.docs[0];
-    return serializeSharedTreeForRedux(d.id, d.data());
+  try {
+    const byShareId = await getDocs(
+      query(
+        colRef,
+        where('isShared', '==', true),
+        where('shareId', '==', shareIdOrToken),
+        limit(1)
+      )
+    );
+    if (!byShareId.empty) {
+      const d = byShareId.docs[0];
+      return serializeSharedTreeForRedux(d.id, d.data());
+    }
+  } catch (err) {
+    if (err?.code === 'permission-denied') {
+      sawPermissionDenied = true;
+    } else {
+      throw err;
+    }
   }
 
-  const byToken = await getDocs(
-    query(
-      colRef,
-      where('isShared', '==', true),
-      where('shareToken', '==', shareIdOrToken),
-      limit(1)
-    )
-  );
-  if (!byToken.empty) {
-    const d = byToken.docs[0];
-    return serializeSharedTreeForRedux(d.id, d.data());
+  if (sawPermissionDenied) {
+    const deniedErr = new Error('Missing or insufficient permissions.');
+    deniedErr.code = 'permission-denied';
+    throw deniedErr;
   }
 
   return null;
 }
 
-export async function getUserSharedTrees(uid) {
+export async function getUserSharedTrees(uid, { limitCount = 100, startAfterDoc = null } = {}) {
   assertDbReady();
   if (!uid || typeof uid !== 'string') {
     throw new Error('Authenticated user UID is required.');
@@ -788,7 +857,9 @@ export async function getUserSharedTrees(uid) {
   const q = query(
     collection(firestoreDb, TREES_COLLECTION),
     where('memberIds', 'array-contains', uid),
-    where('isShared', '==', true)
+    where('isShared', '==', true),
+    ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+    limit(limitCount)
   );
   const snap = await getDocs(q);
   return snap.docs
@@ -796,7 +867,7 @@ export async function getUserSharedTrees(uid) {
     .sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0));
 }
 
-export function subscribeToUserSharedTrees(uid, onData, onError) {
+export function subscribeToUserSharedTrees(uid, onData, onError, { limitCount = 100 } = {}) {
   if (!isFirebaseConfigured || !firestoreDb || !uid) {
     onData?.([]);
     return () => {};
@@ -804,7 +875,8 @@ export function subscribeToUserSharedTrees(uid, onData, onError) {
   const q = query(
     collection(firestoreDb, TREES_COLLECTION),
     where('memberIds', 'array-contains', uid),
-    where('isShared', '==', true)
+    where('isShared', '==', true),
+    limit(limitCount)
   );
   return onSnapshot(
     q,
@@ -877,23 +949,64 @@ export async function deleteSharedTreeDocument(treeId, actorId) {
   const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
   const snap = await getDoc(treeRef);
   if (!snap.exists()) return true;
-  if (snap.data()?.ownerId !== actorId) {
+  const data = snap.data() || {};
+  if (data.ownerId !== actorId) {
     throw new Error('Only the tree owner can delete this shared tree.');
   }
 
-  const data = snap.data() || {};
-  const [ornSnap, memSnap] = await Promise.all([
+  // Mark tree as deleting first (one-way flag) so subcollections & chunked retries are permitted
+  if (data.deleting !== true) {
+    await updateDoc(treeRef, {
+      deleting: true,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const [
+    ornSnap,
+    memSnap,
+    wishSnap,
+    contribSnap,
+    typeCountSnap,
+    invSnap,
+    shareLinkSnap,
+  ] = await Promise.all([
     getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, 'ornaments')),
     getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION)),
+    getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, 'wishes')),
+    getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, 'contributions')),
+    getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, 'typeCounts')),
+    getDocs(query(collection(firestoreDb, 'invitations'), where('inviterId', '==', actorId))),
+    data.shareId
+      ? getDoc(doc(firestoreDb, SHARE_LINKS_COLLECTION, data.shareId)).catch(() => null)
+      : Promise.resolve(null),
   ]);
-  const batch = writeBatch(firestoreDb);
-  ornSnap.forEach((d) => batch.delete(d.ref));
-  memSnap.forEach((d) => batch.delete(d.ref));
-  if (data.shareId) {
-    batch.delete(doc(firestoreDb, SHARE_LINKS_COLLECTION, data.shareId));
+
+  const deleteOps = [];
+  ornSnap.forEach((d) => deleteOps.push({ type: 'delete', ref: d.ref }));
+  memSnap.forEach((d) => deleteOps.push({ type: 'delete', ref: d.ref }));
+  wishSnap.forEach((d) => deleteOps.push({ type: 'delete', ref: d.ref }));
+  contribSnap.forEach((d) => deleteOps.push({ type: 'delete', ref: d.ref }));
+  typeCountSnap.forEach((d) => deleteOps.push({ type: 'delete', ref: d.ref }));
+  invSnap.forEach((d) => {
+    if (d.data()?.treeId === treeId) {
+      deleteOps.push({ type: 'delete', ref: d.ref });
+    }
+  });
+  if (shareLinkSnap && shareLinkSnap.exists()) {
+    deleteOps.push({ type: 'delete', ref: shareLinkSnap.ref });
   }
-  batch.delete(treeRef);
-  await batch.commit();
+
+  if (deleteOps.length > 0) {
+    await commitChunkedBatchOperations(
+      firestoreDb,
+      (db) => writeBatch(db),
+      deleteOps
+    );
+  }
+
+  // Delete parent tree document only after all child and linked records succeed
+  await deleteDoc(treeRef);
   return true;
 }
 

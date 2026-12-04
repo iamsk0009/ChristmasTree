@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   Bell,
   ChevronUp,
@@ -54,10 +55,14 @@ import { isFirebaseConfigured } from '../../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 import { useSharedTreeOwnerConfig } from '../../hooks/useSharedTreeOwnerConfig';
 import {
+  canParticipantSelectCatalogType,
+  canPersonalSelectCatalogType,
   getParticipantContribution,
+  getPersonalActiveCatalogId,
   getRemainingTypeSlots,
   isSingletonActiveOnTree,
   MAX_ORNAMENTS_PER_TYPE,
+  ONE_TYPE_AT_A_TIME_MESSAGE,
 } from '../../utils/contributionRules';
 import {
   GIFT_ITEMS,
@@ -91,6 +96,7 @@ const SECTION_META = {
 
 export default function MobileDecorBottomSheet({
   onOpenCustomize,
+  onOpenDecoratePanel = null,
   sharedTree = null,
 }) {
   const dispatch = useAppDispatch();
@@ -116,8 +122,22 @@ export default function MobileDecorBottomSheet({
 
   const participantState = isSharedMode
     ? getParticipantContribution(sharedTree, currentUserId)
-    : { hasUsedSlot: false, contribution: null, activeDecoration: null };
+    : { hasUsedSlot: false, contribution: null, activeDecoration: null, activeCatalogId: null };
   const hasUsedSharedSlot = isSharedMode && participantState.hasUsedSlot;
+  const activeParticipantCatalogId = isSharedMode
+    ? participantState.activeCatalogId || null
+    : getPersonalActiveCatalogId({
+        items: personalItems,
+        lights,
+        topper: topperState,
+      });
+  const [typeLockMessage, setTypeLockMessage] = useState('');
+
+  useEffect(() => {
+    if (!activeParticipantCatalogId) {
+      setTypeLockMessage('');
+    }
+  }, [activeParticipantCatalogId]);
   const isLightsTaken = isSharedMode && isSingletonActiveOnTree(sharedTree, 'lights');
   const isMyLightsContribution =
     isSharedMode &&
@@ -225,7 +245,11 @@ export default function MobileDecorBottomSheet({
       <div className="flex items-center justify-between gap-2 px-3.5 pb-2">
         <button
           type="button"
-          onClick={onOpenCustomize}
+          onClick={() =>
+            activeSection === 'decorate' && onOpenDecoratePanel
+              ? onOpenDecoratePanel()
+              : onOpenCustomize()
+          }
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#D6AD43]/35 bg-[#0B291F]">
@@ -256,6 +280,15 @@ export default function MobileDecorBottomSheet({
           <span>Customize</span>
         </button>
       </div>
+
+      {typeLockMessage && (
+        <div
+          role="alert"
+          className="mx-3.5 mb-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-[11px] font-medium text-amber-200"
+        >
+          {typeLockMessage}
+        </div>
+      )}
 
       {/* Dynamic Quick-Action Strip */}
       <div className="ct-scroll flex items-center gap-2 overflow-x-auto px-3.5 pb-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -359,19 +392,44 @@ export default function MobileDecorBottomSheet({
             const ItemIcon = SHAPE_ICONS[item.shape] || Sparkles;
             const remaining = isSharedMode
               ? getRemainingTypeSlots(sharedTree?.decorations || [], item.id, sharedTree)
-              : MAX_ORNAMENTS_PER_TYPE;
-            const disabled = isSharedMode && (hasUsedSharedSlot || remaining <= 0);
+              : getRemainingTypeSlots(personalItems, item.id);
+            const lockedByActiveType = Boolean(
+              activeParticipantCatalogId && activeParticipantCatalogId !== item.id
+            );
+            const disabled =
+              (isSharedMode && hasUsedSharedSlot) || remaining <= 0;
             return (
               <button
                 key={item.id}
                 type="button"
                 disabled={disabled}
+                aria-disabled={disabled || lockedByActiveType}
+                title={lockedByActiveType ? ONE_TYPE_AT_A_TIME_MESSAGE : undefined}
                 onClick={() => {
+                  const selectionCheck = isSharedMode
+                    ? canParticipantSelectCatalogType({
+                        tree: sharedTree,
+                        contributorId: currentUserId,
+                        catalogId: item.id,
+                      })
+                    : canPersonalSelectCatalogType({
+                        items: personalItems,
+                        lights,
+                        topper: topperState,
+                        catalogId: item.id,
+                      });
+                  if (!selectionCheck.allowed) {
+                    setTypeLockMessage(selectionCheck.reason);
+                    return;
+                  }
+                  setTypeLockMessage('');
                   dispatch(setActiveCatalogId(item.id));
                   dispatch(setActiveSection(isGiftsMode ? 'gifts' : 'decorate'));
                 }}
                 className={`flex min-h-[38px] shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
-                  active
+                  lockedByActiveType
+                    ? 'cursor-not-allowed border-[#F7F3E9]/10 bg-[#0B291F]/60 text-[#8BA399] opacity-45'
+                    : active
                     ? 'border-[#D6AD43] bg-[#D6AD43]/18 text-[#F7F3E9] shadow-[0_0_12px_rgba(214,173,67,0.2)]'
                     : 'border-[#F7F3E9]/10 bg-[#0B291F]/80 text-[#8BA399]'
                 }`}

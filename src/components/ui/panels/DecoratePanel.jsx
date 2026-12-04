@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   ChevronRight,
@@ -23,12 +23,14 @@ import {
   removeOrnament,
   selectActiveCatalogId,
   selectActiveDecorCategory,
+  selectLightsConfig,
   selectOrnamentItems,
   selectSelectedOrnamentId,
   setActiveCatalogId,
   setActiveCategory,
   updateOrnament,
 } from '../../../features/ornaments/ornamentSlice';
+import { selectTopperState } from '../../../features/topper/topperSlice';
 import {
   removeCloudSharedContribution,
   removeOwnContribution,
@@ -45,10 +47,14 @@ import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { DECOR_CATEGORIES, ORNAMENT_ITEMS } from '../../../data/decorationCatalog';
 import {
+  canParticipantSelectCatalogType,
+  canPersonalSelectCatalogType,
   countDecorationType,
   getParticipantContribution,
+  getPersonalActiveCatalogId,
   getRemainingTypeSlots,
   MAX_ORNAMENTS_PER_TYPE,
+  ONE_TYPE_AT_A_TIME_MESSAGE,
 } from '../../../utils/contributionRules';
 
 const SHAPE_ICONS = {
@@ -91,8 +97,11 @@ export default function DecoratePanel({
   const activeCategory = useAppSelector(selectActiveDecorCategory);
   const activeCatalogId = useAppSelector(selectActiveCatalogId);
   const personalItems = useAppSelector(selectOrnamentItems);
+  const personalLights = useAppSelector(selectLightsConfig);
+  const personalTopper = useAppSelector(selectTopperState);
   const personalSelectedId = useAppSelector(selectSelectedOrnamentId);
   const inspectorRef = useRef(null);
+  const nudgePositionRef = useRef({ id: null, position: null });
 
   const isSharedMode = Boolean(sharedTree);
   const sliderHistory = useSliderHistory(isSharedMode);
@@ -101,8 +110,22 @@ export default function DecoratePanel({
     ? getParticipantContribution(sharedTree, currentUserId)
     : { hasUsedSlot: false, contribution: null, activeDecoration: null };
   const hasUsedSharedSlot = participantState.hasUsedSlot;
+  const activeParticipantCatalogId = isSharedMode
+    ? participantState.activeCatalogId || null
+    : getPersonalActiveCatalogId({
+        items: personalItems,
+        lights: personalLights,
+        topper: personalTopper,
+      });
   const myActiveContribution = participantState.activeDecoration;
   const myContributionRecord = participantState.contribution;
+  const [typeLockMessage, setTypeLockMessage] = useState('');
+
+  useEffect(() => {
+    if (!activeParticipantCatalogId) {
+      setTypeLockMessage('');
+    }
+  }, [activeParticipantCatalogId]);
 
   const selectedSharedItem = isSharedMode
     ? sharedDecorations.find((d) => d.decorationId === selectedSharedDecorationId) || null
@@ -132,9 +155,18 @@ export default function DecoratePanel({
       ? rawSelectedItem
       : null;
 
+  useEffect(() => {
+    nudgePositionRef.current = {
+      id: selectedItem?.id || null,
+      position: Array.isArray(selectedItem?.position)
+        ? [...selectedItem.position]
+        : null,
+    };
+  }, [selectedItem?.id, selectedItem?.position]);
+
   const canEditSelected =
     !isSharedMode ||
-    (selectedItem && selectedItem.contributorId === currentUserId);
+    (selectedItem && selectedItem.contributorId === currentUserId && !hasUsedSharedSlot);
 
   useEffect(() => {
     if (selectedItem?.id && inspectorRef.current) {
@@ -183,8 +215,14 @@ export default function DecoratePanel({
 
   const nudgePosition = (axisIndex, delta) => {
     if (!selectedItem || !canEditSelected) return;
-    const next = [...selectedItem.position];
+    const currentPosition =
+      nudgePositionRef.current.id === selectedItem.id &&
+      Array.isArray(nudgePositionRef.current.position)
+        ? nudgePositionRef.current.position
+        : selectedItem.position;
+    const next = [...currentPosition];
     next[axisIndex] = Number((next[axisIndex] + delta).toFixed(3));
+    nudgePositionRef.current = { id: selectedItem.id, position: next };
     updateSelectedItem({ position: next });
   };
 
@@ -198,8 +236,8 @@ export default function DecoratePanel({
           <p className="mt-0.5 text-[10.5px] text-[#8BA399]">
             {isSharedMode
               ? hasUsedSharedSlot
-                ? 'Your 1 contribution slot for this shared tree has been used.'
-                : 'You can contribute 1 decoration total (ornament, lights, topper, or gift). Select an item and tap the tree.'
+                ? 'Your decoration is complete! Your contributions are now locked.'
+                : 'Add, edit, or delete decorations within tree limits, then press Finish Decoration when done.'
               : 'Select an item, then click the tree to place.'}
           </p>
         </div>
@@ -220,15 +258,10 @@ export default function DecoratePanel({
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
           <div className="space-y-1">
             <p className="font-semibold text-[#F7F3E9]">
-              Contribution Slot Used (1/1)
+              Decoration Complete · Locked
             </p>
             <p className="text-[10.5px] text-[#F5D78E]/90">
-              {myActiveContribution
-                ? `Contributed: ${myActiveContribution.name || 'Decoration'}. `
-                : myContributionRecord
-                  ? `Contributed: ${myContributionRecord.decorationConfiguration?.name || myContributionRecord.ornamentType || myContributionRecord.catalogId} (${myContributionRecord.status === 'deleted' ? 'removed' : 'active'}). `
-                  : 'Your single contribution slot is permanently used. '}
-              Deleting a decoration does not restore your contribution slot.
+              Your decoration is complete! Your contributions are now locked.
             </p>
           </div>
         </div>
@@ -255,6 +288,16 @@ export default function DecoratePanel({
         })}
       </div>
 
+      {/* Type Lock Message */}
+      {typeLockMessage && (
+        <div
+          role="alert"
+          className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
+        >
+          {typeLockMessage}
+        </div>
+      )}
+
       {/* Catalog Grid */}
       <div className="grid grid-cols-2 gap-2">
         {filteredCatalog.map((item) => {
@@ -263,23 +306,48 @@ export default function DecoratePanel({
           const treeItems = isSharedMode ? sharedTree.decorations || [] : personalItems;
           const remaining = getRemainingTypeSlots(treeItems, item.id, sharedTree);
           const atTypeLimit = remaining <= 0;
+          const lockedByActiveType = Boolean(
+            activeParticipantCatalogId && activeParticipantCatalogId !== item.id
+          );
           const isDisabled = hasUsedSharedSlot || atTypeLimit;
           return (
             <button
               key={item.id}
               type="button"
               disabled={isDisabled}
+              aria-disabled={isDisabled || lockedByActiveType}
               title={
-                atTypeLimit
+                lockedByActiveType
+                  ? ONE_TYPE_AT_A_TIME_MESSAGE
+                  : atTypeLimit
                   ? `Limit reached (${MAX_ORNAMENTS_PER_TYPE}/${MAX_ORNAMENTS_PER_TYPE})`
                   : `${remaining}/${MAX_ORNAMENTS_PER_TYPE} available`
               }
               onClick={() => {
+                const selectionCheck = isSharedMode
+                  ? canParticipantSelectCatalogType({
+                      tree: sharedTree,
+                      contributorId: currentUserId,
+                      catalogId: item.id,
+                    })
+                  : canPersonalSelectCatalogType({
+                      items: personalItems,
+                      lights: personalLights,
+                      topper: personalTopper,
+                      catalogId: item.id,
+                    });
+                if (!selectionCheck.allowed) {
+                  setTypeLockMessage(selectionCheck.reason);
+                  return;
+                }
+                setTypeLockMessage('');
                 dispatch(setActiveSection('decorate'));
                 dispatch(setActiveCatalogId(item.id));
               }}
               className={`flex min-h-[46px] items-center gap-2 rounded-xl border p-2 text-left transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
-                active
+                lockedByActiveType
+                  ? 'cursor-not-allowed border-[#F7F3E9]/10 bg-[#051816]/60 text-[#8BA399] opacity-45'
+                  : active
                   ? 'border-[#D6AD43] bg-[#D6AD43]/15 text-[#F7F3E9]'
                   : 'border-[#F7F3E9]/10 bg-[#051816]/80 text-[#8BA399] hover:border-[#D6AD43]/40 hover:text-[#F7F3E9]'
               }`}

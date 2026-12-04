@@ -14,6 +14,10 @@ import { hydrateTree } from '../tree/treeSlice';
 import { hydrateOrnaments } from '../ornaments/ornamentSlice';
 import { hydrateTopper } from '../topper/topperSlice';
 import { hydrateEnvironment } from '../environment/environmentSlice';
+import {
+  deletePersonalWorkspaceSnapshot,
+  savePersonalWorkspaceSnapshot,
+} from '../../utils/personalWorkspaceStorage';
 
 const ACTIVE_PERSONAL_TREE_KEY = 'christmastree_active_personal_id_v1';
 const MIGRATED_PERSONAL_KEY = 'christmastree_migrated_personal_v1';
@@ -74,6 +78,9 @@ export const createCloudPersonalTree = createAsyncThunk(
     { rejectWithValue }
   ) => {
     try {
+      const items = Array.isArray(ornaments?.items)
+        ? ornaments.items.filter((i) => i?.status !== 'deleted')
+        : [];
       const created = await createTreeDocument(uid, {
         id,
         isShared: false,
@@ -82,6 +89,7 @@ export const createCloudPersonalTree = createAsyncThunk(
         treeName: treeName || 'My Christmas Tree',
         treeType: tree?.type || 'classic',
         themeId: environment?.preset || 'classic-red',
+        ornamentCount: items.length,
         environment: {
           preset: environment?.preset || 'classic-red',
           snowfallEnabled: Boolean(environment?.snowfallEnabled),
@@ -111,11 +119,16 @@ export const createCloudPersonalTree = createAsyncThunk(
         lighting: ornaments?.lights || {},
       });
 
-      const items = Array.isArray(ornaments?.items) ? ornaments.items : [];
       if (items.length > 0) {
         await syncPersonalTreeOrnaments(created.id, items);
       }
       saveActivePersonalId(created.id);
+      savePersonalWorkspaceSnapshot(created.id, {
+        tree: created.treeConfiguration,
+        ornaments: { items, lights: created.lighting },
+        topper: created.topper,
+        environment: created.environment,
+      });
       return { ...created, ornamentCount: items.length };
     } catch (err) {
       return rejectWithValue(err.message || 'Could not create personal tree in cloud.');
@@ -130,10 +143,14 @@ export const saveCloudPersonalTree = createAsyncThunk(
     { rejectWithValue }
   ) => {
     try {
+      const items = Array.isArray(ornaments?.items)
+        ? ornaments.items.filter((i) => i?.status !== 'deleted')
+        : [];
       const updated = await updateTreeDocument(treeId, {
         ...(treeName ? { treeName } : {}),
         treeType: tree?.type || 'classic',
         themeId: environment?.preset || 'classic-red',
+        ornamentCount: items.length,
         environment: {
           preset: environment?.preset || 'classic-red',
           snowfallEnabled: Boolean(environment?.snowfallEnabled),
@@ -163,8 +180,13 @@ export const saveCloudPersonalTree = createAsyncThunk(
         lighting: ornaments?.lights || {},
       });
 
-      const items = Array.isArray(ornaments?.items) ? ornaments.items : [];
       await syncPersonalTreeOrnaments(treeId, items);
+      savePersonalWorkspaceSnapshot(treeId, {
+        tree: updated.treeConfiguration || tree,
+        ornaments: { items, lights: ornaments?.lights || {} },
+        topper: updated.topper || topper,
+        environment: updated.environment || environment,
+      });
       return { ...updated, ornamentCount: items.length };
     } catch (err) {
       return rejectWithValue(err.message || 'Cloud save failed.');
@@ -197,6 +219,12 @@ export const loadCloudPersonalTree = createAsyncThunk(
       );
 
       saveActivePersonalId(treeDoc.id);
+      savePersonalWorkspaceSnapshot(treeDoc.id, {
+        tree: treeDoc.treeConfiguration || {},
+        ornaments: { items: ornaments, lights: treeDoc.lighting || {} },
+        topper: treeDoc.topper || {},
+        environment: treeDoc.environment || { preset: treeDoc.themeId || 'classic-red' },
+      });
       return { ...treeDoc, ornamentCount: ornaments.length };
     } catch (err) {
       return rejectWithValue(err.message || 'Could not load personal tree from cloud.');
@@ -220,6 +248,7 @@ export const deleteCloudPersonalTree = createAsyncThunk(
   async (treeId, { rejectWithValue }) => {
     try {
       await deletePersonalTreeWithOrnaments(treeId);
+      deletePersonalWorkspaceSnapshot(treeId);
       if (loadActivePersonalId() === treeId) {
         saveActivePersonalId(null);
       }

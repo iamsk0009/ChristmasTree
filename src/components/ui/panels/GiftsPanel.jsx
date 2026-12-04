@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
@@ -16,11 +16,13 @@ import {
   duplicateOrnament,
   removeOrnament,
   selectActiveCatalogId,
+  selectLightsConfig,
   selectOrnamentItems,
   selectSelectedOrnamentId,
   setActiveCatalogId,
   updateOrnament,
 } from '../../../features/ornaments/ornamentSlice';
+import { selectTopperState } from '../../../features/topper/topperSlice';
 import {
   removeCloudSharedContribution,
   removeOwnContribution,
@@ -37,10 +39,14 @@ import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { GIFT_ITEMS } from '../../../data/decorationCatalog';
 import {
+  canParticipantSelectCatalogType,
+  canPersonalSelectCatalogType,
   countDecorationType,
   getParticipantContribution,
+  getPersonalActiveCatalogId,
   getRemainingTypeSlots,
   MAX_ORNAMENTS_PER_TYPE,
+  ONE_TYPE_AT_A_TIME_MESSAGE,
 } from '../../../utils/contributionRules';
 
 const GIFT_COLORS = [
@@ -72,8 +78,11 @@ export default function GiftsPanel({
   );
   const activeCatalogId = useAppSelector(selectActiveCatalogId);
   const personalItems = useAppSelector(selectOrnamentItems);
+  const personalLights = useAppSelector(selectLightsConfig);
+  const personalTopper = useAppSelector(selectTopperState);
   const personalSelectedId = useAppSelector(selectSelectedOrnamentId);
   const inspectorRef = useRef(null);
+  const nudgePositionRef = useRef({ id: null, position: null });
 
   const isSharedMode = Boolean(sharedTree);
   const sliderHistory = useSliderHistory(isSharedMode);
@@ -82,8 +91,22 @@ export default function GiftsPanel({
     ? getParticipantContribution(sharedTree, currentUserId)
     : { hasUsedSlot: false, contribution: null, activeDecoration: null };
   const hasUsedSharedSlot = participantState.hasUsedSlot;
+  const activeParticipantCatalogId = isSharedMode
+    ? participantState.activeCatalogId || null
+    : getPersonalActiveCatalogId({
+        items: personalItems,
+        lights: personalLights,
+        topper: personalTopper,
+      });
   const myActiveContribution = participantState.activeDecoration;
   const myContributionRecord = participantState.contribution;
+  const [typeLockMessage, setTypeLockMessage] = useState('');
+
+  useEffect(() => {
+    if (!activeParticipantCatalogId) {
+      setTypeLockMessage('');
+    }
+  }, [activeParticipantCatalogId]);
 
   const selectedSharedItem = isSharedMode
     ? sharedDecorations.find(
@@ -112,9 +135,18 @@ export default function GiftsPanel({
       ? rawSelected
       : null;
 
+  useEffect(() => {
+    nudgePositionRef.current = {
+      id: selectedGift?.id || null,
+      position: Array.isArray(selectedGift?.position)
+        ? [...selectedGift.position]
+        : null,
+    };
+  }, [selectedGift?.id, selectedGift?.position]);
+
   const canEditSelected =
     !isSharedMode ||
-    (selectedGift && selectedGift.contributorId === currentUserId);
+    (selectedGift && selectedGift.contributorId === currentUserId && !hasUsedSharedSlot);
 
   useEffect(() => {
     if (selectedGift?.id && inspectorRef.current) {
@@ -154,9 +186,15 @@ export default function GiftsPanel({
 
   const nudgeGroundPosition = (axisIndex, delta) => {
     if (!selectedGift || !canEditSelected) return;
-    const next = [...selectedGift.position];
+    const currentPosition =
+      nudgePositionRef.current.id === selectedGift.id &&
+      Array.isArray(nudgePositionRef.current.position)
+        ? nudgePositionRef.current.position
+        : selectedGift.position;
+    const next = [...currentPosition];
     next[axisIndex] = Number((next[axisIndex] + delta).toFixed(3));
     next[1] = 0; // Keep gifts grounded on the snow floor
+    nudgePositionRef.current = { id: selectedGift.id, position: next };
     updateSelectedGift({ position: next });
   };
 
@@ -174,8 +212,8 @@ export default function GiftsPanel({
           <p className="mt-0.5 text-[10.5px] text-[#8BA399]">
             {isSharedMode
               ? hasUsedSharedSlot
-                ? 'Your 1 contribution slot for this shared tree has been used.'
-                : 'You can contribute 1 decoration total (ornament, lights, topper, or gift). Select a gift and tap the snow.'
+                ? 'Your decoration is complete! Your contributions are now locked.'
+                : 'Add or remove gifts within tree limits, then press Finish Decoration when done.'
               : 'Select a gift box, then click the snowy ground around the tree.'}
           </p>
         </div>
@@ -196,17 +234,21 @@ export default function GiftsPanel({
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
           <div className="space-y-1">
             <p className="font-semibold text-[#F7F3E9]">
-              Contribution Slot Used (1/1)
+              Decoration Complete · Locked
             </p>
             <p className="text-[10.5px] text-[#F5D78E]/90">
-              {myActiveContribution
-                ? `Contributed: ${myActiveContribution.name || 'Gift'}. `
-                : myContributionRecord
-                  ? `Contributed: ${myContributionRecord.decorationConfiguration?.name || myContributionRecord.ornamentType || myContributionRecord.catalogId} (${myContributionRecord.status === 'deleted' ? 'removed' : 'active'}). `
-                  : 'Your single contribution slot is permanently used. '}
-              Deleting a decoration does not restore your contribution slot.
+              Your decoration is complete! Your contributions are now locked.
             </p>
           </div>
+        </div>
+      )}
+
+      {typeLockMessage && (
+        <div
+          role="alert"
+          className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
+        >
+          {typeLockMessage}
         </div>
       )}
 
@@ -217,18 +259,46 @@ export default function GiftsPanel({
           const treeItems = isSharedMode ? sharedTree.decorations || [] : personalItems;
           const remaining = getRemainingTypeSlots(treeItems, item.id, sharedTree);
           const atTypeLimit = remaining <= 0;
+          const lockedByActiveType = Boolean(
+            activeParticipantCatalogId && activeParticipantCatalogId !== item.id
+          );
           const isDisabled = hasUsedSharedSlot || atTypeLimit;
           return (
             <button
               key={item.id}
               type="button"
               disabled={isDisabled}
+              aria-disabled={isDisabled || lockedByActiveType}
+              title={
+                lockedByActiveType
+                  ? ONE_TYPE_AT_A_TIME_MESSAGE
+                  : undefined
+              }
               onClick={() => {
+                const selectionCheck = isSharedMode
+                  ? canParticipantSelectCatalogType({
+                      tree: sharedTree,
+                      contributorId: currentUserId,
+                      catalogId: item.id,
+                    })
+                  : canPersonalSelectCatalogType({
+                      items: personalItems,
+                      lights: personalLights,
+                      topper: personalTopper,
+                      catalogId: item.id,
+                    });
+                if (!selectionCheck.allowed) {
+                  setTypeLockMessage(selectionCheck.reason);
+                  return;
+                }
+                setTypeLockMessage('');
                 dispatch(setActiveSection('gifts'));
                 dispatch(setActiveCatalogId(item.id));
               }}
               className={`flex w-full items-center gap-3 rounded-xl border p-2.5 text-left transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
-                active
+                lockedByActiveType
+                  ? 'cursor-not-allowed border-[#F7F3E9]/10 bg-[#051816]/60 text-[#8BA399] opacity-45'
+                  : active
                   ? 'border-[#D6AD43] bg-[#D6AD43]/15 text-[#F7F3E9]'
                   : 'border-[#F7F3E9]/10 bg-[#051816]/80 text-[#8BA399] hover:border-[#D6AD43]/40 hover:text-[#F7F3E9]'
               }`}

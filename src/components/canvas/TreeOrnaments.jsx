@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
@@ -24,6 +24,7 @@ const OrnamentMesh = memo(function OrnamentMesh({
   onSelect,
   onStartDrag,
   onSelectWish,
+  onObjectRef,
   interactive = true,
   widthScale = 1,
   showContributorLabel = false,
@@ -48,6 +49,14 @@ const OrnamentMesh = memo(function OrnamentMesh({
     isWishOrnament && showContributorLabel && contributorLabel
   );
   const canClickWish = Boolean(isWishOrnament && onSelectWish);
+
+  const setGroupRef = useCallback(
+    (node) => {
+      groupRef.current = node;
+      onObjectRef?.(id, node);
+    },
+    [id, onObjectRef]
+  );
 
   useFrame(({ camera }) => {
     const labelEl = labelRef.current;
@@ -126,7 +135,7 @@ const OrnamentMesh = memo(function OrnamentMesh({
 
   return (
     <group
-      ref={groupRef}
+      ref={setGroupRef}
       name={`ornament-${id}`}
       position={position}
       rotation={rotation}
@@ -402,7 +411,7 @@ function TreeOrnaments({
   onSelectOverride = null,
   onStartDrag = null,
   onSelectWish = null,
-  dragOverride = null,
+  onObjectRef = null,
   widthScale = 1,
   interactive = true,
   showContributorLabels = false,
@@ -515,23 +524,16 @@ function TreeOrnaments({
     <group name="tree-ornaments">
       {items.map((item) => {
         const key = item.id || item.decorationId;
-        const effectiveItem =
-          dragOverride && dragOverride.id === key
-            ? {
-                ...item,
-                position: dragOverride.position,
-                rotation: dragOverride.rotation,
-              }
-            : item;
         return (
           <OrnamentMesh
             key={key}
-            item={effectiveItem}
+            item={item}
             isSelected={interactive && selectedId === key}
             assets={assets}
             onSelect={handleSelect}
             onStartDrag={onStartDrag}
             onSelectWish={onSelectWish}
+            onObjectRef={onObjectRef}
             interactive={interactive}
             widthScale={widthScale}
             showContributorLabel={showContributorLabels}

@@ -16,6 +16,10 @@ import {
 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../../app/hooks';
 import {
+  selectLightsConfig,
+  selectOrnamentItems,
+} from '../../../features/ornaments/ornamentSlice';
+import {
   removeTopper,
   resetTopperColor,
   selectTopperState,
@@ -41,8 +45,11 @@ import { isFirebaseConfigured } from '../../../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import {
+  canParticipantSelectCatalogType,
+  canPersonalSelectCatalogType,
   getParticipantContribution,
   isSingletonActiveOnTree,
+  ONE_TYPE_AT_A_TIME_MESSAGE,
 } from '../../../utils/contributionRules';
 import { TOPPER_OPTIONS } from '../../../data/decorationCatalog';
 
@@ -70,6 +77,8 @@ function getPercent(value, min, max) {
 export default function TopperPanel({ onCollapse, sharedTree = null }) {
   const dispatch = useAppDispatch();
   const reduxTopper = useAppSelector(selectTopperState);
+  const personalItems = useAppSelector(selectOrnamentItems);
+  const personalLights = useAppSelector(selectLightsConfig);
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
@@ -92,9 +101,26 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
       (sharedTopper.contributorId === currentUserId &&
         sharedTopper.type &&
         sharedTopper.type !== 'none'));
+  const topperTypeCheck = isSharedMode
+    ? canParticipantSelectCatalogType({
+        tree: sharedTree,
+        contributorId: currentUserId,
+        catalogId: 'topper',
+      })
+    : canPersonalSelectCatalogType({
+        items: personalItems,
+        lights: personalLights,
+        topper: reduxTopper,
+        catalogId: 'topper',
+      });
   const canContributeTopper =
-    isSharedMode && !participantState.hasUsedSlot && !isTopperTaken;
-  const canInteract = !isSharedMode || canContributeTopper || isMyTopperContribution;
+    isSharedMode &&
+    !participantState.hasUsedSlot &&
+    !isTopperTaken &&
+    topperTypeCheck.allowed;
+  const canInteract = isSharedMode
+    ? canContributeTopper || isMyTopperContribution
+    : topperTypeCheck.allowed || (reduxTopper.type && reduxTopper.type !== 'none');
   const isOwner = canInteract;
 
   const [draftTopper, setDraftTopper] = useState({
@@ -251,6 +277,17 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
         )}
       </div>
 
+      {!isSharedMode &&
+        !topperTypeCheck.allowed &&
+        (!reduxTopper.type || reduxTopper.type === 'none') && (
+          <div
+            role="alert"
+            className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
+          >
+            {ONE_TYPE_AT_A_TIME_MESSAGE}
+          </div>
+        )}
+
       {isSharedMode && (
         <div className="mb-3 space-y-2">
           <div className="flex items-center justify-between rounded-xl border border-[#D6AD43]/25 bg-[#051816]/85 px-3 py-2 text-[11px]">
@@ -265,6 +302,16 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
               {isTopperTaken ? 'Already added (0/1)' : 'Available (1/1)'}
             </span>
           </div>
+          {!participantState.hasUsedSlot &&
+            !isMyTopperContribution &&
+            !topperTypeCheck.allowed && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
+              >
+                {ONE_TYPE_AT_A_TIME_MESSAGE}
+              </div>
+            )}
 
           {!canContributeTopper && !isMyTopperContribution && (
             <div className="flex items-start gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#D6AD43]/10 p-2.5 text-[11px] text-[#F5D78E]">

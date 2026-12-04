@@ -4,11 +4,13 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -172,7 +174,7 @@ export async function createWish({
  * Before December 25, Firestore rules block reading other members' locked wishes;
  * if the full query is denied, falls back to reading the caller's own wishes.
  */
-export async function getTreeWishes(treeId, { uid = null } = {}) {
+export async function getTreeWishes(treeId, { uid = null, limitCount = 100, startAfterDoc = null } = {}) {
   assertDbReady();
   if (!treeId || typeof treeId !== 'string') {
     throw new Error('Tree ID is required.');
@@ -180,13 +182,18 @@ export async function getTreeWishes(treeId, { uid = null } = {}) {
 
   const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION);
   try {
-    const q = query(colRef, orderBy('createdAt', 'desc'));
+    const q = query(
+      colRef,
+      orderBy('createdAt', 'desc'),
+      ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+      limit(limitCount)
+    );
     const snap = await getDocs(q);
     return snap.docs.map((d) => serializeWishDoc(d.id, d.data(), treeId));
   } catch (err) {
     const callerUid = uid || firebaseAuth?.currentUser?.uid;
     if (err?.code === 'permission-denied' && callerUid) {
-      const ownQ = query(colRef, where('senderId', '==', callerUid));
+      const ownQ = query(colRef, where('senderId', '==', callerUid), limit(limitCount));
       const ownSnap = await getDocs(ownQ);
       return ownSnap.docs
         .map((d) => serializeWishDoc(d.id, d.data(), treeId))
@@ -286,7 +293,7 @@ export async function deleteWish(treeId, wishId) {
   return true;
 }
 
-export function subscribeToTreeWishes(treeId, onData, onError, { uid = null } = {}) {
+export function subscribeToTreeWishes(treeId, onData, onError, { uid = null, limitCount = 100 } = {}) {
   if (!isFirebaseConfigured || !firestoreDb || !treeId) {
     onData?.([]);
     return () => {};
@@ -295,7 +302,7 @@ export function subscribeToTreeWishes(treeId, onData, onError, { uid = null } = 
   let active = true;
   let fallbackUnsub = null;
 
-  const fullQ = query(colRef, orderBy('createdAt', 'desc'));
+  const fullQ = query(colRef, orderBy('createdAt', 'desc'), limit(limitCount));
   const mainUnsub = onSnapshot(
     fullQ,
     (snap) => {
@@ -306,7 +313,7 @@ export function subscribeToTreeWishes(treeId, onData, onError, { uid = null } = 
       if (!active) return;
       const callerUid = uid || firebaseAuth?.currentUser?.uid;
       if (error?.code === 'permission-denied' && callerUid && !fallbackUnsub) {
-        const ownQ = query(colRef, where('senderId', '==', callerUid));
+        const ownQ = query(colRef, where('senderId', '==', callerUid), limit(limitCount));
         fallbackUnsub = onSnapshot(
           ownQ,
           (ownSnap) => {

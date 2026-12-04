@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStore } from 'react-redux';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
@@ -36,6 +37,11 @@ import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 import { selectActiveSection } from '../../features/configurator/configuratorSlice';
 import { DECORATION_ITEMS } from '../../data/decorationCatalog';
 import { computeSmartPlacement } from '../../utils/treePlacement';
+import {
+  getParticipantContribution,
+  validatePersonalContribution,
+  validateSharedContribution,
+} from '../../utils/contributionRules';
 import { getPublicSenderLabel } from '../../utils/wishHelpers';
 import { useTreeAnimation } from '../../hooks/useTreeAnimation';
 import TreeTopper from './TreeTopper';
@@ -44,9 +50,12 @@ import TreeOrnaments from './TreeOrnaments';
 
 const MODEL_PATH = '/models/christmas-tree/christmas-tree.glb';
 const TARGET_TREE_HEIGHT = 4.4;
+const SNOW_CONTACT_Y = -0.001;
 const AUTO_ROTATE_SPEED_RAD_PER_SEC = 0.15;
 const TWO_PI = Math.PI * 2;
 const DECORATE_SECTIONS = new Set(['decorate', 'gifts', 'ornaments']);
+const _worldScale = new THREE.Vector3();
+const _worldPosition = new THREE.Vector3();
 
 function attachSnowFrostShader(material) {
   if (material.userData?.snowShaderAttached) return;
@@ -87,6 +96,7 @@ function attachSnowFrostShader(material) {
 
 function ChristmasTree({
   onLoaded,
+  viewZoomScale = 1,
   sharedTree = null,
   selectedSharedDecorationId = null,
   onSelectSharedDecoration = null,
@@ -99,10 +109,12 @@ function ChristmasTree({
   autoRotate = false,
   isDraggingTreeRef = null,
   autoRotateResumeAtRef = null,
+  onRotationSettled = null,
   cameraAction = null,
   readOnly = false,
 }) {
   const dispatch = useAppDispatch();
+  const store = useStore();
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const currentUserId =
@@ -113,16 +125,22 @@ function ChristmasTree({
   const outerGroupRef = useRef(null);
   const pivotRef = useRef(null);
   const treeAssemblyRef = useRef(null);
+  const replacementBaseLocalMinYRef = useRef(null);
+  const ornamentGroupRefs = useRef(new Map());
   const { scene } = useGLTF(MODEL_PATH);
   const [draggingItem, setDraggingItem] = useState(null);
-  const [dragOverride, setDragOverride] = useState(null);
   const dragOverrideRef = useRef(null);
-  const lastDragTsRef = useRef(0);
+  const draggingItemRef = useRef(null);
+  const pendingDragEventRef = useRef(null);
+  const dragFrameRef = useRef(null);
+  const processDragMoveRef = useRef(null);
   const lastOrnamentInteractRef = useRef(0);
 
-  useEffect(() => {
-    dragOverrideRef.current = dragOverride;
-  }, [dragOverride]);
+  const setOrnamentGroupRef = useCallback((id, node) => {
+    if (!id) return;
+    if (node) ornamentGroupRefs.current.set(id, node);
+    else ornamentGroupRefs.current.delete(id);
+  }, []);
 
   const reduxScale = useAppSelector(selectTreeScale);
   const reduxWidthScale = useAppSelector(selectTreeWidthScale);
@@ -144,8 +162,6 @@ function ChristmasTree({
   const showTrunk = sharedTree ? (sharedTree.treeConfiguration?.showTrunk ?? true) : reduxShowTrunk;
   const rotationY = sharedTree ? (sharedTree.treeConfiguration?.rotationY ?? 0) : reduxRotationY;
 
-  const activeCatalogId = useAppSelector(selectActiveCatalogId);
-  const activeSection = useAppSelector(selectActiveSection);
   const personalItems = useAppSelector(selectOrnamentItems);
   const personalSelectedId = useAppSelector(selectSelectedOrnamentId);
   const allWishes = useAppSelector(selectAllWishes);
@@ -244,12 +260,11 @@ function ChristmasTree({
   useEffect(() => {
     if (!cameraAction?.seq || cameraAction.seq === lastCameraSeqRef.current) return;
     lastCameraSeqRef.current = cameraAction.seq;
-    if (
-      autoRotate &&
-      (cameraAction.type === 'front' || cameraAction.type === 'reset')
-    ) {
+    if (autoRotate && (cameraAction.type === 'front' || cameraAction.type === 'reset')) {
       returnTargetRef.current = baseRotationRef.current;
       autoSpeedFactorRef.current = 0;
+    } else if (!autoRotate && cameraAction.type === 'front') {
+      returnTargetRef.current = 0;
     }
   }, [cameraAction, autoRotate]);
 
@@ -275,8 +290,10 @@ function ChristmasTree({
       if (Math.abs(diff) < 0.005) {
         liveRotationRef.current = target;
         returnTargetRef.current = null;
-        if (autoRotateResumeAtRef) {
+        if (autoRotate && autoRotateResumeAtRef) {
           autoRotateResumeAtRef.current = performance.now() + 900;
+        } else if (!autoRotate) {
+          onRotationSettled?.(target);
         }
       } else {
         const step = diff * Math.min(1, dt * 6.5);
@@ -318,8 +335,6 @@ function ChristmasTree({
 
     cloned.traverse((obj) => {
       if (!obj.isMesh) return;
-      obj.castShadow = true;
-      // Avoid 1.47M-triangle foliage self-shadowing fragment lookups while preserving ground shadow casting
       obj.receiveShadow = false;
 
       const sourceMats = Array.isArray(obj.material)
@@ -338,7 +353,10 @@ function ChristmasTree({
               originalFoliageColors.set(matClone.uuid, matClone.color.clone());
             }
             attachSnowFrostShader(matClone);
-          } else if (matClone.name === 'Material' && matClone.color) {
+          } else if (
+            (matClone.name === 'Material' || matClone.name === 'Material.002') &&
+            matClone.color
+          ) {
             originalTrunkColors.set(matClone.uuid, matClone.color.clone());
           }
         }
@@ -349,7 +367,16 @@ function ChristmasTree({
 
       const isTrunk =
         obj.name === 'foglia 2.3462_Material_0' ||
-        nextMats.some((m) => m?.name === 'Material');
+        nextMats.some(
+          (m) =>
+            m?.name === 'Material' ||
+            m?.name === 'Material.002' ||
+            /trunk|stem|bark|wood/i.test(m?.name || '')
+        );
+
+      // Only cast directional shadow from trunk; SnowContactGround handles soft canopy shadow
+      // without re-rendering 1.47M foliage triangles into the shadow map every frame.
+      obj.castShadow = isTrunk;
 
       if (isTrunk) {
         trunkMeshes.push(obj);
@@ -366,6 +393,10 @@ function ChristmasTree({
 
     const maxSpan = Math.max(size.x, size.y, size.z, 0.001);
     const normalizeScale = TARGET_TREE_HEIGHT / maxSpan;
+    const isReplacementModel = trunkMeshes.some((mesh) => {
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      return materials.some((material) => material?.name === 'Material.002');
+    });
 
     // Inspect actual transformed trunk vertices (accounting for all GLB parent transforms)
     // so the lowest visible trunk vertex rests at exact Y = 0 without Box3 inflation gaps.
@@ -586,6 +617,7 @@ function ChristmasTree({
     return {
       cloned,
       trunkMeshes,
+      isReplacementModel,
       trunkMeshSet: new Set(trunkMeshes),
       foliageMeshes,
       clonedMaterials,
@@ -600,6 +632,66 @@ function ChristmasTree({
       fairyLightPoints: sampleBuckets,
     };
   }, [scene]);
+
+  useLayoutEffect(() => {
+    if (!prepared.isReplacementModel) return;
+    const assembly = treeAssemblyRef.current;
+    const parent = assembly?.parent;
+    if (!assembly || !parent) return;
+
+    // Measure the trunk after it has been attached to the live R3F hierarchy so
+    // all GLB node transforms and the normalization transform are represented.
+    parent.updateWorldMatrix(true, false);
+    assembly.updateWorldMatrix(false, true);
+    const contactBounds = new THREE.Box3().makeEmpty();
+    const meshBounds = new THREE.Box3();
+    const contactMeshes = prepared.trunkMeshes.length
+      ? prepared.trunkMeshes
+      : [prepared.cloned];
+
+    for (const mesh of contactMeshes) {
+      meshBounds.setFromObject(mesh);
+      contactBounds.union(meshBounds);
+    }
+
+    if (contactBounds.isEmpty() || !Number.isFinite(contactBounds.min.y)) return;
+
+    const parentScale = parent.getWorldScale(_worldScale).y;
+    if (!Number.isFinite(parentScale) || Math.abs(parentScale) < 1e-8) return;
+    const parentWorldY = parent.getWorldPosition(_worldPosition).y;
+
+    // Record the trunk's base in assembly-local coordinates and put it exactly
+    // on the center snow contact height. The legacy model stays untouched.
+    replacementBaseLocalMinYRef.current =
+      (contactBounds.min.y - parentWorldY) / parentScale - assembly.position.y;
+    assembly.position.y =
+      (SNOW_CONTACT_Y - parentWorldY) / parentScale -
+      replacementBaseLocalMinYRef.current;
+    assembly.updateMatrix();
+    assembly.updateWorldMatrix(false, true);
+  }, [prepared]);
+
+  useFrame(() => {
+    if (!prepared.isReplacementModel) return;
+    const assembly = treeAssemblyRef.current;
+    const parent = assembly?.parent;
+    const baseLocalMinY = replacementBaseLocalMinYRef.current;
+    if (!assembly || !parent || baseLocalMinY === null) return;
+
+    const parentScaleY = parent.getWorldScale(_worldScale).y;
+    if (!Number.isFinite(parentScaleY) || Math.abs(parentScaleY) < 1e-8) return;
+    const parentWorldY = parent.getWorldPosition(_worldPosition).y;
+    assembly.position.y =
+      (SNOW_CONTACT_Y - parentWorldY) / parentScaleY - baseLocalMinY;
+  });
+
+  useEffect(() => {
+    if (pivotRef.current) {
+      pivotRef.current.rotation.y = liveRotationRef
+        ? liveRotationRef.current
+        : rotationY;
+    }
+  }, [prepared, rotationY, liveRotationRef]);
 
   useEffect(() => {
     onLoaded?.();
@@ -654,13 +746,84 @@ function ChristmasTree({
     }
   }, [prepared, color, colorModified, frostAmount]);
 
+  const processDragMove = () => {
+    const pointer = pendingDragEventRef.current;
+    const item = draggingItemRef.current;
+    if (!pointer || !item || !outerGroupRef.current) return;
+    pendingDragEventRef.current = null;
+
+    const shape = item.shape || item.decorationType || 'bauble';
+    const mode = shape === 'gift' ? 'ground' : 'surface';
+    if (mode !== pointer.targetMode) return;
+
+    const dragId = item.id || item.decorationId;
+    const otherItems = existingItems.filter(
+      (i) => (i.id || i.decorationId) !== dragId
+    );
+    const pseudoCatalog = {
+      id: item.type || shape,
+      name: item.name || shape,
+      category: item.category || 'all',
+      shape,
+      defaultColor: item.color || '#D92626',
+      metalness: item.metalness ?? 0.45,
+      roughness: item.roughness ?? 0.25,
+      baseScale: item.scale ?? 0.16,
+      placementMode: mode,
+    };
+    const placementGroup =
+      mode === 'surface'
+        ? treeAssemblyRef.current || outerGroupRef.current
+        : outerGroupRef.current;
+    const placementEvent = {
+      point: pointer.point,
+      object: pointer.object,
+      face: pointer.faceNormal ? { normal: pointer.faceNormal } : null,
+    };
+    const result = computeSmartPlacement({
+      event: placementEvent,
+      catalogItem: pseudoCatalog,
+      outerGroup: placementGroup,
+      crownY: prepared.crownY,
+      widthScale,
+      existingItems: otherItems,
+      trunkMeshSet: prepared.trunkMeshSet,
+    });
+
+    if (!result.ok) return;
+    const preview = {
+      id: dragId,
+      position: result.ornament.position,
+      rotation: result.ornament.rotation,
+      hasMoved: true,
+    };
+    dragOverrideRef.current = preview;
+    const group = ornamentGroupRefs.current.get(dragId);
+    if (group) {
+      group.position.set(...preview.position);
+      group.rotation.set(...preview.rotation);
+      group.updateMatrix();
+    }
+  };
+  processDragMoveRef.current = processDragMove;
+
   useEffect(() => {
     if (!draggingItem) return undefined;
 
     const handlePointerUp = () => {
+      if (dragFrameRef.current !== null) {
+        cancelAnimationFrame(dragFrameRef.current);
+        dragFrameRef.current = null;
+      }
+      // Flush the most recent pointer sample before committing, even if its RAF has not run.
+      processDragMoveRef.current?.();
       const latest = dragOverrideRef.current;
       const itemId = draggingItem.id || draggingItem.decorationId;
-      if (latest && latest.id === itemId) {
+      if (latest?.hasMoved && latest.id === itemId) {
+        const updates = {
+          position: latest.position,
+          rotation: latest.rotation,
+        };
         if (sharedTree) {
           if (useCloudShared) {
             dispatch(
@@ -668,45 +831,56 @@ function ChristmasTree({
                 treeId: sharedTree.id,
                 decorationId: itemId,
                 contributorId: currentUserId,
-                updates: {
-                  position: latest.position,
-                  rotation: latest.rotation,
-                },
+                updates,
               })
-            );
+            )
+              .unwrap()
+              .catch((error) => onPlacementRejected?.(error));
           } else {
             dispatch(
               updateOwnContribution({
                 sharedTreeId: sharedTree.sharedTreeId,
                 decorationId: itemId,
                 contributorId: currentUserId,
-                updates: {
-                  position: latest.position,
-                  rotation: latest.rotation,
-                },
+                updates,
               })
             );
           }
         } else {
-          dispatch(
-            updateOrnament({
-              id: itemId,
-              changes: {
-                position: latest.position,
-                rotation: latest.rotation,
-              },
-            })
-          );
+          dispatch(updateOrnament({ id: itemId, changes: updates }));
         }
       }
+
+      draggingItemRef.current = null;
+      pendingDragEventRef.current = null;
+      dragOverrideRef.current = null;
       setDraggingItem(null);
-      setDragOverride(null);
       onDraggingChange?.(false);
     };
 
     window.addEventListener('pointerup', handlePointerUp);
-    return () => window.removeEventListener('pointerup', handlePointerUp);
-  }, [draggingItem, sharedTree, dispatch, onDraggingChange]);
+    window.addEventListener('pointercancel', handlePointerUp);
+    window.addEventListener('blur', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('blur', handlePointerUp);
+    };
+  }, [draggingItem, sharedTree, useCloudShared, currentUserId, dispatch, onDraggingChange, onPlacementRejected]);
+
+  useEffect(
+    () => () => {
+      if (dragFrameRef.current !== null) {
+        cancelAnimationFrame(dragFrameRef.current);
+      }
+      dragFrameRef.current = null;
+      pendingDragEventRef.current = null;
+      draggingItemRef.current = null;
+      dragOverrideRef.current = null;
+      ornamentGroupRefs.current.clear();
+    },
+    []
+  );
 
   const handleStartDrag = (item) => {
     lastOrnamentInteractRef.current = performance.now();
@@ -717,58 +891,41 @@ function ChristmasTree({
       );
       return;
     }
+    if (sharedTree && getParticipantContribution(sharedTree, currentUserId).isCompleted) {
+      onPlacementRejected?.(
+        'Your decoration is complete! Your contributions are now locked.'
+      );
+      return;
+    }
+    draggingItemRef.current = item;
+    dragOverrideRef.current = {
+      id: item.id || item.decorationId,
+      position: item.position || [0, 1, 0],
+      rotation: item.rotation || [0, 0, 0],
+      hasMoved: false,
+    };
     setDraggingItem(item);
     onDraggingChange?.(true);
   };
 
   const handleDragMove = (e, targetMode) => {
-    if (!draggingItem || !outerGroupRef.current) return;
-    const now = performance.now();
-    if (now - lastDragTsRef.current < 32) return;
-    lastDragTsRef.current = now;
-
-    const shape = draggingItem.shape || draggingItem.decorationType || 'bauble';
+    const item = draggingItemRef.current;
+    if (!item || !outerGroupRef.current) return;
+    const shape = item.shape || item.decorationType || 'bauble';
     const mode = shape === 'gift' ? 'ground' : 'surface';
     if (mode !== targetMode) return;
 
     e.stopPropagation();
-
-    const dragId = draggingItem.id || draggingItem.decorationId;
-    const otherItems = existingItems.filter(
-      (i) => (i.id || i.decorationId) !== dragId
-    );
-    const pseudoCatalog = {
-      id: draggingItem.type || shape,
-      name: draggingItem.name || shape,
-      category: draggingItem.category || 'all',
-      shape,
-      defaultColor: draggingItem.color || '#D92626',
-      metalness: draggingItem.metalness ?? 0.45,
-      roughness: draggingItem.roughness ?? 0.25,
-      baseScale: draggingItem.scale ?? 0.16,
-      placementMode: mode,
+    pendingDragEventRef.current = {
+      point: e.point.clone(),
+      object: e.object,
+      faceNormal: e.face?.normal?.clone() || null,
+      targetMode,
     };
-
-    const placementGroup =
-      mode === 'surface'
-        ? treeAssemblyRef.current || outerGroupRef.current
-        : outerGroupRef.current;
-
-    const result = computeSmartPlacement({
-      event: e,
-      catalogItem: pseudoCatalog,
-      outerGroup: placementGroup,
-      crownY: prepared.crownY,
-      widthScale,
-      existingItems: otherItems,
-      trunkMeshSet: prepared.trunkMeshSet,
-    });
-
-    if (result.ok) {
-      setDragOverride({
-        id: dragId,
-        position: result.ornament.position,
-        rotation: result.ornament.rotation,
+    if (dragFrameRef.current === null) {
+      dragFrameRef.current = requestAnimationFrame(() => {
+        dragFrameRef.current = null;
+        processDragMoveRef.current?.();
       });
     }
   };
@@ -783,12 +940,38 @@ function ChristmasTree({
     ) {
       return;
     }
-    if (!DECORATE_SECTIONS.has(activeSection) || !activeCatalogId) return;
+    const state = store.getState();
+    const currentSection = selectActiveSection(state);
+    const currentCatalogId = selectActiveCatalogId(state);
+    if (!DECORATE_SECTIONS.has(currentSection) || !currentCatalogId) return;
 
-    const catalogItem = DECORATION_ITEMS.find((d) => d.id === activeCatalogId);
+    const catalogItem = DECORATION_ITEMS.find((d) => d.id === currentCatalogId);
     if (!catalogItem || !outerGroupRef.current) return;
-    if (activeSection === 'decorate' && catalogItem.placementMode === 'ground') {
+    if (currentSection === 'decorate' && catalogItem.placementMode === 'ground') {
       return;
+    }
+
+    if (sharedTree) {
+      const validation = validateSharedContribution({
+        tree: sharedTree,
+        contributorId: currentUserId,
+        catalogId: catalogItem.id,
+      });
+      if (!validation.allowed) {
+        onPlacementRejected?.(validation.reason);
+        return;
+      }
+    } else {
+      const validation = validatePersonalContribution({
+        items: state.ornaments?.items || [],
+        lights: state.ornaments?.lights || null,
+        topper: state.topper || null,
+        catalogId: catalogItem.id,
+      });
+      if (!validation.allowed) {
+        onPlacementRejected?.(validation.reason);
+        return;
+      }
     }
 
     e.stopPropagation();
@@ -846,10 +1029,36 @@ function ChristmasTree({
       }
     }
 
-    if (!DECORATE_SECTIONS.has(activeSection) || !activeCatalogId) return;
-    const catalogItem = DECORATION_ITEMS.find((d) => d.id === activeCatalogId);
+    const state = store.getState();
+    const currentSection = selectActiveSection(state);
+    const currentCatalogId = selectActiveCatalogId(state);
+    if (!DECORATE_SECTIONS.has(currentSection) || !currentCatalogId) return;
+    const catalogItem = DECORATION_ITEMS.find((d) => d.id === currentCatalogId);
     if (!catalogItem || catalogItem.placementMode !== 'ground' || !outerGroupRef.current) {
       return;
+    }
+
+    if (sharedTree) {
+      const validation = validateSharedContribution({
+        tree: sharedTree,
+        contributorId: currentUserId,
+        catalogId: catalogItem.id,
+      });
+      if (!validation.allowed) {
+        onPlacementRejected?.(validation.reason);
+        return;
+      }
+    } else {
+      const validation = validatePersonalContribution({
+        items: state.ornaments?.items || [],
+        lights: state.ornaments?.lights || null,
+        topper: state.topper || null,
+        catalogId: catalogItem.id,
+      });
+      if (!validation.allowed) {
+        onPlacementRejected?.(validation.reason);
+        return;
+      }
     }
 
     e.stopPropagation();
@@ -857,7 +1066,7 @@ function ChristmasTree({
     const result = computeSmartPlacement({
       event: e,
       catalogItem,
-      outerGroup: treeAssemblyRef.current || outerGroupRef.current,
+      outerGroup: outerGroupRef.current,
       crownY: prepared.crownY,
       widthScale,
       existingItems,
@@ -918,12 +1127,12 @@ function ChristmasTree({
 
   return (
     <group ref={outerGroupRef} name="christmas-tree" position={[0, 0, 0]}>
+      <group name="christmas-tree-view-zoom" scale={viewZoomScale}>
       {/* Rotate the complete tree assembly around its central vertical trunk axis */}
       <group
         ref={pivotRef}
         name="christmas-tree-pivot"
         position={[prepared.trunkBasePos[0], 0, prepared.trunkBasePos[2]]}
-        rotation={[0, rotationY, 0]}
       >
         <group
           ref={treeAssemblyRef}
@@ -996,7 +1205,7 @@ function ChristmasTree({
             selectedIdOverride={activeSelectedId}
             onSelectOverride={handleSelectItem}
             onStartDrag={readOnly ? null : handleStartDrag}
-            dragOverride={dragOverride}
+            onObjectRef={setOrnamentGroupRef}
             widthScale={widthScale}
             interactive={!readOnly}
             showContributorLabels={false}
@@ -1011,6 +1220,7 @@ function ChristmasTree({
             />
           )}
         </group>
+      </group>
       </group>
 
       {/* Ground click target for placing gifts around the base of the tree (stationary) */}
@@ -1030,7 +1240,7 @@ function ChristmasTree({
         selectedIdOverride={activeSelectedId}
         onSelectOverride={handleSelectItem}
         onStartDrag={readOnly ? null : handleStartDrag}
-        dragOverride={dragOverride}
+        onObjectRef={setOrnamentGroupRef}
         widthScale={widthScale}
         interactive={!readOnly}
         showContributorLabels={false}

@@ -26,9 +26,13 @@ import {
 } from '../../services/firebase/invitationService';
 import {
   addSharedTreeContribution,
+  finishSharedTreeContribution,
   removeSharedTreeContribution,
   updateSharedTreeContribution,
 } from '../../services/firebase/ornamentService';
+import { createCoalescedUpdateQueue } from '../../utils/coalescedUpdateQueue';
+
+const sharedPositionUpdateQueue = createCoalescedUpdateQueue(100);
 
 export const createCloudSharedTree = createAsyncThunk(
   'savedTrees/createCloudSharedTree',
@@ -173,8 +177,25 @@ export const updateCloudSharedContribution = createAsyncThunk(
   'savedTrees/updateCloudSharedContribution',
   async ({ treeId, decorationId, contributorId, updates }, { rejectWithValue }) => {
     try {
-      await updateSharedTreeContribution({ treeId, updates });
-      return { treeId, decorationId, contributorId, updates };
+      const payload = { treeId, decorationId, contributorId, updates };
+      const positionOnly =
+        Array.isArray(updates?.position) &&
+        Object.keys(updates).every((key) => key === 'position' || key === 'rotation');
+      if (positionOnly) {
+        const key = JSON.stringify([treeId, decorationId]);
+        return await sharedPositionUpdateQueue.enqueue(
+          key,
+          payload,
+          ({ treeId: id, decorationId: itemId, updates: queuedUpdates }) =>
+            updateSharedTreeContribution({
+              treeId: id,
+              decorationId: itemId,
+              updates: queuedUpdates,
+            })
+        );
+      }
+      await updateSharedTreeContribution({ treeId, decorationId, updates });
+      return payload;
     } catch (err) {
       return rejectWithValue(err.message || 'Could not update your decoration.');
     }
@@ -189,6 +210,23 @@ export const removeCloudSharedContribution = createAsyncThunk(
       return { treeId, decorationId, contributorId };
     } catch (err) {
       return rejectWithValue(err.message || 'Could not remove your contribution.');
+    }
+  }
+);
+
+export const finishCloudSharedContribution = createAsyncThunk(
+  'savedTrees/finishCloudSharedContribution',
+  async ({ treeId, contributorId }, { rejectWithValue }) => {
+    try {
+      const res = await finishSharedTreeContribution({ treeId });
+      return {
+        treeId,
+        contributorId: contributorId || res.contributionId,
+        status: res.status || 'completed',
+        completedAt: res.completedAt || new Date().toISOString(),
+      };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not finalize your decoration.');
     }
   }
 );
@@ -321,6 +359,9 @@ const initialState = {
   cloudLoading: false,
   cloudError: null,
   lastRuleMessage: null,
+  optimisticAdditions: {},
+  optimisticRemovals: {},
+  pendingPositionUpdates: {},
 };
 
 const savedTreesSlice = createSlice({
@@ -363,12 +404,18 @@ const savedTreesSlice = createSlice({
         topper,
         lighting,
         linkedFromPersonal = false,
+        sourcePersonalTreeId = null,
       } = action.payload;
       if (!groupName || !groupName.trim()) return;
 
       if (linkedFromPersonal) {
         const existingLinked = state.trees.find(
-          (t) => t.linkedFromPersonal && t.ownerId === SIMULATED_CURRENT_USER.id
+          (t) =>
+            t.ownerId === SIMULATED_CURRENT_USER.id &&
+            (sourcePersonalTreeId
+              ? t.sourcePersonalTreeId === sourcePersonalTreeId ||
+                (t.linkedFromPersonal && !t.sourcePersonalTreeId)
+              : t.linkedFromPersonal && !t.sourcePersonalTreeId)
         );
         if (existingLinked) {
           state.activeSharedTreeId = existingLinked.id;
@@ -457,6 +504,7 @@ const savedTreesSlice = createSlice({
         sharedTreeId: id,
         shareId,
         linkedFromPersonal: Boolean(linkedFromPersonal),
+        sourcePersonalTreeId: sourcePersonalTreeId || null,
         groupName: groupName.trim(),
         themeId: themeId || 'classic-red',
         themeLabel: themeLabel || 'Classic Red & Gold',
@@ -515,11 +563,23 @@ const savedTreesSlice = createSlice({
         return;
       }
 
-      if (!Array.isArray(tree.usedContributionUserIds)) {
-        tree.usedContributionUserIds = [...tree.contributors];
+      if (!Array.isArray(tree.contributors)) tree.contributors = [];
+      if (!tree.contributors.includes(decoration.contributorId)) {
+        tree.contributors.push(decoration.contributorId);
       }
-      tree.usedContributionUserIds.push(decoration.contributorId);
-      tree.contributors.push(decoration.contributorId);
+      if (!Array.isArray(tree.contributions)) tree.contributions = [];
+      const existingContrib = tree.contributions.find(
+        (c) => c.participantId === decoration.contributorId || c.contributionId === decoration.contributorId
+      );
+      if (!existingContrib) {
+        tree.contributions.push({
+          id: decoration.contributorId,
+          contributionId: decoration.contributorId,
+          participantId: decoration.contributorId,
+          status: 'editing',
+          createdAt: new Date().toISOString(),
+        });
+      }
 
       if (catalogId === 'lights' && decoration.lightingConfig) {
         tree.lighting = {
@@ -564,6 +624,13 @@ const savedTreesSlice = createSlice({
       const { sharedTreeId, decorationId, contributorId, updates } = action.payload;
       const tree = state.trees.find((t) => t.sharedTreeId === sharedTreeId || t.id === sharedTreeId);
       if (!tree) return;
+      const contrib = (tree.contributions || []).find(
+        (c) => c.participantId === contributorId || c.contributionId === contributorId
+      );
+      if (contrib?.status === 'completed') {
+        state.lastRuleMessage = 'Your decoration is complete! Your contributions are now locked.';
+        return;
+      }
       const dec = tree.decorations.find((d) => d.decorationId === decorationId);
       if (!dec || dec.contributorId !== contributorId) {
         state.lastRuleMessage = 'You can only edit your own decoration on this shared tree.';
@@ -580,24 +647,72 @@ const savedTreesSlice = createSlice({
       const { sharedTreeId, decorationId, contributorId } = action.payload;
       const tree = state.trees.find((t) => t.sharedTreeId === sharedTreeId || t.id === sharedTreeId);
       if (!tree) return;
+      const contrib = (tree.contributions || []).find(
+        (c) => c.participantId === contributorId || c.contributionId === contributorId
+      );
+      if (contrib?.status === 'completed') {
+        state.lastRuleMessage = 'Your decoration is complete! Your contributions are now locked.';
+        return;
+      }
       const dec = tree.decorations.find((d) => d.decorationId === decorationId);
       if (!dec || dec.contributorId !== contributorId) {
         state.lastRuleMessage = 'You can only remove your own decoration on this shared tree.';
         return;
       }
-      // Keep contributorId in usedContributionUserIds so removing own decoration does NOT restore a slot
-      if (!Array.isArray(tree.usedContributionUserIds)) {
-        tree.usedContributionUserIds = [...tree.contributors];
-      }
-      if (!tree.usedContributionUserIds.includes(contributorId)) {
-        tree.usedContributionUserIds.push(contributorId);
-      }
+      const removedCatalogId = getDecorationCatalogId(dec);
       tree.decorations = tree.decorations.filter((d) => d.decorationId !== decorationId);
-      tree.contributors = tree.contributors.filter((id) => id !== contributorId);
+      if (!tree.decorations.some((d) => d.contributorId === contributorId)) {
+        tree.contributors = (tree.contributors || []).filter((id) => id !== contributorId);
+      }
+      if (removedCatalogId === 'lights') {
+        tree.lighting = {
+          ...(tree.lighting || {}),
+          enabled: false,
+          contributorId: null,
+          contributionId: null,
+          decorationId: null,
+        };
+      } else if (removedCatalogId === 'topper') {
+        tree.topper = {
+          ...(tree.topper || {}),
+          type: 'none',
+          contributorId: null,
+          contributionId: null,
+          decorationId: null,
+        };
+      }
       tree.lastUpdated = 'Just now';
       tree.updatedAt = new Date().toISOString();
       tree.updatedTs = Date.now();
-      state.lastRuleMessage = 'Decoration removed. Your single contribution slot for this tree has already been used.';
+      state.lastRuleMessage = null;
+      persistSavedTrees(state.trees);
+    },
+    finishLocalSharedContribution(state, action) {
+      const { sharedTreeId, contributorId } = action.payload || {};
+      const tree = state.trees.find((t) => t.sharedTreeId === sharedTreeId || t.id === sharedTreeId);
+      if (!tree || !contributorId) return;
+      if (!Array.isArray(tree.contributions)) tree.contributions = [];
+      const existing = tree.contributions.find(
+        (c) => c.participantId === contributorId || c.contributionId === contributorId
+      );
+      const nowIso = new Date().toISOString();
+      if (existing) {
+        existing.status = 'completed';
+        existing.completedAt = nowIso;
+      } else {
+        tree.contributions.push({
+          id: contributorId,
+          contributionId: contributorId,
+          participantId: contributorId,
+          status: 'completed',
+          completedAt: nowIso,
+          createdAt: nowIso,
+        });
+      }
+      tree.lastUpdated = 'Just now';
+      tree.updatedAt = nowIso;
+      tree.updatedTs = Date.now();
+      state.lastRuleMessage = null;
       persistSavedTrees(state.trees);
     },
     updateSharedTreeConfig(state, action) {
@@ -894,6 +1009,16 @@ const savedTreesSlice = createSlice({
       const existingById = new Map(state.trees.map((t) => [t.id, t]));
       state.trees = cloudTrees.map((ct) => {
         const prev = existingById.get(ct.id);
+        const allowedIds = Array.isArray(ct.memberIds) ? new Set(ct.memberIds) : null;
+        const prevMembers = (prev?.members || []).filter(
+          (m) => !allowedIds || allowedIds.has(m.id || m.uid)
+        );
+        const mergedMembers =
+          prevMembers.length > (ct.members?.length || 0)
+            ? prevMembers
+            : ct.members?.length > 0
+              ? ct.members
+              : prevMembers;
         // Preserve live decorations/members if already hydrated from subcollections
         return {
           ...ct,
@@ -901,8 +1026,7 @@ const savedTreesSlice = createSlice({
             ct.decorations?.length > 0
               ? ct.decorations
               : prev?.decorations || [],
-          members:
-            ct.members?.length > 0 ? ct.members : prev?.members || [],
+          members: mergedMembers,
         };
       });
     },
@@ -914,6 +1038,18 @@ const savedTreesSlice = createSlice({
         state.trees.unshift(incoming);
       } else {
         const prev = state.trees[idx];
+        const allowedIds = Array.isArray(incoming.memberIds)
+          ? new Set(incoming.memberIds)
+          : null;
+        const prevMembers = (prev?.members || []).filter(
+          (m) => !allowedIds || allowedIds.has(m.id || m.uid)
+        );
+        const mergedMembers =
+          prevMembers.length > (incoming.members?.length || 0)
+            ? prevMembers
+            : incoming.members?.length > 0
+              ? incoming.members
+              : prevMembers;
         state.trees[idx] = {
           ...prev,
           ...incoming,
@@ -921,8 +1057,7 @@ const savedTreesSlice = createSlice({
             incoming.decorations?.length > 0 || prev?.decorations?.length === 0
               ? incoming.decorations || []
               : prev.decorations,
-          members:
-            incoming.members?.length > 0 ? incoming.members : prev.members || [],
+          members: mergedMembers,
         };
       }
     },
@@ -940,12 +1075,35 @@ const savedTreesSlice = createSlice({
       if (!treeId || !Array.isArray(ornaments)) return;
       const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
       if (tree) {
+        const pendingRemovedIds = new Set(
+          Object.values(state.optimisticRemovals || {})
+            .filter((r) => r?.treeId === tree.id || r?.treeId === tree.sharedTreeId)
+            .map((r) => r.decorationId)
+        );
         const byId = new Map();
         ornaments.forEach((o) => {
           const oid = o?.decorationId || o?.id;
-          if (oid) byId.set(oid, { ...o, decorationId: oid, id: oid });
+          if (oid && !pendingRemovedIds.has(oid)) {
+            byId.set(oid, { ...o, decorationId: oid, id: oid });
+          }
+        });
+        // Preserve in-flight optimistic additions so snapshot updates don't cause flicker
+        (tree.decorations || []).forEach((d) => {
+          const did = d?.decorationId || d?.id;
+          if (d?._optimistic && did && !byId.has(did)) {
+            byId.set(did, d);
+          }
         });
         tree.decorations = Array.from(byId.values());
+        Object.values(state.pendingPositionUpdates || {}).forEach((pending) => {
+          if (pending.treeId !== tree.id && pending.treeId !== tree.sharedTreeId) return;
+          const decoration = tree.decorations.find(
+            (item) => (item.decorationId || item.id) === pending.decorationId
+          );
+          if (!decoration) return;
+          if (pending.latestPosition) decoration.position = pending.latestPosition;
+          if (pending.latestRotation) decoration.rotation = pending.latestRotation;
+        });
         tree.contributors = Array.from(
           new Set(tree.decorations.map((d) => d.contributorId).filter(Boolean))
         );
@@ -1042,6 +1200,25 @@ const savedTreesSlice = createSlice({
         const inv = state.pendingInvitations.find((i) => i.id === id);
         if (inv) inv.status = 'declined';
       })
+      .addCase(acceptCloudInvitation.fulfilled, (state, action) => {
+        const { treeId, memberId } = action.payload || {};
+        if (!treeId || !memberId) return;
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        if (!tree) return;
+        if (!Array.isArray(tree.memberIds)) tree.memberIds = [];
+        if (!tree.memberIds.includes(memberId)) tree.memberIds.push(memberId);
+        if (!Array.isArray(tree.members)) tree.members = [];
+        if (!tree.members.some((m) => (m.id || m.uid) === memberId)) {
+          tree.members.push({
+            id: memberId,
+            uid: memberId,
+            name: 'You',
+            role: 'member',
+            joinedAt: new Date().toISOString(),
+          });
+        }
+        tree.isMember = true;
+      })
       .addCase(removeCloudTreeMember.fulfilled, (state, action) => {
         const { treeId, memberUid } = action.payload || {};
         const tree = state.trees.find((t) => t.id === treeId);
@@ -1057,21 +1234,94 @@ const savedTreesSlice = createSlice({
           state.activeSharedTreeId = null;
         }
       })
+      .addCase(submitCloudSharedContribution.pending, (state, action) => {
+        const { treeId, decoration } = action.meta.arg || {};
+        const reqId = action.meta.requestId;
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        if (!tree || !decoration) return;
+        const tempId = decoration.decorationId || decoration.id || `opt-${reqId}`;
+        if (!Array.isArray(tree.decorations)) tree.decorations = [];
+
+        const prevLighting = tree.lighting ? { ...tree.lighting } : null;
+        const prevTopper = tree.topper ? { ...tree.topper } : null;
+
+        state.optimisticAdditions[reqId] = {
+          treeId: tree.id,
+          tempId,
+          prevLighting,
+          prevTopper,
+          catalogId: decoration.catalogId,
+        };
+
+        if (!tree.decorations.some((d) => (d.decorationId || d.id) === tempId)) {
+          tree.decorations.push({
+            ...decoration,
+            decorationId: tempId,
+            id: tempId,
+            _optimistic: true,
+            _requestId: reqId,
+          });
+        }
+        const uid = decoration.contributorId;
+        if (uid) {
+          if (!Array.isArray(tree.contributors)) tree.contributors = [];
+          if (!tree.contributors.includes(uid)) tree.contributors.push(uid);
+        }
+        if (decoration.catalogId === 'lights' && decoration.lightingConfig) {
+          tree.lighting = {
+            ...decoration.lightingConfig,
+            enabled: true,
+            contributorId: uid,
+            contributionId: uid,
+            decorationId: tempId,
+          };
+        } else if (decoration.catalogId === 'topper' && decoration.topperConfig) {
+          tree.topper = {
+            ...decoration.topperConfig,
+            contributorId: uid,
+            contributionId: uid,
+            decorationId: tempId,
+          };
+        }
+        state.lastRuleMessage = null;
+      })
       .addCase(submitCloudSharedContribution.fulfilled, (state, action) => {
         const { treeId, decoration } = action.payload || {};
+        const reqId = action.meta.requestId;
+        const pendingMeta = state.optimisticAdditions[reqId];
+        delete state.optimisticAdditions[reqId];
+
         const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
         if (!tree || !decoration) return;
         const decId = decoration.decorationId || decoration.id;
         if (!Array.isArray(tree.decorations)) tree.decorations = [];
+
+        // Replace optimistic placeholder with authoritative server decoration
+        tree.decorations = tree.decorations.filter(
+          (d) =>
+            d._requestId !== reqId &&
+            (pendingMeta ? (d.decorationId || d.id) !== pendingMeta.tempId : true)
+        );
         if (!tree.decorations.some((d) => (d.decorationId || d.id) === decId)) {
           tree.decorations.push({ ...decoration, decorationId: decId, id: decId });
         }
         const uid = decoration.contributorId;
         if (uid) {
-          if (!Array.isArray(tree.usedContributionUserIds)) tree.usedContributionUserIds = [];
-          if (!tree.usedContributionUserIds.includes(uid)) tree.usedContributionUserIds.push(uid);
           if (!Array.isArray(tree.contributors)) tree.contributors = [];
           if (!tree.contributors.includes(uid)) tree.contributors.push(uid);
+          if (!Array.isArray(tree.contributions)) tree.contributions = [];
+          const existingContrib = tree.contributions.find(
+            (c) => c.participantId === uid || c.contributionId === uid
+          );
+          if (!existingContrib) {
+            tree.contributions.push({
+              id: uid,
+              contributionId: uid,
+              participantId: uid,
+              status: 'editing',
+              createdAt: new Date().toISOString(),
+            });
+          }
         }
         if (decoration.catalogId === 'lights' && decoration.lightingConfig) {
           tree.lighting = {
@@ -1092,15 +1342,98 @@ const savedTreesSlice = createSlice({
         state.lastRuleMessage = null;
       })
       .addCase(submitCloudSharedContribution.rejected, (state, action) => {
+        const reqId = action.meta.requestId;
+        const pendingMeta = state.optimisticAdditions[reqId];
+        delete state.optimisticAdditions[reqId];
+        if (pendingMeta) {
+          const tree = state.trees.find(
+            (t) => t.id === pendingMeta.treeId || t.sharedTreeId === pendingMeta.treeId
+          );
+          if (tree) {
+            tree.decorations = (tree.decorations || []).filter(
+              (d) =>
+                d._requestId !== reqId &&
+                (d.decorationId || d.id) !== pendingMeta.tempId
+            );
+            if (pendingMeta.catalogId === 'lights' && pendingMeta.prevLighting) {
+              tree.lighting = pendingMeta.prevLighting;
+            } else if (pendingMeta.catalogId === 'topper' && pendingMeta.prevTopper) {
+              tree.topper = pendingMeta.prevTopper;
+            }
+          }
+        }
         state.lastRuleMessage = action.payload || 'Could not save your contribution.';
+      })
+      .addCase(updateCloudSharedContribution.pending, (state, action) => {
+        const { treeId, decorationId, updates } = action.meta.arg || {};
+        if (!Array.isArray(updates?.position)) return;
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        const decoration = tree?.decorations?.find(
+          (d) => (d.decorationId || d.id) === decorationId
+        );
+        if (!decoration) return;
+
+        const key = JSON.stringify([treeId, decorationId]);
+        let pending = state.pendingPositionUpdates[key];
+        if (!pending) {
+          pending = {
+            treeId,
+            decorationId,
+            basePosition: Array.isArray(decoration.position)
+              ? [...decoration.position]
+              : decoration.position,
+            baseRotation: Array.isArray(decoration.rotation)
+              ? [...decoration.rotation]
+              : decoration.rotation,
+            requests: [],
+          };
+          state.pendingPositionUpdates[key] = pending;
+        }
+        pending.requests.push(action.meta.requestId);
+        pending.latestRequestId = action.meta.requestId;
+        pending.latestPosition = [...updates.position];
+        if (Array.isArray(updates.rotation)) {
+          pending.latestRotation = [...updates.rotation];
+        }
+        decoration.position = [...updates.position];
+        if (Array.isArray(updates.rotation)) decoration.rotation = [...updates.rotation];
       })
       .addCase(updateCloudSharedContribution.fulfilled, (state, action) => {
         const { treeId, decorationId, updates } = action.payload || {};
         const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
-        if (!tree || !Array.isArray(tree.decorations)) return;
-        const dec = tree.decorations.find((d) => (d.decorationId || d.id) === decorationId);
+        const requestId = action.meta.requestId;
+        const key = JSON.stringify([treeId, decorationId]);
+        const pending = state.pendingPositionUpdates[key];
+        const isLatestPositionRequest = pending?.latestRequestId === requestId;
+        const dec = tree?.decorations?.find(
+          (d) => (d.decorationId || d.id) === decorationId
+        );
         if (dec && updates) {
-          Object.assign(dec, updates);
+          const { position, rotation, ...otherUpdates } = updates;
+          Object.assign(dec, otherUpdates);
+          if (Array.isArray(position) && (!pending || isLatestPositionRequest)) {
+            dec.position = position;
+          } else if (Array.isArray(position) && pending) {
+            pending.basePosition = [...position];
+          }
+          if (Array.isArray(rotation) && (!pending || isLatestPositionRequest)) {
+            dec.rotation = rotation;
+          } else if (Array.isArray(rotation) && pending) {
+            pending.baseRotation = [...rotation];
+          }
+        }
+        if (pending) {
+          pending.requests = pending.requests.filter((id) => id !== requestId);
+          if (pending.requests.length === 0) {
+            delete state.pendingPositionUpdates[key];
+          } else {
+            const latestRequestId = pending.requests[pending.requests.length - 1];
+            pending.latestRequestId = latestRequestId;
+            if (dec) {
+              if (pending.latestPosition) dec.position = pending.latestPosition;
+              if (pending.latestRotation) dec.rotation = pending.latestRotation;
+            }
+          }
         }
         if (updates?.lightingConfig) {
           tree.lighting = { ...(tree.lighting || {}), ...updates.lightingConfig, enabled: true };
@@ -1111,33 +1444,62 @@ const savedTreesSlice = createSlice({
         state.lastRuleMessage = null;
       })
       .addCase(updateCloudSharedContribution.rejected, (state, action) => {
+        const { treeId, decorationId } = action.meta.arg || {};
+        const key = JSON.stringify([treeId, decorationId]);
+        const pending = state.pendingPositionUpdates[key];
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        const dec = tree?.decorations?.find(
+          (d) => (d.decorationId || d.id) === decorationId
+        );
+        if (pending) {
+          pending.requests = pending.requests.filter((id) => id !== action.meta.requestId);
+          if (pending.requests.length === 0) {
+            if (dec) {
+              dec.position = pending.basePosition;
+              if (pending.baseRotation) dec.rotation = pending.baseRotation;
+            }
+            delete state.pendingPositionUpdates[key];
+          } else {
+            pending.latestRequestId = pending.requests[pending.requests.length - 1];
+            if (dec) {
+              dec.position = pending.latestPosition || pending.basePosition;
+              if (pending.latestRotation || pending.baseRotation) {
+                dec.rotation = pending.latestRotation || pending.baseRotation;
+              }
+            }
+          }
+        }
         state.lastRuleMessage = action.payload || 'Could not update your decoration.';
       })
-      .addCase(removeCloudSharedContribution.fulfilled, (state, action) => {
-        const { treeId, decorationId, contributorId } = action.payload || {};
+      .addCase(removeCloudSharedContribution.pending, (state, action) => {
+        const { treeId, decorationId, contributorId } = action.meta.arg || {};
+        const reqId = action.meta.requestId;
         const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
-        if (!tree) return;
+        if (!tree || !decorationId) return;
+
         const removedDec = (tree.decorations || []).find(
-          (d) => (d.decorationId || d.id) === decorationId || d.contributorId === contributorId
+          (d) => (d.decorationId || d.id) === decorationId
         );
-        const existingContrib = Array.isArray(tree.contributions)
-          ? tree.contributions.find((item) => item.participantId === contributorId)
-          : null;
-        const removedCatalogId = removedDec?.catalogId || existingContrib?.catalogId;
+        if (!removedDec) return;
+
+        const removedCatalogId = removedDec?.catalogId || removedDec?.decorationType;
+        state.optimisticRemovals[reqId] = {
+          treeId: tree.id,
+          decorationId,
+          decoration: { ...removedDec },
+          prevLighting: tree.lighting ? { ...tree.lighting } : null,
+          prevTopper: tree.topper ? { ...tree.topper } : null,
+          removedCatalogId,
+        };
 
         tree.decorations = (tree.decorations || []).filter(
-          (d) => (d.decorationId || d.id) !== decorationId && d.contributorId !== contributorId
+          (d) => (d.decorationId || d.id) !== decorationId
         );
-        tree.contributors = (tree.contributors || []).filter((id) => id !== contributorId);
-        // Critical: preserve contributorId in usedContributionUserIds (no slot restoration)
-        if (!Array.isArray(tree.usedContributionUserIds)) {
-          tree.usedContributionUserIds = [];
-        }
-        if (contributorId && !tree.usedContributionUserIds.includes(contributorId)) {
-          tree.usedContributionUserIds.push(contributorId);
-        }
-        if (existingContrib) {
-          existingContrib.status = 'deleted';
+        if (
+          contributorId &&
+          !tree.decorations.some((d) => d.contributorId === contributorId)
+        ) {
+          tree.contributors = (tree.contributors || []).filter((id) => id !== contributorId);
         }
         if (removedCatalogId === 'lights') {
           tree.lighting = {
@@ -1158,8 +1520,75 @@ const savedTreesSlice = createSlice({
         }
         state.lastRuleMessage = null;
       })
+      .addCase(removeCloudSharedContribution.fulfilled, (state, action) => {
+        delete state.optimisticRemovals[action.meta.requestId];
+        const { treeId, decorationId, contributorId } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        if (!tree) return;
+        tree.decorations = (tree.decorations || []).filter(
+          (d) => (d.decorationId || d.id) !== decorationId
+        );
+        if (
+          contributorId &&
+          !tree.decorations.some((d) => d.contributorId === contributorId)
+        ) {
+          tree.contributors = (tree.contributors || []).filter((id) => id !== contributorId);
+        }
+        state.lastRuleMessage = null;
+      })
       .addCase(removeCloudSharedContribution.rejected, (state, action) => {
-        state.lastRuleMessage = action.payload || 'Could not remove your contribution.';
+        const reqId = action.meta.requestId;
+        const snapshot = state.optimisticRemovals[reqId];
+        delete state.optimisticRemovals[reqId];
+        if (snapshot) {
+          const tree = state.trees.find(
+            (t) => t.id === snapshot.treeId || t.sharedTreeId === snapshot.treeId
+          );
+          if (tree) {
+            if (!Array.isArray(tree.decorations)) tree.decorations = [];
+            if (!tree.decorations.some((d) => (d.decorationId || d.id) === snapshot.decorationId)) {
+              tree.decorations.push(snapshot.decoration);
+            }
+            if (
+              snapshot.decoration?.contributorId &&
+              !(tree.contributors || []).includes(snapshot.decoration.contributorId)
+            ) {
+              if (!Array.isArray(tree.contributors)) tree.contributors = [];
+              tree.contributors.push(snapshot.decoration.contributorId);
+            }
+            if (snapshot.removedCatalogId === 'lights' && snapshot.prevLighting) {
+              tree.lighting = snapshot.prevLighting;
+            } else if (snapshot.removedCatalogId === 'topper' && snapshot.prevTopper) {
+              tree.topper = snapshot.prevTopper;
+            }
+          }
+        }
+        state.lastRuleMessage = action.payload || 'Could not remove your decoration.';
+      })
+      .addCase(finishCloudSharedContribution.fulfilled, (state, action) => {
+        const { treeId, contributorId, status, completedAt } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === treeId || t.sharedTreeId === treeId);
+        if (!tree || !contributorId) return;
+        if (!Array.isArray(tree.contributions)) tree.contributions = [];
+        const existing = tree.contributions.find(
+          (c) => c.participantId === contributorId || c.contributionId === contributorId
+        );
+        if (existing) {
+          existing.status = status || 'completed';
+          existing.completedAt = completedAt;
+        } else {
+          tree.contributions.push({
+            id: contributorId,
+            contributionId: contributorId,
+            participantId: contributorId,
+            status: status || 'completed',
+            completedAt,
+          });
+        }
+        state.lastRuleMessage = null;
+      })
+      .addCase(finishCloudSharedContribution.rejected, (state, action) => {
+        state.lastRuleMessage = action.payload || 'Could not finalize your decoration.';
       })
       .addCase(updateCloudSharedTreeConfig.fulfilled, (state, action) => {
         const {
@@ -1204,6 +1633,7 @@ export const {
   addGroupContribution,
   updateOwnContribution,
   removeOwnContribution,
+  finishLocalSharedContribution,
   updateSharedTreeConfig,
   renameSharedTree,
   duplicateSharedTree,

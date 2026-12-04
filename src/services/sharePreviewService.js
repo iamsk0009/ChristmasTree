@@ -88,7 +88,8 @@ function computeTreeAssemblyBox(scene, excludedRoot) {
 
 /**
  * Captures a tightly framed, transparent WebP of only the customized tree assembly
- * (excluding SnowContactGround) without altering the user's live camera or scene.
+ * (excluding SnowContactGround) into an offscreen render target without disturbing
+ * the live canvas or camera.
  */
 export async function captureShareTreeWebP(
   rendererCtx,
@@ -102,27 +103,16 @@ export async function captureShareTreeWebP(
   if (!gl?.domElement || !scene || !camera) return null;
 
   const t0 = performance.now();
-  const srcCanvas = gl.domElement;
-  const srcW = srcCanvas.width || srcCanvas.clientWidth;
-  const srcH = srcCanvas.height || srcCanvas.clientHeight;
+  const canvas = gl.domElement;
+  const srcW = canvas.width || canvas.clientWidth;
+  const srcH = canvas.height || canvas.clientHeight;
   if (!srcW || !srcH) return null;
 
   const snowGround = scene.getObjectByName('snow-contact-ground');
   const prevSnowVisible = snowGround ? snowGround.visible : true;
 
   const hiddenSparkles = [];
-  scene.traverse((obj) => {
-    if (obj.isPoints && obj.visible) {
-      hiddenSparkles.push(obj);
-      obj.visible = false;
-    }
-  });
 
-  if (snowGround) {
-    snowGround.visible = false;
-  }
-
-  try {
     const box = computeTreeAssemblyBox(scene, snowGround);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
@@ -168,7 +158,60 @@ export async function captureShareTreeWebP(
     captureCamera.lookAt(center.x, center.y, center.z);
     captureCamera.updateMatrixWorld(true);
 
-    gl.render(scene, captureCamera);
+    // Keep capture rendering and temporary visibility changes off the live canvas.
+    const captureTarget = new THREE.WebGLRenderTarget(srcW, srcH, {
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    captureTarget.texture.colorSpace = gl.outputColorSpace;
+    const previousRenderTarget = gl.getRenderTarget();
+    const capturePixels = new Uint8Array(srcW * srcH * 4);
+    try {
+      if (snowGround) snowGround.visible = false;
+      scene.traverse((obj) => {
+        if (obj.isPoints && obj.visible) {
+          hiddenSparkles.push([obj, obj.visible]);
+          obj.visible = false;
+        }
+      });
+
+      gl.setRenderTarget(captureTarget);
+      gl.clear(true, true, true);
+      gl.render(scene, captureCamera);
+      gl.readRenderTargetPixels(
+        captureTarget,
+        0,
+        0,
+        srcW,
+        srcH,
+        capturePixels
+      );
+    } finally {
+      gl.setRenderTarget(previousRenderTarget);
+      captureTarget.dispose();
+      if (snowGround) snowGround.visible = prevSnowVisible;
+      for (const [pts, wasVisible] of hiddenSparkles) {
+        pts.visible = wasVisible;
+      }
+    }
+
+    const captureCanvas = document.createElement('canvas');
+    captureCanvas.width = srcW;
+    captureCanvas.height = srcH;
+    const captureContext = captureCanvas.getContext('2d');
+    if (!captureContext) return null;
+    const captureImage = captureContext.createImageData(srcW, srcH);
+    const rowBytes = srcW * 4;
+    for (let y = 0; y < srcH; y += 1) {
+      const sourceStart = (srcH - 1 - y) * rowBytes;
+      captureImage.data.set(
+        capturePixels.subarray(sourceStart, sourceStart + rowBytes),
+        y * rowBytes
+      );
+    }
+    captureContext.putImageData(captureImage, 0, 0);
 
     // Downsample to a fast scan buffer to find exact non-transparent tree pixel bounds
     const scanH = Math.min(480, srcH);
@@ -184,7 +227,7 @@ export async function captureShareTreeWebP(
     let cropH = srcH;
 
     if (scanCtx) {
-      scanCtx.drawImage(srcCanvas, 0, 0, scanW, scanH);
+      scanCtx.drawImage(captureCanvas, 0, 0, scanW, scanH);
       const { data } = scanCtx.getImageData(0, 0, scanW, scanH);
       let minX = scanW;
       let minY = scanH;
@@ -234,7 +277,7 @@ export async function captureShareTreeWebP(
     const drawY = (height - drawH) * 0.5;
 
     ctx.drawImage(
-      srcCanvas,
+      captureCanvas,
       cropX,
       cropY,
       cropW,
@@ -258,16 +301,6 @@ export async function captureShareTreeWebP(
       bytes: blob.size,
       generationMs: Math.round(performance.now() - t0),
     };
-  } finally {
-    if (snowGround) {
-      snowGround.visible = prevSnowVisible;
-    }
-    for (const pts of hiddenSparkles) {
-      pts.visible = true;
-    }
-    // Restore user's live scene render synchronously before browser composite
-    gl.render(scene, camera);
-  }
 }
 
 export async function saveShareTreePreview(previewKey, captureResult) {

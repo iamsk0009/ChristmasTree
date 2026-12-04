@@ -9,13 +9,17 @@ import {
 import {
   Timestamp,
   arrayUnion,
+  collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 
@@ -88,26 +92,47 @@ async function addMemberWithRulesDisabled(treeId, uid, name = 'Friend') {
   });
 }
 
-async function performSparkContribution(db, treeId, uid, catalogId = 'classic-bauble') {
+async function performSparkContribution(
+  db,
+  treeId,
+  uid,
+  catalogId = 'classic-bauble',
+  ornamentId = null
+) {
   const treeRef = doc(db, 'trees', treeId);
   const contribRef = doc(treeRef, 'contributions', uid);
-  const ornamentRef = doc(treeRef, 'ornaments', `orn-${uid}`);
+  const resolvedOrnId =
+    ornamentId || `orn-${uid}-${catalogId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const ornamentRef = doc(treeRef, 'ornaments', resolvedOrnId);
   const typeCountRef = doc(treeRef, 'typeCounts', catalogId);
 
   return runTransaction(db, async (tx) => {
-    const [treeSnap, typeSnap] = await Promise.all([tx.get(treeRef), tx.get(typeCountRef)]);
+    const [treeSnap, contribSnap, typeSnap] = await Promise.all([
+      tx.get(treeRef),
+      tx.get(contribRef),
+      tx.get(typeCountRef),
+    ]);
     const treeData = treeSnap.data();
     const nextCount = typeSnap.exists() ? typeSnap.data().count + 1 : 1;
 
-    tx.set(contribRef, {
-      contributionId: uid,
-      treeId,
-      participantId: uid,
-      ornamentId: ornamentRef.id,
-      catalogId,
-      status: 'active',
-      createdAt: serverTimestamp(),
-    });
+    if (contribSnap.exists()) {
+      tx.update(contribRef, {
+        ornamentId: ornamentRef.id,
+        catalogId,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      tx.set(contribRef, {
+        contributionId: uid,
+        treeId,
+        participantId: uid,
+        ornamentId: ornamentRef.id,
+        catalogId,
+        status: 'editing',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
     tx.set(ornamentRef, {
       id: ornamentRef.id,
       treeId,
@@ -122,12 +147,21 @@ async function performSparkContribution(db, treeId, uid, catalogId = 'classic-ba
     } else {
       tx.set(typeCountRef, { catalogId, count: 1, updatedAt: serverTimestamp() });
     }
-    tx.update(treeRef, {
-      usedContributionUserIds: [...(treeData.usedContributionUserIds || []), uid],
-      contributorIds: [...(treeData.contributorIds || []), uid],
+    const existingContribs = Array.isArray(treeData.contributorIds) ? treeData.contributorIds : [];
+    const nextContribs = existingContribs.includes(uid)
+      ? existingContribs
+      : [...existingContribs, uid];
+    const treePatch = {
+      contributorIds: nextContribs,
       ornamentCount: (treeData.ornamentCount || 0) + 1,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (catalogId === 'lights') {
+      treePatch.lighting = { enabled: true, contributorId: uid, style: 'warm-white' };
+    } else if (catalogId === 'topper') {
+      treePatch.topper = { type: 'golden-star', contributorId: uid, color: '#FACC15' };
+    }
+    tx.update(treeRef, treePatch);
   });
 }
 
@@ -157,34 +191,56 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
     await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a'));
   });
 
-  it('2. Same user cannot contribute twice', async () => {
+  it('2. Participant can add multiple decorations while editing, then Finish Decoration locks permanently (one-way)', async () => {
     const dbA = authedDb('owner-a', 'a@example.com');
-    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a'));
-    await assertFails(performSparkContribution(dbA, 'tree-1', 'owner-a'));
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'classic-bauble', 'orn-a1'));
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'champagne-bauble', 'orn-a2'));
+
+    // Explicit Finish Decoration (one-way transition to completed)
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'trees', 'tree-1', 'contributions', 'owner-a'), {
+        status: 'completed',
+        completedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Cannot revert completed back to editing
+    await assertFails(
+      updateDoc(doc(dbA, 'trees', 'tree-1', 'contributions', 'owner-a'), {
+        status: 'editing',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Cannot add, update, or delete ornaments after completion (even via direct writes)
+    await assertFails(performSparkContribution(dbA, 'tree-1', 'owner-a', 'golden-bell', 'orn-a3'));
+    await assertFails(
+      updateDoc(doc(dbA, 'trees', 'tree-1', 'ornaments', 'orn-a1'), { color: '#00FF00' })
+    );
+    await assertFails(deleteDoc(doc(dbA, 'trees', 'tree-1', 'ornaments', 'orn-a1')));
   });
 
-  it('3. Deleting an ornament does not restore the contribution slot', async () => {
+  it('3. Deleting an ornament while editing restores catalog availability and allows replacing', async () => {
     const dbA = authedDb('owner-a', 'a@example.com');
-    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a'));
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'classic-bauble', 'orn-a1'));
 
     await assertSucceeds(
       runTransaction(dbA, async (tx) => {
         const treeRef = doc(dbA, 'trees', 'tree-1');
-        const contribRef = doc(treeRef, 'contributions', 'owner-a');
-        const ornRef = doc(treeRef, 'ornaments', 'orn-owner-a');
+        const ornRef = doc(treeRef, 'ornaments', 'orn-a1');
         const typeRef = doc(treeRef, 'typeCounts', 'classic-bauble');
         const [treeSnap, typeSnap] = await Promise.all([tx.get(treeRef), tx.get(typeRef)]);
         tx.delete(ornRef);
-        tx.update(contribRef, { status: 'deleted', deletedAt: serverTimestamp() });
         tx.update(typeRef, { count: typeSnap.data().count - 1 });
         tx.update(treeRef, {
-          contributorIds: [],
           ornamentCount: Math.max(0, (treeSnap.data().ornamentCount || 1) - 1),
         });
       })
     );
 
-    await assertFails(performSparkContribution(dbA, 'tree-1', 'owner-a'));
+    // Restored catalog slot allows adding the same type again while still editing
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'classic-bauble', 'orn-a2'));
   });
 
   it('4. Sixth active ornament of the same catalog type is rejected', async () => {
@@ -200,15 +256,18 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
     await assertFails(performSparkContribution(db6, 'tree-1', users[5], 'classic-bauble'));
   });
 
-  it('5. Concurrent contribution requests cannot exceed the per-user or per-type limit', async () => {
-    await addMemberWithRulesDisabled('tree-1', 'u1', 'u1');
-    const db1 = authedDb('u1', 'u1@example.com');
-    const results = await Promise.allSettled([
-      performSparkContribution(db1, 'tree-1', 'u1', 'classic-bauble'),
-      performSparkContribution(db1, 'tree-1', 'u1', 'classic-bauble'),
-    ]);
+  it('5. Concurrent contribution requests cannot exceed the per-type limit', async () => {
+    const users = ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'];
+    for (const u of users) {
+      await addMemberWithRulesDisabled('tree-1', u, u);
+    }
+    const results = await Promise.allSettled(
+      users.map((u) =>
+        performSparkContribution(authedDb(u, `${u}@example.com`), 'tree-1', u, 'classic-bauble')
+      )
+    );
     const fulfilled = results.filter((r) => r.status === 'fulfilled');
-    assert.equal(fulfilled.length, 1);
+    assert.equal(fulfilled.length <= 5, true);
   });
 
   it('6. Unauthenticated users cannot contribute', async () => {
@@ -434,15 +493,23 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
     await assertFails(performSparkContribution(dbB, 'tree-1', 'member-b', 'topper'));
   });
 
-  it('19. Owner cannot bypass 1-contribution limit or directly overwrite shared lighting/topper', async () => {
+  it('19. Owner cannot directly overwrite shared lighting/topper without typeCounts or bypass completed lock', async () => {
     const dbA = authedDb('owner-a', 'a@example.com');
-    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'classic-bauble'));
-    await assertFails(performSparkContribution(dbA, 'tree-1', 'owner-a', 'lights'));
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'classic-bauble', 'orn-a1'));
     await assertFails(
       updateDoc(doc(dbA, 'trees', 'tree-1'), {
         lighting: { enabled: true, style: 'warm-white' },
       })
     );
+    await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'lights', 'orn-a-lights'));
+    await assertSucceeds(
+      updateDoc(doc(dbA, 'trees', 'tree-1', 'contributions', 'owner-a'), {
+        status: 'completed',
+        completedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(performSparkContribution(dbA, 'tree-1', 'owner-a', 'topper', 'orn-a-topper'));
   });
 
   it('20. Gift catalog items enforce 5-per-item independently', async () => {
@@ -584,16 +651,15 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
     });
     await assertSucceeds(batch.commit());
 
-    // Owner still has their 1 contribution slot available
-    await assertSucceeds(performSparkContribution(dbOwner, 'shared-copied-tree', 'owner-1', 'classic-bauble'));
-    // Owner cannot contribute a 2nd item from another category
-    await assertFails(performSparkContribution(dbOwner, 'shared-copied-tree', 'owner-1', 'golden-bell'));
+    // Owner and friend can decorate independently within remaining catalog limits while editing
+    await assertSucceeds(performSparkContribution(dbOwner, 'shared-copied-tree', 'owner-1', 'classic-bauble', 'orn-o1'));
+    await assertSucceeds(performSparkContribution(dbOwner, 'shared-copied-tree', 'owner-1', 'golden-bell', 'orn-o2'));
 
-    // Friend joins and gets 1 contribution slot; initial topper/lights remain protected
+    // Friend joins and can add non-singleton items; initial topper/lights remain protected
     await addMemberWithRulesDisabled('shared-copied-tree', 'friend-2', 'Friend');
     const dbFriend = authedDb('friend-2', 'friend2@example.com');
-    await assertFails(performSparkContribution(dbFriend, 'shared-copied-tree', 'friend-2', 'topper'));
-    await assertSucceeds(performSparkContribution(dbFriend, 'shared-copied-tree', 'friend-2', 'golden-bell'));
+    await assertFails(performSparkContribution(dbFriend, 'shared-copied-tree', 'friend-2', 'topper', 'orn-f-top'));
+    await assertSucceeds(performSparkContribution(dbFriend, 'shared-copied-tree', 'friend-2', 'golden-bell', 'orn-f1'));
   });
 
   it('25. Initial decoration creation rule cannot be used after tree creation', async () => {
@@ -607,6 +673,679 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
         contributorId: null,
         contributionId: null,
       })
+    );
+  });
+
+  it('26. Unrelated verified user cannot create a forged invitation for another private tree', async () => {
+    const strangerDb = authedDb('stranger-1', 'stranger@example.com');
+    await assertFails(
+      setDoc(doc(strangerDb, 'invitations', 'forged-inv-1'), {
+        treeId: 'tree-1',
+        inviterId: 'stranger-1',
+        inviteeEmail: 'stranger@example.com',
+        token: 'tok-forged-1234567890',
+        status: 'pending',
+        expiresAt: Timestamp.fromMillis(Date.now() + 3600 * 1000),
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // Even a regular member cannot forge an invitation if only owner is authorized
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'Member B');
+    const memberDb = authedDb('member-b', 'b@example.com');
+    await assertFails(
+      setDoc(doc(memberDb, 'invitations', 'member-inv-1'), {
+        treeId: 'tree-1',
+        inviterId: 'member-b',
+        inviteeEmail: 'other@example.com',
+        token: 'tok-member-1234567890',
+        status: 'pending',
+        expiresAt: Timestamp.fromMillis(Date.now() + 3600 * 1000),
+        createdAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('27. Authorized owner can create a valid invitation and unrelated user cannot revoke or accept it', async () => {
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    await assertSucceeds(
+      setDoc(doc(dbOwner, 'invitations', 'owner-inv-1'), {
+        treeId: 'tree-1',
+        inviterId: 'owner-a',
+        inviteeEmail: 'friend@example.com',
+        token: 'tok-owner-1234567890',
+        status: 'pending',
+        expiresAt: Timestamp.fromMillis(Date.now() + 3600 * 1000),
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    const wrongDb = authedDb('wrong-user', 'wrong@example.com');
+    await assertFails(
+      updateDoc(doc(wrongDb, 'invitations', 'owner-inv-1'), {
+        status: 'revoked',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(wrongDb, 'invitations', 'owner-inv-1'), {
+        status: 'declined',
+      })
+    );
+  });
+
+  it('28. Share link join, revocation, rotation, and non-owner protection', async () => {
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbFriend1 = authedDb('friend-1', 'f1@example.com');
+    const dbFriend2 = authedDb('friend-2', 'f2@example.com');
+
+    // Active share link allows joining
+    const join1 = writeBatch(dbFriend1);
+    join1.update(doc(dbFriend1, 'trees', 'tree-1'), {
+      memberIds: arrayUnion('friend-1'),
+      lastJoinProof: { type: 'shareLink', id: 'tree-1-share' },
+      updatedAt: serverTimestamp(),
+    });
+    join1.set(doc(dbFriend1, 'trees', 'tree-1', 'members', 'friend-1'), {
+      uid: 'friend-1',
+      id: 'friend-1',
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    await assertSucceeds(join1.commit());
+
+    // Non-owner member cannot revoke or rotate the share link
+    await assertFails(
+      updateDoc(doc(dbFriend1, 'shareLinks', 'tree-1-share'), {
+        active: false,
+      })
+    );
+
+    // Owner revokes current share link
+    const revokeBatch = writeBatch(dbOwner);
+    revokeBatch.update(doc(dbOwner, 'trees', 'tree-1'), {
+      shareLinkEnabled: false,
+      updatedAt: serverTimestamp(),
+    });
+    revokeBatch.update(doc(dbOwner, 'shareLinks', 'tree-1-share'), {
+      active: false,
+      revokedAt: serverTimestamp(),
+    });
+    await assertSucceeds(revokeBatch.commit());
+
+    // Revoked share link fails
+    const joinRevoked = writeBatch(dbFriend2);
+    joinRevoked.update(doc(dbFriend2, 'trees', 'tree-1'), {
+      memberIds: arrayUnion('friend-2'),
+      lastJoinProof: { type: 'shareLink', id: 'tree-1-share' },
+      updatedAt: serverTimestamp(),
+    });
+    joinRevoked.set(doc(dbFriend2, 'trees', 'tree-1', 'members', 'friend-2'), {
+      uid: 'friend-2',
+      id: 'friend-2',
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    await assertFails(joinRevoked.commit());
+
+    // Owner rotates to a new share link
+    const rotateBatch = writeBatch(dbOwner);
+    rotateBatch.set(doc(dbOwner, 'shareLinks', 'tree-1-share-v2'), {
+      token: 'tree-1-share-v2',
+      shareId: 'tree-1-share-v2',
+      treeId: 'tree-1',
+      ownerId: 'owner-a',
+      active: true,
+      createdAt: serverTimestamp(),
+    });
+    rotateBatch.update(doc(dbOwner, 'trees', 'tree-1'), {
+      shareId: 'tree-1-share-v2',
+      shareLinkEnabled: true,
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(rotateBatch.commit());
+
+    // Old share link still fails; new link succeeds
+    const joinOldAfterRotate = writeBatch(dbFriend2);
+    joinOldAfterRotate.update(doc(dbFriend2, 'trees', 'tree-1'), {
+      memberIds: arrayUnion('friend-2'),
+      lastJoinProof: { type: 'shareLink', id: 'tree-1-share' },
+      updatedAt: serverTimestamp(),
+    });
+    joinOldAfterRotate.set(doc(dbFriend2, 'trees', 'tree-1', 'members', 'friend-2'), {
+      uid: 'friend-2',
+      id: 'friend-2',
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    await assertFails(joinOldAfterRotate.commit());
+    const joinV2 = writeBatch(dbFriend2);
+    joinV2.update(doc(dbFriend2, 'trees', 'tree-1'), {
+      memberIds: arrayUnion('friend-2'),
+      lastJoinProof: { type: 'shareLink', id: 'tree-1-share-v2' },
+      updatedAt: serverTimestamp(),
+    });
+    joinV2.set(doc(dbFriend2, 'trees', 'tree-1', 'members', 'friend-2'), {
+      uid: 'friend-2',
+      id: 'friend-2',
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    await assertSucceeds(joinV2.commit());
+  });
+
+  it('29. Ornament updates require active membership & immutable ownership; owner can clean up legacy ornaments', async () => {
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'B');
+    const dbB = authedDb('member-b', 'b@example.com');
+    const dbStranger = authedDb('stranger', 'stranger@example.com');
+
+    await assertSucceeds(performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'orn-member-b'));
+
+    // Active member can update own ornament
+    await assertSucceeds(
+      updateDoc(doc(dbB, 'trees', 'tree-1', 'ornaments', 'orn-member-b'), {
+        color: '#FFD700',
+      })
+    );
+    // Cannot change contributorId
+    await assertFails(
+      updateDoc(doc(dbB, 'trees', 'tree-1', 'ornaments', 'orn-member-b'), {
+        contributorId: 'owner-a',
+      })
+    );
+    // Unrelated user cannot update
+    await assertFails(
+      updateDoc(doc(dbStranger, 'trees', 'tree-1', 'ornaments', 'orn-member-b'), {
+        color: '#000000',
+      })
+    );
+
+    // Remove member-b -> removed member can no longer update their ornament
+    const removeBatch = writeBatch(dbOwner);
+    removeBatch.update(doc(dbOwner, 'trees', 'tree-1'), {
+      memberIds: ['owner-a'],
+      updatedAt: serverTimestamp(),
+    });
+    removeBatch.delete(doc(dbOwner, 'trees', 'tree-1', 'members', 'member-b'));
+    await assertSucceeds(removeBatch.commit());
+
+    await assertFails(
+      updateDoc(doc(dbB, 'trees', 'tree-1', 'ornaments', 'orn-member-b'), {
+        color: '#FFFFFF',
+      })
+    );
+
+    // Owner uses their own contribution slot, then cleans up a legacy ornament without contributorId
+    await assertSucceeds(performSparkContribution(dbOwner, 'tree-1', 'owner-a', 'golden-bell'));
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'trees', 'tree-1', 'ornaments', 'legacy-unowned'), {
+        id: 'legacy-unowned',
+        treeId: 'tree-1',
+        catalogId: 'classic-bauble',
+      });
+    });
+
+    const cleanupBatch = writeBatch(dbOwner);
+    cleanupBatch.delete(doc(dbOwner, 'trees', 'tree-1', 'ornaments', 'legacy-unowned'));
+    cleanupBatch.update(doc(dbOwner, 'trees', 'tree-1'), {
+      usedContributionUserIds: ['member-b', 'owner-a'],
+      contributorIds: ['member-b', 'owner-a'],
+      ornamentCount: 1,
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(cleanupBatch.commit());
+  });
+
+  it('30. Wishes updates and deletion require active membership & protect immutable fields', async () => {
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'B');
+    const dbB = authedDb('member-b', 'b@example.com');
+    const dbStranger = authedDb('stranger', 'stranger@example.com');
+
+    await assertSucceeds(
+      setDoc(doc(dbB, 'trees', 'tree-1', 'wishes', 'wish-b'), {
+        senderId: 'member-b',
+        treeId: 'tree-1',
+        message: 'Merry Christmas to everyone!',
+        revealAt: '2026-12-25T00:00:00',
+        unlockAt: '2026-12-25T00:00:00',
+        status: 'locked',
+      })
+    );
+
+    // Active sender can edit message
+    await assertSucceeds(
+      updateDoc(doc(dbB, 'trees', 'tree-1', 'wishes', 'wish-b'), {
+        message: 'Happy Holidays and Merry Christmas!',
+      })
+    );
+    // Cannot change senderId or status
+    await assertFails(
+      updateDoc(doc(dbB, 'trees', 'tree-1', 'wishes', 'wish-b'), {
+        senderId: 'owner-a',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbB, 'trees', 'tree-1', 'wishes', 'wish-b'), {
+        status: 'unlocked',
+      })
+    );
+    // Unrelated user cannot edit or delete
+    await assertFails(
+      updateDoc(doc(dbStranger, 'trees', 'tree-1', 'wishes', 'wish-b'), {
+        message: 'Tampered wish!',
+      })
+    );
+    await assertFails(deleteDoc(doc(dbStranger, 'trees', 'tree-1', 'wishes', 'wish-b')));
+
+    // Remove member-b -> removed member cannot edit or delete their old wish
+    const removeBatch = writeBatch(dbOwner);
+    removeBatch.update(doc(dbOwner, 'trees', 'tree-1'), {
+      memberIds: ['owner-a'],
+      updatedAt: serverTimestamp(),
+    });
+    removeBatch.delete(doc(dbOwner, 'trees', 'tree-1', 'members', 'member-b'));
+    await assertSucceeds(removeBatch.commit());
+
+    await assertFails(
+      updateDoc(doc(dbB, 'trees', 'tree-1', 'wishes', 'wish-b'), {
+        message: 'Should fail after removal',
+      })
+    );
+    await assertFails(deleteDoc(doc(dbB, 'trees', 'tree-1', 'wishes', 'wish-b')));
+
+    // Owner can moderate/delete wish
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'trees', 'tree-1', 'wishes', 'wish-b')));
+  });
+
+  it('31. Invitation queries scoped by inviterId/inviteeEmail and shareLinks get succeed; unscoped queries fail', async () => {
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbFriend = authedDb('friend-b', 'friend@example.com');
+    const dbStranger = authedDb('stranger', 'stranger@example.com');
+
+    await assertSucceeds(
+      setDoc(doc(dbOwner, 'invitations', 'inv-query-1'), {
+        treeId: 'tree-1',
+        inviterId: 'owner-a',
+        inviteeEmail: 'friend@example.com',
+        token: 'tok-query-1234567890',
+        status: 'pending',
+        expiresAt: Timestamp.fromMillis(Date.now() + 3600 * 1000),
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // Owner scoped query succeeds
+    const ownerSnap = await assertSucceeds(
+      getDocs(query(collection(dbOwner, 'invitations'), where('inviterId', '==', 'owner-a')))
+    );
+    assert.equal(ownerSnap.size, 1);
+
+    // Invitee scoped query succeeds
+    const friendSnap = await assertSucceeds(
+      getDocs(
+        query(
+          collection(dbFriend, 'invitations'),
+          where('inviteeEmail', '==', 'friend@example.com')
+        )
+      )
+    );
+    assert.equal(friendSnap.size, 1);
+
+    // Unscoped treeId or token query is rejected by rules
+    await assertFails(
+      getDocs(query(collection(dbStranger, 'invitations'), where('treeId', '==', 'tree-1')))
+    );
+    await assertFails(
+      getDocs(
+        query(
+          collection(dbStranger, 'invitations'),
+          where('token', '==', 'tok-query-1234567890')
+        )
+      )
+    );
+
+    // shareLinks get succeeds for verified user, list is denied
+    await assertSucceeds(getDoc(doc(dbFriend, 'shareLinks', 'tree-1-share')));
+    await assertFails(getDocs(collection(dbFriend, 'shareLinks')));
+  });
+
+  it('32. Shared tree deletion via deleting flag cleans up all subcollections, shareLinks, and invitations while blocking non-owners', async () => {
+    await seedPrivateSharedTree('tree-1', 'owner-a');
+    await addMemberWithRulesDisabled('tree-1', 'friend-b', 'Friend B');
+    const dbOwner = authedDb('owner-a', 'owner@example.com');
+    const dbFriend = authedDb('friend-b', 'friend@example.com');
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await setDoc(doc(adminDb, 'trees', 'tree-1', 'ornaments', 'orn-friend'), {
+        id: 'orn-friend',
+        treeId: 'tree-1',
+        catalogId: 'classic-bauble',
+        contributorId: 'friend-b',
+        contributionId: 'friend-b',
+      });
+      await setDoc(doc(adminDb, 'trees', 'tree-1', 'contributions', 'friend-b'), {
+        contributionId: 'friend-b',
+        participantId: 'friend-b',
+        treeId: 'tree-1',
+        ornamentId: 'orn-friend',
+        catalogId: 'classic-bauble',
+        status: 'active',
+      });
+      await setDoc(doc(adminDb, 'trees', 'tree-1', 'typeCounts', 'classic-bauble'), {
+        catalogId: 'classic-bauble',
+        count: 1,
+      });
+      await setDoc(doc(adminDb, 'trees', 'tree-1', 'wishes', 'wish-friend'), {
+        senderId: 'friend-b',
+        treeId: 'tree-1',
+        message: 'Merry Christmas!',
+        revealAt: '2026-12-25T00:00:00',
+        unlockAt: '2026-12-25T00:00:00',
+      });
+      await setDoc(doc(adminDb, 'invitations', 'inv-del-1'), {
+        treeId: 'tree-1',
+        inviterId: 'owner-a',
+        inviteeEmail: 'friend@example.com',
+        status: 'accepted',
+      });
+    });
+
+    // Non-owner cannot mark tree deleting or delete subcollections
+    await assertFails(
+      updateDoc(doc(dbFriend, 'trees', 'tree-1'), {
+        deleting: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(deleteDoc(doc(dbFriend, 'trees', 'tree-1', 'contributions', 'friend-b')));
+
+    // Owner marks deleting: true (one-way)
+    await assertSucceeds(
+      updateDoc(doc(dbOwner, 'trees', 'tree-1'), {
+        deleting: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Owner cannot revert deleting back to false
+    await assertFails(
+      updateDoc(doc(dbOwner, 'trees', 'tree-1'), {
+        deleting: false,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Friends cannot create new wishes while tree is deleting
+    await assertFails(
+      setDoc(doc(dbFriend, 'trees', 'tree-1', 'wishes', 'wish-new'), {
+        senderId: 'friend-b',
+        treeId: 'tree-1',
+        message: 'Should fail while deleting',
+        revealAt: '2026-12-25T00:00:00',
+        unlockAt: '2026-12-25T00:00:00',
+      })
+    );
+
+    // Owner deletes all subcollections, shareLink, invitation, and finally tree doc
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'trees', 'tree-1', 'ornaments', 'orn-friend')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'trees', 'tree-1', 'members', 'owner-a')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'trees', 'tree-1', 'members', 'friend-b')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'trees', 'tree-1', 'wishes', 'wish-friend')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'trees', 'tree-1', 'contributions', 'friend-b')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'trees', 'tree-1', 'typeCounts', 'classic-bauble')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'invitations', 'inv-del-1')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'shareLinks', 'tree-1-share')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'trees', 'tree-1')));
+  });
+
+  it('33. Removed member loses all write/delete/private-read permissions while contribution history stays intact', async () => {
+    await seedPrivateSharedTree('tree-1', 'owner-a');
+    await addMemberWithRulesDisabled('tree-1', 'friend-b', 'Friend B');
+    const dbOwner = authedDb('owner-a', 'owner@example.com');
+    const dbFriend = authedDb('friend-b', 'friend@example.com');
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore();
+      await updateDoc(doc(adminDb, 'trees', 'tree-1'), {
+        contributorIds: ['friend-b'],
+        usedContributionUserIds: ['friend-b'],
+        ornamentCount: 1,
+      });
+      await setDoc(doc(adminDb, 'trees', 'tree-1', 'ornaments', 'orn-b'), {
+        id: 'orn-b',
+        treeId: 'tree-1',
+        catalogId: 'classic-bauble',
+        contributorId: 'friend-b',
+        contributionId: 'friend-b',
+      });
+      await setDoc(doc(adminDb, 'trees', 'tree-1', 'contributions', 'friend-b'), {
+        contributionId: 'friend-b',
+        participantId: 'friend-b',
+        treeId: 'tree-1',
+        ornamentId: 'orn-b',
+        catalogId: 'classic-bauble',
+        status: 'active',
+      });
+      await setDoc(doc(adminDb, 'trees', 'tree-1', 'wishes', 'wish-b'), {
+        senderId: 'friend-b',
+        treeId: 'tree-1',
+        message: 'My wish before removal',
+        revealAt: '2026-12-25T00:00:00',
+        unlockAt: '2026-12-25T00:00:00',
+      });
+    });
+
+    // Owner removes friend-b in a batch (memberIds + members/friend-b), leaving usedContributionUserIds intact
+    const removeBatch = writeBatch(dbOwner);
+    removeBatch.update(doc(dbOwner, 'trees', 'tree-1'), {
+      memberIds: ['owner-a'],
+      updatedAt: serverTimestamp(),
+    });
+    removeBatch.delete(doc(dbOwner, 'trees', 'tree-1', 'members', 'friend-b'));
+    await assertSucceeds(removeBatch.commit());
+
+    // Removed member cannot read private tree, update ornaments, delete their ornament/contribution, or touch wishes
+    await assertFails(getDoc(doc(dbFriend, 'trees', 'tree-1')));
+    await assertFails(
+      updateDoc(doc(dbFriend, 'trees', 'tree-1', 'ornaments', 'orn-b'), {
+        color: '#00FF00',
+      })
+    );
+    await assertFails(deleteDoc(doc(dbFriend, 'trees', 'tree-1', 'ornaments', 'orn-b')));
+    await assertFails(
+      updateDoc(doc(dbFriend, 'trees', 'tree-1', 'contributions', 'friend-b'), {
+        status: 'completed',
+        completedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(getDoc(doc(dbFriend, 'trees', 'tree-1', 'wishes', 'wish-b')));
+    await assertFails(deleteDoc(doc(dbFriend, 'trees', 'tree-1', 'wishes', 'wish-b')));
+
+    // Contribution history remains recorded
+    const treeSnap = await assertSucceeds(getDoc(doc(dbOwner, 'trees', 'tree-1')));
+    assert.deepEqual(treeSnap.data().usedContributionUserIds, ['friend-b']);
+  });
+
+  it('34. Prevent duplicate joining: first join succeeds once, second join fails, two friends join independently, stranger blocked', async () => {
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbFriendB = authedDb('friend-b', 'friendb@example.com');
+    const dbFriendC = authedDb('friend-c', 'friendc@example.com');
+    const dbStranger = authedDb('stranger', 'stranger@example.com');
+
+    await assertSucceeds(
+      setDoc(doc(dbOwner, 'invitations', 'inv-dup-b'), {
+        treeId: 'tree-1',
+        inviterId: 'owner-a',
+        inviteeEmail: 'friendb@example.com',
+        token: 'tok-dup-b-123456',
+        status: 'pending',
+        expiresAt: Timestamp.fromMillis(Date.now() + 3600 * 1000),
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(dbOwner, 'invitations', 'inv-dup-c'), {
+        treeId: 'tree-1',
+        inviterId: 'owner-a',
+        inviteeEmail: 'friendc@example.com',
+        token: 'tok-dup-c-123456',
+        status: 'pending',
+        expiresAt: Timestamp.fromMillis(Date.now() + 3600 * 1000),
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // First join by friend-b succeeds
+    const joinB1 = writeBatch(dbFriendB);
+    joinB1.update(doc(dbFriendB, 'trees', 'tree-1'), {
+      memberIds: ['owner-a', 'friend-b'],
+      lastJoinProof: { type: 'invite', id: 'inv-dup-b' },
+      updatedAt: serverTimestamp(),
+    });
+    joinB1.update(doc(dbFriendB, 'invitations', 'inv-dup-b'), {
+      status: 'accepted',
+      acceptedBy: 'friend-b',
+      acceptedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    joinB1.set(doc(dbFriendB, 'trees', 'tree-1', 'members', 'friend-b'), {
+      uid: 'friend-b',
+      id: 'friend-b',
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    await assertSucceeds(joinB1.commit());
+
+    // Second join attempt by friend-b (via invite or shareLink) is rejected
+    const joinB2 = writeBatch(dbFriendB);
+    joinB2.update(doc(dbFriendB, 'trees', 'tree-1'), {
+      memberIds: ['owner-a', 'friend-b'],
+      lastJoinProof: { type: 'shareLink', id: 'tree-1-share' },
+      updatedAt: serverTimestamp(),
+    });
+    joinB2.set(doc(dbFriendB, 'trees', 'tree-1', 'members', 'friend-b'), {
+      uid: 'friend-b',
+      id: 'friend-b',
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    await assertFails(joinB2.commit());
+
+    // Second invited friend (friend-c) can join independently
+    const joinC = writeBatch(dbFriendC);
+    joinC.update(doc(dbFriendC, 'trees', 'tree-1'), {
+      memberIds: ['owner-a', 'friend-b', 'friend-c'],
+      lastJoinProof: { type: 'invite', id: 'inv-dup-c' },
+      updatedAt: serverTimestamp(),
+    });
+    joinC.update(doc(dbFriendC, 'invitations', 'inv-dup-c'), {
+      status: 'accepted',
+      acceptedBy: 'friend-c',
+      acceptedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    joinC.set(doc(dbFriendC, 'trees', 'tree-1', 'members', 'friend-c'), {
+      uid: 'friend-c',
+      id: 'friend-c',
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    await assertSucceeds(joinC.commit());
+
+    // Unauthorized stranger cannot join private tree using friend-b's invite
+    await assertFails(
+      updateDoc(doc(dbStranger, 'trees', 'tree-1'), {
+        memberIds: ['owner-a', 'friend-b', 'friend-c', 'stranger'],
+        lastJoinProof: { type: 'invite', id: 'inv-dup-b' },
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const finalSnap = await assertSucceeds(getDoc(doc(dbOwner, 'trees', 'tree-1')));
+    assert.deepEqual(finalSnap.data().memberIds, ['owner-a', 'friend-b', 'friend-c']);
+  });
+
+  it('35. Joined friend can add Frosty Snowman, add another ornament, delete & replace, then lock; stranger blocked', async () => {
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbFriend = authedDb('friend-b', 'friendb@example.com');
+    const dbStranger = authedDb('stranger', 'stranger@example.com');
+
+    await assertSucceeds(
+      setDoc(doc(dbOwner, 'invitations', 'inv-flow-b'), {
+        treeId: 'tree-1',
+        inviterId: 'owner-a',
+        inviteeEmail: 'friendb@example.com',
+        token: 'tok-flow-b-123456',
+        status: 'pending',
+        expiresAt: Timestamp.fromMillis(Date.now() + 3600 * 1000),
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // 1. Friend joins once
+    const joinBatch = writeBatch(dbFriend);
+    joinBatch.update(doc(dbFriend, 'trees', 'tree-1'), {
+      memberIds: ['owner-a', 'friend-b'],
+      lastJoinProof: { type: 'invite', id: 'inv-flow-b' },
+      updatedAt: serverTimestamp(),
+    });
+    joinBatch.update(doc(dbFriend, 'invitations', 'inv-flow-b'), {
+      status: 'accepted',
+      acceptedBy: 'friend-b',
+      acceptedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    joinBatch.set(doc(dbFriend, 'trees', 'tree-1', 'members', 'friend-b'), {
+      uid: 'friend-b',
+      id: 'friend-b',
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    await assertSucceeds(joinBatch.commit());
+
+    // 2. Friend adds Frosty Snowman and another decoration without re-joining
+    await assertSucceeds(
+      performSparkContribution(dbFriend, 'tree-1', 'friend-b', 'frosty-snowman', 'orn-f-snow')
+    );
+    await assertSucceeds(
+      performSparkContribution(dbFriend, 'tree-1', 'friend-b', 'classic-bauble', 'orn-f-bauble')
+    );
+
+    // 3. Friend deletes Frosty Snowman and replaces it while editing
+    await assertSucceeds(
+      runTransaction(dbFriend, async (tx) => {
+        const treeRef = doc(dbFriend, 'trees', 'tree-1');
+        const ornRef = doc(treeRef, 'ornaments', 'orn-f-snow');
+        const typeRef = doc(treeRef, 'typeCounts', 'frosty-snowman');
+        const [treeSnap, typeSnap] = await Promise.all([tx.get(treeRef), tx.get(typeRef)]);
+        tx.delete(ornRef);
+        tx.update(typeRef, { count: typeSnap.data().count - 1 });
+        tx.update(treeRef, {
+          ornamentCount: Math.max(0, (treeSnap.data().ornamentCount || 1) - 1),
+        });
+      })
+    );
+    await assertSucceeds(
+      performSparkContribution(dbFriend, 'tree-1', 'friend-b', 'frosty-snowman', 'orn-f-snow-2')
+    );
+
+    // 4. Friend finishes decoration and is locked
+    await assertSucceeds(
+      updateDoc(doc(dbFriend, 'trees', 'tree-1', 'contributions', 'friend-b'), {
+        status: 'completed',
+        completedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      performSparkContribution(dbFriend, 'tree-1', 'friend-b', 'golden-bell', 'orn-f-bell')
+    );
+
+    // 5. Uninvited stranger cannot decorate
+    await assertFails(
+      performSparkContribution(dbStranger, 'tree-1', 'stranger', 'classic-bauble', 'orn-s1')
     );
   });
 });

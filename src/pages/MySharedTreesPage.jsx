@@ -802,24 +802,36 @@ export default function MySharedTreesPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
+                  const target = deleteTarget;
+                  if (!target) return;
                   if (useCloudShared) {
-                    dispatch(
-                      deleteCloudSharedTree({
-                        id: deleteTarget.id,
-                        actorId: currentUserId,
-                      })
-                    );
+                    try {
+                      await dispatch(
+                        deleteCloudSharedTree({
+                          id: target.id,
+                          actorId: currentUserId,
+                        })
+                      ).unwrap();
+                      showToast(`Deleted "${target.groupName}"`);
+                      setDeleteTarget(null);
+                    } catch (err) {
+                      showToast(
+                        typeof err === 'string'
+                          ? err
+                          : err?.message || 'Could not delete shared tree. Please retry.'
+                      );
+                    }
                   } else {
                     dispatch(
                       deleteSharedTree({
-                        id: deleteTarget.id,
+                        id: target.id,
                         actorId: currentUserId,
                       })
                     );
+                    showToast(`Deleted "${target.groupName}"`);
+                    setDeleteTarget(null);
                   }
-                  showToast(`Deleted "${deleteTarget.groupName}"`);
-                  setDeleteTarget(null);
                 }}
                 className="rounded-full bg-rose-500 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-400"
               >

@@ -11,7 +11,13 @@ import {
   setActiveSection,
   setActiveStep,
 } from '../features/configurator/configuratorSlice';
-import { applyTreeStylePreset } from '../features/tree/treeSlice';
+import {
+  TREE_STYLE_PRESETS,
+  applyTreeStylePreset,
+  resetTreeAll,
+} from '../features/tree/treeSlice';
+import { resetOrnamentsAll } from '../features/ornaments/ornamentSlice';
+import { resetTopperAll } from '../features/topper/topperSlice';
 import { setEnvironmentPreset } from '../features/environment/environmentSlice';
 import { selectCurrentUser } from '../features/auth/authSlice';
 import {
@@ -32,9 +38,6 @@ export default function SelectTreePage() {
   const selectedTreeId = useAppSelector(selectSelectedTreeId);
   const selectedThemeId = useAppSelector(selectSelectedThemeId);
   const authUser = useAppSelector(selectCurrentUser);
-  const treeState = useAppSelector((s) => s.tree);
-  const topperState = useAppSelector((s) => s.topper);
-  const ornamentsState = useAppSelector((s) => s.ornaments);
   const [validationMsg, setValidationMsg] = useState('');
   const [isCreatingCloud, setIsCreatingCloud] = useState(false);
   const pendingCloudIdRef = useRef(null);
@@ -98,10 +101,54 @@ export default function SelectTreePage() {
       return;
     }
 
+    dispatch(resetOrnamentsAll());
+    dispatch(resetTopperAll());
+    dispatch(resetTreeAll());
     dispatch(applyTreeStylePreset(selectedTree.id));
     dispatch(setEnvironmentPreset(selectedTheme.id));
     dispatch(setActiveSection('tree'));
     dispatch(setActiveStep(1));
+
+    const stylePreset =
+      TREE_STYLE_PRESETS[selectedTree.id] || TREE_STYLE_PRESETS['classic-tree'];
+    const freshTreePayload = {
+      type: 'classic',
+      styleId: selectedTree.id,
+      color: stylePreset.color,
+      colorModified: Boolean(stylePreset.colorModified),
+      trunkColor: stylePreset.trunkColor,
+      trunkColorModified: Boolean(stylePreset.trunkColorModified),
+      scale: 1,
+      widthScale: stylePreset.widthScale ?? 1,
+      frostAmount: stylePreset.frostAmount ?? 0,
+      branchDensity: 1,
+      showTrunk: true,
+      rotationY: 0,
+    };
+    const freshOrnamentsPayload = {
+      items: [],
+      lights: {
+        enabled: false,
+        style: 'warm-white',
+        customColor: '#FFF3D6',
+        useCustomColor: false,
+        brightness: 1.0,
+        glowIntensity: 1.35,
+        density: 0.75,
+      },
+    };
+    const freshTopperPayload = {
+      type: 'none',
+      color: '#FACC15',
+      colorModified: false,
+      scale: 1,
+      rotationY: 0,
+      glowIntensity: 1.2,
+    };
+    const freshEnvPayload = {
+      preset: selectedTheme.id,
+      snowfallEnabled: false,
+    };
 
     const canCreateCloud = Boolean(
       isFirebaseConfigured &&
@@ -122,10 +169,10 @@ export default function SelectTreePage() {
             uid: authUser.id,
             ownerName: authUser.name,
             treeName: selectedTree.name,
-            tree: { ...treeState, styleId: selectedTree.id },
-            ornaments: ornamentsState,
-            topper: topperState,
-            environment: { preset: selectedTheme.id, snowfallEnabled: false },
+            tree: freshTreePayload,
+            ornaments: freshOrnamentsPayload,
+            topper: freshTopperPayload,
+            environment: freshEnvPayload,
           })
         ).unwrap();
         pendingCloudIdRef.current = null;

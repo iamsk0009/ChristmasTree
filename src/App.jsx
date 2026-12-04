@@ -116,12 +116,12 @@ export default function App() {
       }
     );
 
-    getUserInvitations(currentUser.id, currentUser.email)
+    getUserInvitations(currentUser.id, currentUser.email, { includeReceived: false })
       .then((invites) => {
         dispatch(mergeCloudInvitations(invites));
       })
       .catch(() => {
-        // Ignore initial invitation fetch errors
+        // Ignore initial sent invitation fetch errors
       });
 
     return () => {

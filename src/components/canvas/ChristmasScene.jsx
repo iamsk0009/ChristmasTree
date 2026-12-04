@@ -1,4 +1,4 @@
-import { Component, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, Sparkles } from '@react-three/drei';
 import ChristmasTree from './ChristmasTree';
@@ -33,6 +33,8 @@ const DEFAULT_CAMERA_POSITION = [0, 2.15, 6.45];
 const DEFAULT_CAMERA_TARGET = [0, 1.68, 0];
 const MOBILE_PORTRAIT_CAMERA_POSITION = [0, 2.0, 7.85];
 const MOBILE_PORTRAIT_CAMERA_TARGET = [0, 1.56, 0];
+const TREE_ZOOM_MIN = 0.5;
+const TREE_ZOOM_MAX = 2.1;
 
 function getResponsiveCameraConfig(width, height) {
   const safeHeight = Math.max(1, height || 1);
@@ -423,6 +425,38 @@ export default function ChristmasScene({
     typeof document !== 'undefined' ? document.visibilityState !== 'hidden' : true
   );
   const [isDraggingOrnament, setIsDraggingOrnament] = useState(false);
+  const [treeViewZoom, setTreeViewZoom] = useState(1);
+  const treeViewZoomRef = useRef(1);
+  const isDraggingOrnamentRef = useRef(false);
+  const zoomPointerPositionsRef = useRef(new Map());
+  const pinchZoomRef = useRef(null);
+  const zoomScope = sharedTree?.id || sharedTree?.sharedTreeId || 'personal';
+
+  const applyTreeViewZoom = useCallback((nextZoom) => {
+    const zoom = Math.max(TREE_ZOOM_MIN, Math.min(TREE_ZOOM_MAX, nextZoom));
+    treeViewZoomRef.current = zoom;
+    setTreeViewZoom(zoom);
+  }, []);
+
+  const handleTreeZoomWheel = useCallback((e) => {
+    if (isDraggingOrnamentRef.current || !Number.isFinite(e.deltaY) || e.deltaY === 0) {
+      return;
+    }
+    e.preventDefault();
+    const delta =
+      e.deltaY *
+      (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1);
+    applyTreeViewZoom(
+      treeViewZoomRef.current * Math.pow(0.95, (delta * 0.85) / 100)
+    );
+  }, [applyTreeViewZoom]);
+
+  useEffect(() => {
+    treeViewZoomRef.current = 1;
+    setTreeViewZoom(1);
+    pinchZoomRef.current = null;
+    zoomPointerPositionsRef.current.clear();
+  }, [zoomScope]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -431,7 +465,6 @@ export default function ChristmasScene({
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
-  const isDraggingOrnamentRef = useRef(false);
   const isDraggingTreeRef = useRef(false);
   const autoRotateResumeAtRef = useRef(0);
   const treeDragRef = useRef(null);
@@ -445,12 +478,25 @@ export default function ChristmasScene({
   const rotationRef = useRef(activeRotationY);
   const canRotateShared =
     !sharedTree ||
+    !readOnly ||
     Boolean(currentActorId && sharedTree.ownerId === currentActorId) ||
     Boolean(onReadOnlyRotate);
   const onReadOnlyRotateRef = useRef(onReadOnlyRotate);
   useEffect(() => {
     onReadOnlyRotateRef.current = onReadOnlyRotate;
   }, [onReadOnlyRotate]);
+  const latestCommitContextRef = useRef({
+    currentActorId,
+    sharedOwnerId: sharedTree?.ownerId || null,
+    useCloudShared,
+  });
+  useEffect(() => {
+    latestCommitContextRef.current = {
+      currentActorId,
+      sharedOwnerId: sharedTree?.ownerId || null,
+      useCloudShared,
+    };
+  }, [currentActorId, sharedTree?.ownerId, useCloudShared]);
   const themeCfg = THEME_LIGHTING[preset] || THEME_LIGHTING['classic-red'];
 
   useEffect(() => {
@@ -458,26 +504,65 @@ export default function ChristmasScene({
   }, [isDraggingOrnament]);
 
   useEffect(() => {
-    rotationRef.current = activeRotationY;
+    if (!isDraggingTreeRef.current) {
+      rotationRef.current = activeRotationY;
+    }
   }, [activeRotationY]);
+
+  const handleFrontRotationSettled = (targetRot) => {
+    rotationRef.current = targetRot;
+    if (readOnly && onReadOnlyRotateRef.current) {
+      onReadOnlyRotateRef.current(targetRot);
+      return;
+    }
+    const {
+      currentActorId: actorId,
+      sharedOwnerId,
+      useCloudShared: cloudShared,
+    } = latestCommitContextRef.current;
+    if (sharedTree) {
+      if (sharedTree.id && actorId && sharedOwnerId === actorId) {
+        const payload = {
+          sharedTreeId: sharedTree.id,
+          actorId,
+          treeConfiguration: {
+            ...(sharedTree.treeConfiguration || {}),
+            rotationY: targetRot,
+          },
+        };
+        if (cloudShared) {
+          dispatch(updateCloudSharedTreeConfig(payload));
+        } else {
+          dispatch(updateSharedTreeConfig(payload));
+        }
+      }
+    } else {
+      dispatch(setTreeRotation(targetRot));
+    }
+  };
 
   useEffect(() => {
     const commitRotation = (drag) => {
       if (!drag || !drag.hasMoved) return;
       const nextRot = drag.currentRotation;
+      const {
+        currentActorId: actorId,
+        sharedOwnerId,
+        useCloudShared: cloudShared,
+      } = latestCommitContextRef.current;
       if (drag.isReadOnlyVisitor) {
         onReadOnlyRotateRef.current?.(nextRot);
       } else if (drag.isShared) {
-        if (drag.sharedTreeId && currentActorId && sharedTree?.ownerId === currentActorId) {
+        if (drag.sharedTreeId && actorId && sharedOwnerId === actorId) {
           const payload = {
             sharedTreeId: drag.sharedTreeId,
-            actorId: currentActorId,
+            actorId,
             treeConfiguration: {
               ...(drag.sharedTreeConfig || {}),
               rotationY: nextRot,
             },
           };
-          if (useCloudShared) {
+          if (cloudShared) {
             dispatch(updateCloudSharedTreeConfig(payload));
           } else {
             dispatch(updateSharedTreeConfig(payload));
@@ -489,14 +574,51 @@ export default function ChristmasScene({
       }
     };
 
-    const handlePointerMove = (e) => {
+    const handlePointerEnd = (e) => {
+      zoomPointerPositionsRef.current.delete(e.pointerId);
+      if (zoomPointerPositionsRef.current.size < 2) {
+        pinchZoomRef.current = null;
+      }
+      activePointersRef.current.delete(e.pointerId);
       const drag = treeDragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
+      isDraggingTreeRef.current = false;
+      if (drag.hasMoved) {
+        autoRotateResumeAtRef.current = performance.now() + 1500;
+      }
+      commitRotation(drag);
+      treeDragRef.current = null;
+    };
+
+    const handlePointerMove = (e) => {
+      const zoomPointer = zoomPointerPositionsRef.current.get(e.pointerId);
+      if (zoomPointer) {
+        zoomPointer.x = e.clientX;
+        zoomPointer.y = e.clientY;
+        const pinch = pinchZoomRef.current;
+        if (pinch && zoomPointerPositionsRef.current.size >= 2) {
+          const [first, second] = [...zoomPointerPositionsRef.current.values()];
+          const distance = Math.hypot(first.x - second.x, first.y - second.y);
+          if (pinch.distance > 0) {
+            applyTreeViewZoom(pinch.zoom * (distance / pinch.distance));
+          }
+          return;
+        }
+      }
+
+      const drag = treeDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+
+      if (e.pointerType === 'mouse' && e.buttons === 0) {
+        handlePointerEnd(e);
+        return;
+      }
 
       if (isDraggingOrnamentRef.current) {
         if (drag.hasMoved && !drag.isShared) {
           dispatch(commitHistoryTransaction());
         }
+        isDraggingTreeRef.current = false;
         treeDragRef.current = null;
         return;
       }
@@ -526,43 +648,64 @@ export default function ChristmasScene({
       rotationRef.current = nextRot;
     };
 
-    const handlePointerEnd = (e) => {
-      activePointersRef.current.delete(e.pointerId);
-      const drag = treeDragRef.current;
-      if (!drag || e.pointerId !== drag.pointerId) return;
+    const handleWindowBlur = () => {
+      activePointersRef.current.clear();
+      zoomPointerPositionsRef.current.clear();
+      pinchZoomRef.current = null;
       isDraggingTreeRef.current = false;
-      if (drag.hasMoved) {
-        autoRotateResumeAtRef.current = performance.now() + 1500;
+      if (treeDragRef.current) {
+        commitRotation(treeDragRef.current);
+        treeDragRef.current = null;
       }
-      commitRotation(drag);
-      treeDragRef.current = null;
     };
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerEnd);
     window.addEventListener('pointercancel', handlePointerEnd);
+    window.addEventListener('blur', handleWindowBlur);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerEnd);
       window.removeEventListener('pointercancel', handlePointerEnd);
+      window.removeEventListener('blur', handleWindowBlur);
+      isDraggingTreeRef.current = false;
+      zoomPointerPositionsRef.current.clear();
+      pinchZoomRef.current = null;
       if (treeDragRef.current?.hasMoved && !treeDragRef.current.isShared) {
         dispatch(commitHistoryTransaction());
       }
       treeDragRef.current = null;
       activePointersRef.current.clear();
     };
-  }, [dispatch]);
+  }, [applyTreeViewZoom, dispatch]);
 
   const handleCanvasPointerDown = (e) => {
+    if (e.pointerType === 'touch') {
+      zoomPointerPositionsRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+      });
+      if (zoomPointerPositionsRef.current.size >= 2) {
+        const [first, second] = [...zoomPointerPositionsRef.current.values()];
+        pinchZoomRef.current = {
+          distance: Math.hypot(first.x - second.x, first.y - second.y),
+          zoom: treeViewZoomRef.current,
+        };
+      }
+    }
+    if (e.pointerType === 'mouse') {
+      activePointersRef.current.clear();
+      if (e.button !== 0) return;
+    }
     activePointersRef.current.add(e.pointerId);
     if (activePointersRef.current.size > 1) {
       if (treeDragRef.current?.hasMoved && !treeDragRef.current.isShared) {
         dispatch(commitHistoryTransaction());
       }
+      isDraggingTreeRef.current = false;
       treeDragRef.current = null;
       return;
     }
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const isVisitorRotate = readOnly && Boolean(onReadOnlyRotateRef.current);
     if ((readOnly && !isVisitorRotate) || isDraggingOrnamentRef.current || !canRotateShared) return;
 
@@ -581,6 +724,7 @@ export default function ChristmasScene({
 
   return (
     <div
+      onWheel={handleTreeZoomWheel}
       className={`relative h-full w-full overflow-hidden ${
         studioInspection ? 'bg-[#D9D5CC]' : 'bg-[#061522]'
       }`}
@@ -652,6 +796,7 @@ export default function ChristmasScene({
           <Suspense fallback={null}>
             <ChristmasTree
               onLoaded={onReady}
+              viewZoomScale={treeViewZoom}
               sharedTree={sharedTree}
               selectedSharedDecorationId={selectedSharedDecorationId}
               onSelectSharedDecoration={onSelectSharedDecoration}
@@ -664,6 +809,7 @@ export default function ChristmasScene({
               autoRotate={autoRotate}
               isDraggingTreeRef={isDraggingTreeRef}
               autoRotateResumeAtRef={autoRotateResumeAtRef}
+              onRotationSettled={handleFrontRotationSettled}
               cameraAction={cameraAction}
               readOnly={readOnly}
             />
@@ -691,7 +837,7 @@ export default function ChristmasScene({
           enabled={!isDraggingOrnament}
           enableRotate={false}
           enablePan={false}
-          enableZoom={!isDraggingOrnament}
+          enableZoom={false}
           zoomSpeed={0.85}
           enableDamping
           dampingFactor={0.06}

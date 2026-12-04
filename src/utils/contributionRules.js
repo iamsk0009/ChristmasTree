@@ -1,9 +1,10 @@
 /**
  * Shared ornament, gift, lights, and topper contribution rules for shared trees.
  *
- * Rule A: Every participant (owner or friend) gets 1 permanent contribution total.
- *         Deleting a contribution never restores the slot.
- * Rule B: Tree-wide catalog limits:
+ * Rule A: Participants have full editing freedom (add, edit, delete, replace)
+ *         using the exact same owner catalog quantity limits until they
+ *         explicitly press "Finish Decoration" (status === 'completed').
+ * Rule B: Tree-wide catalog limits (identical to owner rules):
  *         - Each individual ornament catalog item: max 5
  *         - Each individual gift catalog item: max 5
  *         - Lights: max 1 complete lighting setup
@@ -14,6 +15,8 @@ export const MAX_ORNAMENTS_PER_TYPE = 5;
 export const MAX_GIFTS_PER_TYPE = 5;
 export const MAX_LIGHTS_PER_TREE = 1;
 export const MAX_TOPPER_PER_TREE = 1;
+export const ONE_TYPE_AT_A_TIME_MESSAGE =
+  'Remove all your current decorations before choosing another type.';
 
 export const SINGLETON_CATALOG_IDS = new Set(['lights', 'topper']);
 
@@ -82,13 +85,17 @@ export function getRemainingTypeSlots(items, catalogId, tree = null) {
 
 export function getParticipantContribution(tree, contributorId) {
   if (!tree || !contributorId) {
-    return { hasUsedSlot: false, contribution: null, activeDecoration: null };
+    return {
+      isCompleted: false,
+      hasUsedSlot: false,
+      status: 'editing',
+      contribution: null,
+      activeDecoration: null,
+      activeDecorations: [],
+      activeCatalogId: null,
+    };
   }
 
-  const usedIds = Array.isArray(tree.usedContributionUserIds)
-    ? tree.usedContributionUserIds
-    : [];
-  const contributors = Array.isArray(tree.contributors) ? tree.contributors : [];
   const contributions = Array.isArray(tree.contributions) ? tree.contributions : [];
   const decorations = Array.isArray(tree.decorations) ? tree.decorations : [];
 
@@ -96,21 +103,69 @@ export function getParticipantContribution(tree, contributorId) {
     contributions.find(
       (c) => c.participantId === contributorId || c.contributionId === contributorId
     ) || null;
-  const activeDecoration =
-    decorations.find(
-      (d) => d.contributorId === contributorId && d.status !== 'deleted'
-    ) || null;
+  const activeDecorations = decorations.filter(
+    (d) => d.contributorId === contributorId && d.status !== 'deleted'
+  );
+  const activeDecoration = activeDecorations[0] || null;
+  const isCompleted = contribution?.status === 'completed';
 
-  const hasUsedSlot =
-    usedIds.includes(contributorId) ||
-    contributors.includes(contributorId) ||
-    Boolean(contribution);
+  let activeCatalogId = null;
+  if (activeDecorations.length > 0) {
+    activeCatalogId = getDecorationCatalogId(activeDecorations[0]) || null;
+  } else if (
+    tree.lighting?.contributorId === contributorId &&
+    tree.lighting?.enabled !== false
+  ) {
+    activeCatalogId = 'lights';
+  } else if (
+    tree.topper?.contributorId === contributorId &&
+    tree.topper?.type &&
+    tree.topper.type !== 'none'
+  ) {
+    activeCatalogId = 'topper';
+  }
 
   return {
-    hasUsedSlot,
+    isCompleted,
+    hasUsedSlot: isCompleted,
+    status: isCompleted ? 'completed' : contribution?.status || 'editing',
     contribution,
     activeDecoration,
+    activeDecorations,
+    activeCatalogId,
   };
+}
+
+export function canParticipantSelectCatalogType({
+  tree,
+  contributorId,
+  catalogId,
+}) {
+  if (!tree || !contributorId || !catalogId) {
+    return { allowed: true, reason: '', activeCatalogId: null };
+  }
+
+  const { isCompleted, activeCatalogId } = getParticipantContribution(
+    tree,
+    contributorId
+  );
+  if (isCompleted) {
+    return {
+      allowed: false,
+      reason: 'Your decoration is complete! Your contributions are now locked.',
+      activeCatalogId,
+    };
+  }
+
+  if (activeCatalogId && activeCatalogId !== catalogId) {
+    return {
+      allowed: false,
+      reason: ONE_TYPE_AT_A_TIME_MESSAGE,
+      activeCatalogId,
+    };
+  }
+
+  return { allowed: true, reason: '', activeCatalogId };
 }
 
 export function validateSharedContribution({ tree, contributorId, catalogId }) {
@@ -121,12 +176,19 @@ export function validateSharedContribution({ tree, contributorId, catalogId }) {
     return { allowed: false, reason: 'Please sign in to contribute a decoration.' };
   }
 
-  const { hasUsedSlot } = getParticipantContribution(tree, contributorId);
-  if (hasUsedSlot) {
+  const { isCompleted, activeCatalogId } = getParticipantContribution(tree, contributorId);
+  if (isCompleted) {
     return {
       allowed: false,
       reason:
-        'You have already used your one contribution slot on this shared tree. Deleting a decoration does not restore it.',
+        'Your decoration is complete! Your contributions are now locked.',
+    };
+  }
+
+  if (activeCatalogId && catalogId && activeCatalogId !== catalogId) {
+    return {
+      allowed: false,
+      reason: ONE_TYPE_AT_A_TIME_MESSAGE,
     };
   }
 
@@ -150,13 +212,85 @@ export function validateSharedContribution({ tree, contributorId, catalogId }) {
     return { allowed: true, reason: '' };
   }
 
+  const maxLimit = getCatalogItemLimit(catalogId);
   if (
     catalogId &&
-    countDecorationType(tree.decorations || [], catalogId) >= MAX_ORNAMENTS_PER_TYPE
+    countDecorationType(tree.decorations || [], catalogId) >= maxLimit
   ) {
     return {
       allowed: false,
-      reason: `Maximum ${MAX_ORNAMENTS_PER_TYPE} of this item reached on this shared tree.`,
+      reason: `Maximum ${maxLimit} of this item reached on this shared tree.`,
+    };
+  }
+
+  return { allowed: true, reason: '' };
+}
+
+export function getPersonalActiveCatalogId({
+  items = [],
+  lights = null,
+  topper = null,
+} = {}) {
+  const activeItems = Array.isArray(items)
+    ? items.filter((item) => item?.status !== 'deleted')
+    : [];
+  if (activeItems.length > 0) {
+    return getDecorationCatalogId(activeItems[0]) || null;
+  }
+  if (lights?.enabled === true) {
+    return 'lights';
+  }
+  if (topper?.type && topper.type !== 'none') {
+    return 'topper';
+  }
+  return null;
+}
+
+export function canPersonalSelectCatalogType({
+  items = [],
+  lights = null,
+  topper = null,
+  catalogId,
+} = {}) {
+  const activeCatalogId = getPersonalActiveCatalogId({ items, lights, topper });
+  if (!catalogId) {
+    return { allowed: true, reason: '', activeCatalogId };
+  }
+  if (activeCatalogId && activeCatalogId !== catalogId) {
+    return {
+      allowed: false,
+      reason: ONE_TYPE_AT_A_TIME_MESSAGE,
+      activeCatalogId,
+    };
+  }
+  return { allowed: true, reason: '', activeCatalogId };
+}
+
+export function validatePersonalContribution({
+  items = [],
+  lights = null,
+  topper = null,
+  catalogId,
+} = {}) {
+  const typeCheck = canPersonalSelectCatalogType({
+    items,
+    lights,
+    topper,
+    catalogId,
+  });
+  if (!typeCheck.allowed) {
+    return { allowed: false, reason: typeCheck.reason };
+  }
+
+  const maxLimit = getCatalogItemLimit(catalogId);
+  if (
+    catalogId &&
+    !SINGLETON_CATALOG_IDS.has(catalogId) &&
+    countDecorationType(items, catalogId) >= maxLimit
+  ) {
+    return {
+      allowed: false,
+      reason: `Maximum ${maxLimit} of this item allowed per tree.`,
     };
   }
 

@@ -24,6 +24,15 @@ service cloud.firestore {
       );
     }
 
+    function isTreeDeleting(treeData) {
+      return treeData.get('deleting', false) == true;
+    }
+
+    function isContributionCompleted(treeId, userId) {
+      return exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(userId))
+        && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(userId)).data.status == 'completed';
+    }
+
     function getTree(treeId) {
       return get(/databases/$(database)/documents/trees/$(treeId)).data;
     }
@@ -50,7 +59,9 @@ service cloud.firestore {
         && proof.type == 'shareLink'
         && proof.id is string
         && get(/databases/$(database)/documents/shareLinks/$(proof.id)).data.treeId == treeId
-        && get(/databases/$(database)/documents/shareLinks/$(proof.id)).data.active == true;
+        && get(/databases/$(database)/documents/shareLinks/$(proof.id)).data.active == true
+        && get(/databases/$(database)/documents/trees/$(treeId)).data.get('shareLinkEnabled', true) == true
+        && get(/databases/$(database)/documents/trees/$(treeId)).data.shareId == proof.id;
     }
 
     // Users collection: UID is document ID; strictly private to owner
@@ -92,6 +103,16 @@ service cloud.firestore {
         && (
           (
             isTreeOwner(resource.data)
+            && resource.data.get('deleting', false) == false
+            && request.resource.data.get('deleting', false) == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleting', 'updatedAt'])
+          )
+          || (
+            resource.data.get('deleting', false) == false
+            && request.resource.data.get('deleting', false) == false
+            && (
+              (
+                isTreeOwner(resource.data)
             && request.resource.data.contributorIds == resource.data.contributorIds
             && request.resource.data.usedContributionUserIds == resource.data.usedContributionUserIds
             && resource.data.ownerId in request.resource.data.memberIds
@@ -127,6 +148,7 @@ service cloud.firestore {
           || (
             resource.data.isShared == true
             && isTreeMember(resource.data)
+            && !isContributionCompleted(treeId, uid())
             && request.resource.data.memberIds == resource.data.memberIds
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'usedContributionUserIds',
@@ -136,67 +158,36 @@ service cloud.firestore {
               'topper',
               'updatedAt'
             ])
+            && request.resource.data.get('ornamentCount', 0) >= 0
             && (
-              (
-                !(uid() in resource.data.usedContributionUserIds)
-                && uid() in request.resource.data.usedContributionUserIds
-                && request.resource.data.usedContributionUserIds.hasAll(resource.data.usedContributionUserIds)
-                && request.resource.data.usedContributionUserIds.size() == resource.data.usedContributionUserIds.size() + 1
-                && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
-                && (
-                  !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lighting'])
-                  || getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == 'lights'
-                )
-                && (
-                  !request.resource.data.diff(resource.data).affectedKeys().hasAny(['topper'])
-                  || getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == 'topper'
-                )
-              )
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lighting'])
               || (
-                request.resource.data.usedContributionUserIds == resource.data.usedContributionUserIds
-                && request.resource.data.contributorIds == resource.data.contributorIds
-                && request.resource.data.ornamentCount == resource.data.ornamentCount
-                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lighting', 'topper', 'updatedAt'])
-                && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+                existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/lights)
                 && (
-                  !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lighting'])
-                  || get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == 'lights'
-                )
-                && (
-                  !request.resource.data.diff(resource.data).affectedKeys().hasAny(['topper'])
-                  || get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == 'topper'
+                  !(
+                    resource.data.get('lighting', null) is map
+                    && resource.data.get('lighting', {}).get('enabled', false) == true
+                  )
+                  || resource.data.get('lighting', {}).get('contributorId', '') == uid()
                 )
               )
+            )
+            && (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['topper'])
               || (
-                request.resource.data.usedContributionUserIds == resource.data.usedContributionUserIds
-                && !(uid() in request.resource.data.contributorIds)
-                && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
-                && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'deleted'
+                existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/topper)
                 && (
-                  !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lighting'])
-                  || get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == 'lights'
-                )
-                && (
-                  !request.resource.data.diff(resource.data).affectedKeys().hasAny(['topper'])
-                  || get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == 'topper'
+                  !(
+                    resource.data.get('topper', null) is map
+                    && resource.data.get('topper', {}).get('type', '') is string
+                    && resource.data.get('topper', {}).get('type', '') != 'none'
+                    && resource.data.get('topper', {}).get('type', '') != ''
+                  )
+                  || resource.data.get('topper', {}).get('contributorId', '') == uid()
                 )
               )
-              || (
-                // Legacy ornament cleanup: never removes from usedContributionUserIds
-                request.resource.data.usedContributionUserIds.hasAll(resource.data.usedContributionUserIds)
-                && request.resource.data.ornamentCount <= resource.data.ornamentCount
-                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                  'usedContributionUserIds',
-                  'contributorIds',
-                  'ornamentCount',
-                  'updatedAt'
-                ])
-                && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
-                && (
-                  isTreeOwner(resource.data)
-                  || !(uid() in request.resource.data.contributorIds)
-                )
-              )
+            )
+          )
             )
           )
         );
@@ -208,6 +199,7 @@ service cloud.firestore {
         allow read: if isTreeMember(getTree(treeId));
 
         allow create: if isVerifiedUser()
+          && !isTreeDeleting(getAfter(/databases/$(database)/documents/trees/$(treeId)).data)
           && uid() == memberId
           && request.resource.data.uid == uid()
           && (
@@ -222,6 +214,10 @@ service cloud.firestore {
 
         allow delete: if isVerifiedUser() && (
           (
+            isTreeOwner(getTree(treeId))
+            && isTreeDeleting(getTree(treeId))
+          )
+          || (
             uid() == memberId
             && getTree(treeId).ownerId != uid()
             && !(uid() in getAfter(/databases/$(database)/documents/trees/$(treeId)).data.memberIds)
@@ -234,41 +230,48 @@ service cloud.firestore {
         );
       }
 
-      // Contributions subcollection (Spark transactional enforcement):
-      // Deterministic ID = uid; permanent history; cannot be deleted or reactivated.
+      // Contributions subcollection (Spark authoritative completion & lock):
+      // Deterministic ID = uid; status is 'editing' until explicit one-way 'completed' lock.
       match /contributions/{participantId} {
         allow read: if getTree(treeId).visibility == 'public'
           || isTreeMember(getTree(treeId));
 
         allow create: if isVerifiedUser()
+          && !isTreeDeleting(getTree(treeId))
           && participantId == uid()
           && isTreeMember(getTree(treeId))
           && getTree(treeId).isShared == true
           && request.resource.data.participantId == uid()
           && request.resource.data.contributionId == uid()
           && request.resource.data.treeId == treeId
-          && request.resource.data.status == 'active'
+          && request.resource.data.status in ['editing', 'completed']
           && request.resource.data.createdAt == request.time
-          && existsAfter(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(request.resource.data.ornamentId))
-          && uid() in getAfter(/databases/$(database)/documents/trees/$(treeId)).data.usedContributionUserIds;
+          && (
+            request.resource.data.status != 'completed'
+            || request.resource.data.completedAt == request.time
+          );
 
         allow update: if isVerifiedUser()
+          && isTreeMember(getTree(treeId))
           && participantId == uid()
           && resource.data.participantId == uid()
-          && resource.data.status == 'active'
-          && request.resource.data.status == 'deleted'
+          && resource.data.status != 'completed'
           && request.resource.data.participantId == resource.data.participantId
           && request.resource.data.contributionId == resource.data.contributionId
           && request.resource.data.treeId == resource.data.treeId
-          && request.resource.data.ornamentId == resource.data.ornamentId
           && request.resource.data.createdAt == resource.data.createdAt
-          && request.resource.data.deletedAt == request.time
-          && !existsAfter(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(resource.data.ornamentId));
+          && request.resource.data.status in ['editing', 'completed']
+          && (
+            request.resource.data.status != 'completed'
+            || request.resource.data.completedAt == request.time
+          );
 
-        allow delete: if false;
+        allow delete: if isVerifiedUser()
+          && isTreeOwner(getTree(treeId))
+          && isTreeDeleting(getTree(treeId));
       }
 
-      // TypeCounts subcollection: enforces max 5 active ornaments per catalog type.
+      // TypeCounts subcollection: enforces max 5 active ornaments per catalog type (1 for lights/topper).
       match /typeCounts/{catalogId} {
         allow read: if getTree(treeId).visibility == 'public'
           || isTreeMember(getTree(treeId));
@@ -276,11 +279,10 @@ service cloud.firestore {
         allow create: if isVerifiedUser() && (
           (
             isTreeMember(getTree(treeId))
+            && !isTreeDeleting(getTree(treeId))
+            && !isContributionCompleted(treeId, uid())
             && request.resource.data.catalogId == catalogId
             && request.resource.data.count == 1
-            && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
-            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
-            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == catalogId
           )
           || (
             !exists(/databases/$(database)/documents/trees/$(treeId))
@@ -295,29 +297,27 @@ service cloud.firestore {
 
         allow update: if isVerifiedUser()
           && isTreeMember(getTree(treeId))
+          && !isTreeDeleting(getTree(treeId))
+          && !isContributionCompleted(treeId, uid())
           && (
             (
               request.resource.data.count == resource.data.count + 1
               && request.resource.data.count <= maxTypeLimit(catalogId)
-              && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
-              && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
-              && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == catalogId
             )
             || (
               resource.data.count > 0
               && request.resource.data.count == resource.data.count - 1
-              && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
-              && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == catalogId
-              && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'deleted'
             )
           );
 
-        allow delete: if false;
+        allow delete: if isVerifiedUser()
+          && isTreeOwner(getTree(treeId))
+          && isTreeDeleting(getTree(treeId));
       }
 
       // Ornaments subcollection:
-      // Personal trees allow owner CRUD; shared trees require atomic pairing with
-      // contributions/{uid} and typeCounts/{catalogId}.
+      // Personal trees allow owner CRUD; shared trees allow editable CRUD within
+      // owner catalog limits until contributions/{uid}.status == 'completed'.
       match /ornaments/{ornamentId} {
         allow read: if getTree(treeId).visibility == 'public'
           || isTreeMember(getTree(treeId));
@@ -335,13 +335,11 @@ service cloud.firestore {
           || (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
           || (
             isTreeMember(getTree(treeId))
+            && !isTreeDeleting(getTree(treeId))
+            && !isContributionCompleted(treeId, uid())
             && getTree(treeId).isShared == true
             && request.resource.data.contributorId == uid()
             && request.resource.data.contributionId == uid()
-            && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid()))
-            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
-            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.ornamentId == ornamentId
-            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.catalogId == request.resource.data.catalogId
             && existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId))
             && getAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId)).data.catalogId == request.resource.data.catalogId
             && getAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId)).data.count <= maxTypeLimit(request.resource.data.catalogId)
@@ -378,37 +376,45 @@ service cloud.firestore {
           (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
           || (
             getTree(treeId).isShared == true
+            && isTreeMember(getTree(treeId))
+            && !isTreeDeleting(getTree(treeId))
+            && !isContributionCompleted(treeId, uid())
             && resource.data.contributorId == uid()
             && request.resource.data.contributorId == resource.data.contributorId
             && request.resource.data.contributionId == resource.data.contributionId
             && request.resource.data.catalogId == resource.data.catalogId
             && request.resource.data.treeId == resource.data.treeId
-            && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
+            && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
           )
         );
 
         allow delete: if isVerifiedUser() && (
-          (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
+          (isTreeOwner(getTree(treeId)) && isTreeDeleting(getTree(treeId)))
+          || (isTreeOwner(getTree(treeId)) && getTree(treeId).isShared == false)
           || (
             getTree(treeId).isShared == true
-            && resource.data.contributorId == uid()
-            && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'active'
-            && getAfter(/databases/$(database)/documents/trees/$(treeId)/contributions/$(uid())).data.status == 'deleted'
+            && isTreeMember(getTree(treeId))
+            && !isContributionCompleted(treeId, uid())
+            && resource.data.get('contributorId', '') == uid()
+            && exists(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(resource.data.catalogId))
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(resource.data.catalogId)).data.count == get(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(resource.data.catalogId)).data.count - 1
           )
           || (
             getTree(treeId).isShared == true
+            && isTreeMember(getTree(treeId))
+            && !isContributionCompleted(treeId, uid())
             && (
               (
-                resource.data.contributorId is string
-                && resource.data.contributorId != ''
-                && !exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(resource.data.contributorId))
+                resource.data.get('contributorId', null) is string
+                && resource.data.get('contributorId', '') != ''
+                && !exists(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(resource.data.catalogId))
                 && (
                   resource.data.contributorId == uid()
                   || isTreeOwner(getTree(treeId))
                 )
               )
               || (
-                !(resource.data.contributorId is string && resource.data.contributorId != '')
+                !(resource.data.get('contributorId', null) is string && resource.data.get('contributorId', '') != '')
                 && isTreeOwner(getTree(treeId))
               )
             )
@@ -428,6 +434,7 @@ service cloud.firestore {
 
         allow create: if isVerifiedUser()
           && isTreeMember(getTree(treeId))
+          && !isTreeDeleting(getTree(treeId))
           && request.resource.data.senderId == uid()
           && request.resource.data.treeId == treeId
           && request.resource.data.message is string
@@ -437,17 +444,23 @@ service cloud.firestore {
           && request.resource.data.unlockAt == '2026-12-25T00:00:00';
 
         allow update: if isVerifiedUser()
+          && isTreeMember(getTree(treeId))
           && resource.data.senderId == uid()
           && request.resource.data.senderId == resource.data.senderId
           && request.resource.data.treeId == resource.data.treeId
           && request.resource.data.revealAt == resource.data.revealAt
           && request.resource.data.unlockAt == resource.data.unlockAt
+          && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
+          && request.resource.data.get('status', '') == resource.data.get('status', '')
+          && request.resource.data.get('ornamentId', null) == resource.data.get('ornamentId', null)
           && request.resource.data.message is string
           && request.resource.data.message.size() >= 3
           && request.resource.data.message.size() <= 500;
 
-        allow delete: if isVerifiedUser()
-          && resource.data.senderId == uid();
+        allow delete: if isVerifiedUser() && (
+          (resource.data.senderId == uid() && isTreeMember(getTree(treeId)))
+          || isTreeOwner(getTree(treeId))
+        );
       }
     }
 
@@ -458,12 +471,27 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isVerifiedUser()
         && request.resource.data.ownerId == uid()
-        && getAfter(/databases/$(database)/documents/trees/$(request.resource.data.treeId)).data.ownerId == uid();
-      allow update, delete: if isVerifiedUser() && resource.data.ownerId == uid();
+        && request.resource.data.treeId is string
+        && request.resource.data.active is bool
+        && (
+          getAfter(/databases/$(database)/documents/trees/$(request.resource.data.treeId)).data.ownerId == uid()
+          || (
+            exists(/databases/$(database)/documents/trees/$(request.resource.data.treeId))
+            && get(/databases/$(database)/documents/trees/$(request.resource.data.treeId)).data.ownerId == uid()
+          )
+        );
+      allow update: if isVerifiedUser()
+        && resource.data.ownerId == uid()
+        && isTreeOwner(getTree(resource.data.treeId))
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.treeId == resource.data.treeId;
+      allow delete: if isVerifiedUser()
+        && resource.data.ownerId == uid()
+        && isTreeOwner(getTree(resource.data.treeId));
     }
 
     // Invitations collection:
-    // Inviter can create/revoke/delete; verified invitee can read and accept/decline their own pending invite.
+    // Only tree owner can create; inviter can revoke/delete pending; verified invitee can accept/decline.
     match /invitations/{invitationId} {
       allow read: if isVerifiedUser() && (
         resource.data.inviterId == uid() ||
@@ -472,27 +500,48 @@ service cloud.firestore {
 
       allow create: if isVerifiedUser()
         && request.resource.data.inviterId == uid()
-        && request.resource.data.status == 'pending';
+        && request.resource.data.status == 'pending'
+        && request.resource.data.treeId is string
+        && exists(/databases/$(database)/documents/trees/$(request.resource.data.treeId))
+        && getTree(request.resource.data.treeId).isShared == true
+        && isTreeOwner(getTree(request.resource.data.treeId))
+        && request.resource.data.inviteeEmail is string
+        && request.resource.data.inviteeEmail.size() >= 3
+        && request.resource.data.inviteeEmail == request.resource.data.inviteeEmail.lower()
+        && (request.auth.token.email == null || request.resource.data.inviteeEmail != request.auth.token.email.lower())
+        && request.resource.data.token is string
+        && request.resource.data.token.size() >= 12
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.createdAt == request.time;
 
       allow update: if isVerifiedUser()
+        && resource.data.status == 'pending'
         && request.resource.data.inviterId == resource.data.inviterId
+        && request.resource.data.treeId == resource.data.treeId
+        && request.resource.data.inviteeEmail == resource.data.inviteeEmail
+        && request.resource.data.get('token', null) == resource.data.get('token', null)
+        && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
         && (
           (
             resource.data.inviterId == uid()
             && request.resource.data.status == 'revoked'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'revokedAt', 'revokedBy', 'updatedAt'])
           )
           || (
             request.auth.token.email != null
             && resource.data.inviteeEmail == request.auth.token.email.lower()
-            && resource.data.status == 'pending'
-            && request.resource.data.inviteeEmail == resource.data.inviteeEmail
             && (
-              request.resource.data.status == 'declined'
+              (
+                request.resource.data.status == 'declined'
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'declinedAt', 'updatedAt'])
+              )
               || (
                 request.resource.data.status == 'accepted'
                 && request.time < resource.data.expiresAt
                 && request.resource.data.acceptedBy == uid()
                 && uid() in getAfter(/databases/$(database)/documents/trees/$(resource.data.treeId)).data.memberIds
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'acceptedBy', 'updatedAt'])
               )
             )
           )
