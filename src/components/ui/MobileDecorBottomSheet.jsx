@@ -20,6 +20,7 @@ import {
   selectActiveCatalogId,
   selectActiveDecorCategory,
   selectLightsConfig,
+  selectOrnamentItems,
   setActiveCatalogId,
   setLightsConfig,
 } from '../../features/ornaments/ornamentSlice';
@@ -108,6 +109,7 @@ export default function MobileDecorBottomSheet({
   const reduxThemePreset = useAppSelector(selectEnvironmentPreset);
   const reduxLights = useAppSelector(selectLightsConfig);
   const reduxTopper = useAppSelector(selectTopperState);
+  const personalItems = useAppSelector(selectOrnamentItems);
 
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
@@ -128,8 +130,8 @@ export default function MobileDecorBottomSheet({
     ? participantState.activeCatalogId || null
     : getPersonalActiveCatalogId({
         items: personalItems,
-        lights,
-        topper: topperState,
+        lights: reduxLights,
+        topper: reduxTopper,
       });
   const [typeLockMessage, setTypeLockMessage] = useState('');
 
@@ -415,7 +417,7 @@ export default function MobileDecorBottomSheet({
                     : canPersonalSelectCatalogType({
                         items: personalItems,
                         lights,
-                        topper: topperState,
+                        topper: reduxTopper,
                         catalogId: item.id,
                       });
                   if (!selectionCheck.allowed) {
