@@ -8,7 +8,7 @@ import { AlertTriangle, RotateCcw } from 'lucide-react';
 export default class ErrorBoundary extends Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, error: null, componentStack: '' };
   }
 
   static getDerivedStateFromError(error) {
@@ -17,10 +17,11 @@ export default class ErrorBoundary extends Component {
 
   componentDidCatch(error, errorInfo) {
     console.error('[ErrorBoundary] Uncaught rendering error:', error, errorInfo);
+    this.setState({ componentStack: errorInfo?.componentStack || '' });
   }
 
   handleRetry = () => {
-    this.setState({ hasError: false, error: null });
+    this.setState({ hasError: false, error: null, componentStack: '' });
   };
 
   handleReload = () => {
@@ -32,6 +33,11 @@ export default class ErrorBoundary extends Component {
       if (this.props.fallback) {
         return this.props.fallback;
       }
+
+      const errorMessage =
+        this.state.error instanceof Error
+          ? this.state.error.message
+          : String(this.state.error || 'Unknown rendering error');
 
       return (
         <div className="flex min-h-dvh flex-col items-center justify-center bg-[#041418] px-4 text-center text-[#F7F3E9]">
@@ -45,6 +51,17 @@ export default class ErrorBoundary extends Component {
             An unexpected error occurred while rendering this view. You can try
             recovering or reload the page.
           </p>
+          <pre className="mt-4 max-h-40 w-full max-w-2xl overflow-auto whitespace-pre-wrap break-words rounded-xl border border-red-300/20 bg-black/30 p-3 text-left text-[11px] leading-relaxed text-red-100">
+            {errorMessage}
+          </pre>
+          {this.state.componentStack && (
+            <details className="mt-2 w-full max-w-2xl text-left text-[11px] text-[#8BA399]">
+              <summary className="cursor-pointer">React component stack</summary>
+              <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-white/10 bg-black/20 p-3 leading-relaxed">
+                {this.state.componentStack}
+              </pre>
+            </details>
+          )}
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
