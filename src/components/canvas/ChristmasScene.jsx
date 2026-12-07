@@ -403,6 +403,7 @@ export default function ChristmasScene({
   onSelectWish = null,
   autoRotate = false,
   onRendererReady = null,
+  placementArmed = false,
 }) {
   const dispatch = useAppDispatch();
   const activeUser = useAppSelector(selectCurrentUser);
@@ -425,6 +426,7 @@ export default function ChristmasScene({
     typeof document !== 'undefined' ? document.visibilityState !== 'hidden' : true
   );
   const [isDraggingOrnament, setIsDraggingOrnament] = useState(false);
+  const [isDraggingTree, setIsDraggingTree] = useState(false);
   const [treeViewZoom, setTreeViewZoom] = useState(1);
   const treeViewZoomRef = useRef(1);
   const isDraggingOrnamentRef = useRef(false);
@@ -501,6 +503,9 @@ export default function ChristmasScene({
 
   useEffect(() => {
     isDraggingOrnamentRef.current = isDraggingOrnament;
+    if (!isDraggingOrnament && typeof document !== 'undefined') {
+      document.body.style.cursor = '';
+    }
   }, [isDraggingOrnament]);
 
   useEffect(() => {
@@ -583,6 +588,7 @@ export default function ChristmasScene({
       const drag = treeDragRef.current;
       if (!drag || e.pointerId !== drag.pointerId) return;
       isDraggingTreeRef.current = false;
+      setIsDraggingTree(false);
       if (drag.hasMoved) {
         autoRotateResumeAtRef.current = performance.now() + 1500;
       }
@@ -619,6 +625,7 @@ export default function ChristmasScene({
           dispatch(commitHistoryTransaction());
         }
         isDraggingTreeRef.current = false;
+        setIsDraggingTree(false);
         treeDragRef.current = null;
         return;
       }
@@ -628,6 +635,7 @@ export default function ChristmasScene({
         if (Math.abs(totalDx) < TREE_DRAG_DEADZONE_PX) return;
         drag.hasMoved = true;
         isDraggingTreeRef.current = true;
+        setIsDraggingTree(true);
         drag.lastX = e.clientX;
         if (!drag.isShared) {
           dispatch(beginHistoryTransaction());
@@ -722,10 +730,20 @@ export default function ChristmasScene({
     };
   };
 
+  const isVisitorRotate = Boolean(readOnly && onReadOnlyRotate);
+  const canRotateScene = Boolean(!readOnly || isVisitorRotate);
+  const sceneCursorClass = placementArmed
+    ? 'cursor-crosshair'
+    : isDraggingOrnament || isDraggingTree
+      ? 'cursor-grabbing'
+      : canRotateScene
+        ? 'cursor-grab'
+        : 'cursor-default';
+
   return (
     <div
       onWheel={handleTreeZoomWheel}
-      className={`relative h-full w-full overflow-hidden ${
+      className={`relative h-full w-full overflow-hidden ${sceneCursorClass} ${
         studioInspection ? 'bg-[#D9D5CC]' : 'bg-[#061522]'
       }`}
     >

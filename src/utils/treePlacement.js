@@ -72,7 +72,16 @@ export function isTrunkObject(object, trunkMeshSet) {
     if (curr.name === 'foglia 2.3462_Material_0') return true;
     if (curr.material) {
       const mats = Array.isArray(curr.material) ? curr.material : [curr.material];
-      if (mats.some((m) => m?.name === 'Material')) return true;
+      if (
+        mats.some(
+          (m) =>
+            m?.name === 'Material' ||
+            m?.name === 'Material.002' ||
+            /trunk|stem|bark|wood|branch/i.test(m?.name || '')
+        )
+      ) {
+        return true;
+      }
     }
     curr = curr.parent;
   }

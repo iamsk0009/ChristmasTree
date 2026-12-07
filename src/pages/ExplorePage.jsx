@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpDown,
@@ -16,11 +16,9 @@ import { selectPublicSharedTrees } from '../features/savedTrees/savedTreesSlice'
 import TopNav from '../components/ui/TopNav';
 import LandingFooter from '../components/landing/LandingFooter';
 import ChristmasScene from '../components/canvas/ChristmasScene';
+import TreePreviewImage from '../components/shared/TreePreviewImage';
+import { getSharedPreviewKey } from '../services/sharePreviewService';
 import villageBg from '../assets/backgrounds/christmas-village 2.png';
-
-const SharedTreeCardPreview = lazy(() =>
-  import('../components/shared/SharedTreeCardPreview')
-);
 
 export default function ExplorePage() {
   const publicTrees = useAppSelector(selectPublicSharedTrees);
@@ -128,21 +126,17 @@ export default function ExplorePage() {
                 className="group flex flex-col overflow-hidden rounded-3xl border border-[#D6AD43]/25 bg-[#061914]/90 shadow-[0_20px_50px_rgba(0,0,0,0.4)] transition-all hover:-translate-y-0.5 hover:border-[#D6AD43]/50"
               >
                 <div className="relative h-60 border-b border-[#D6AD43]/15 bg-[#041214]">
-                  <Suspense
-                    fallback={
-                      <div className="flex h-full items-center justify-center text-xs text-[#8BA399]">
-                        Loading 3D preview...
-                      </div>
+                  <TreePreviewImage
+                    previewKey={getSharedPreviewKey(tree)}
+                    cloudTreeId={
+                      !tree.isDemo ? tree.id || tree.sharedTreeId || null : null
                     }
-                  >
-                    <SharedTreeCardPreview
-                      treeConfiguration={tree.treeConfiguration}
-                      decorations={tree.decorations}
-                      wishDecorations={tree.wishDecorations}
-                      topper={tree.topper}
-                      lighting={tree.lighting}
-                    />
-                  </Suspense>
+                    expectedVersion={tree.previewVersion || 0}
+                    isAuthorized={tree.visibility === 'public'}
+                    alt={`${tree.groupName || 'Public'} Christmas tree preview`}
+                    heightClassName="h-60"
+                    fallbackMessage="Inspect in 3D to view"
+                  />
 
                   <span className="absolute left-3.5 top-3.5 inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300 backdrop-blur-md">
                     <Globe className="h-3 w-3" />

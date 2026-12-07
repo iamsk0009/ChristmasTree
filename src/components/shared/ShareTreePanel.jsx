@@ -12,7 +12,6 @@ import {
   MessageCircle,
   Plus,
   Sparkles,
-  TreePine,
   Users,
   X,
 } from 'lucide-react';
@@ -34,9 +33,10 @@ import {
 import { isFirebaseConfigured } from '../../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 import {
-  loadShareTreePreview,
-  subscribeToSharePreview,
+  getPersonalPreviewKey,
+  getSharedPreviewKey,
 } from '../../services/sharePreviewService';
+import TreePreviewImage from './TreePreviewImage';
 
 export default function ShareTreePanel({
   isOpen,
@@ -74,36 +74,11 @@ export default function ShareTreePanel({
   const [copyStatus, setCopyStatus] = useState('idle'); // 'idle' | 'copied' | 'error'
   const [showToast, setShowToast] = useState(false);
   const [showAllMembers, setShowAllMembers] = useState(false);
-  const [previewEntry, setPreviewEntry] = useState(null);
-  const [isLoadingPreview, setIsLoadingPreview] = useState(true);
   const toastTimerRef = useRef(null);
 
-  const previewKey =
-    sharedTree?.id || sharedTree?.sharedTreeId || 'personal-workspace';
-
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    let active = true;
-    setIsLoadingPreview(true);
-
-    loadShareTreePreview(previewKey).then((entry) => {
-      if (!active) return;
-      setPreviewEntry(entry);
-      setIsLoadingPreview(false);
-    });
-
-    const unsub = subscribeToSharePreview(previewKey, (entry) => {
-      if (active) {
-        setPreviewEntry(entry);
-        setIsLoadingPreview(false);
-      }
-    });
-
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [isOpen, previewKey]);
+  const previewKey = sharedTree
+    ? getSharedPreviewKey(sharedTree)
+    : getPersonalPreviewKey(personalTreeId, authUser?.id || null);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -467,33 +442,23 @@ export default function ShareTreePanel({
         <div className="grid grid-cols-1 gap-5 p-5 sm:p-6 md:grid-cols-12">
           {/* Left: Generated WebP Preview & Tree Metadata */}
           <div className="flex flex-col gap-3 md:col-span-5">
-            <div className="relative flex h-64 w-full items-center justify-center overflow-hidden rounded-2xl border border-[#D6AD43]/25 bg-[radial-gradient(circle_at_50%_45%,rgba(23,107,56,0.22),#04120E_78%)] p-1 sm:h-72">
-              {isLoadingPreview ? (
-                <div
-                  aria-hidden="true"
-                  className="h-44 w-36 animate-pulse rounded-2xl border border-[#FAF7F0]/10 bg-[#0A251D]/55"
-                />
-              ) : previewEntry?.url ? (
-                <img
-                  src={previewEntry.url}
-                  alt={`${sharedTree?.groupName || personalTreeName || 'Personal'} Christmas tree preview`}
-                  width={previewEntry.width || 480}
-                  height={previewEntry.height || 560}
-                  loading="lazy"
-                  decoding="async"
-                  className="h-full w-full object-contain"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-2 text-center">
-                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#D6AD43]/35 bg-[#0B2D23]">
-                    <TreePine className="h-7 w-7 text-[#D6AD43]" />
-                  </div>
-                  <p className="max-w-[180px] text-[11px] text-[#9EB5AC]">
-                    Save your tree changes to generate a preview image.
-                  </p>
-                </div>
-              )}
-            </div>
+            <TreePreviewImage
+              previewKey={isOpen ? previewKey : null}
+              cloudTreeId={
+                isOpen
+                  ? sharedTree
+                    ? sharedTree.id || sharedTree.sharedTreeId || null
+                    : personalTreeId || null
+                  : null
+              }
+              expectedVersion={sharedTree?.previewVersion || 0}
+              isAuthorized
+              alt={`${sharedTree?.groupName || personalTreeName || 'Personal'} Christmas tree preview`}
+              heightClassName="h-64 sm:h-72"
+              showVillageBackdrop={false}
+              fallbackMessage="Save your tree changes to generate a preview image."
+              className="rounded-2xl border border-[#D6AD43]/25"
+            />
 
             <div className="rounded-2xl border border-[#F7F3E9]/10 bg-[#061812]/80 p-3.5 text-xs">
               <dl className="grid grid-cols-2 gap-y-1.5 text-[11px]">

@@ -25,6 +25,11 @@ import {
   selectPersonalTreesLoading,
 } from '../../features/personalTrees/personalTreesSlice';
 import { isFirebaseConfigured } from '../../services/firebase/firebase';
+import {
+  deleteShareTreePreview,
+  getPersonalPreviewKey,
+} from '../../services/sharePreviewService';
+import TreePreviewImage from '../shared/TreePreviewImage';
 
 function readLocalBackupSnapshot() {
   try {
@@ -181,8 +186,20 @@ export default function PersonalCloudTreesSection() {
           {personalTrees.map((tree) => (
             <article
               key={tree.id}
-              className="flex flex-col justify-between rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/90 p-4 shadow-lg"
+              className="flex flex-col justify-between overflow-hidden rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/90 shadow-lg"
             >
+              <TreePreviewImage
+                previewKey={getPersonalPreviewKey(tree.id)}
+                cloudTreeId={tree.id}
+                expectedVersion={tree.previewVersion || 0}
+                isAuthorized={Boolean(
+                  authUser?.id && (!tree.ownerId || tree.ownerId === authUser.id)
+                )}
+                alt={`${tree.treeName || tree.groupName || 'Personal'} tree preview`}
+                heightClassName="h-44"
+                fallbackMessage="Open tree to generate preview"
+              />
+              <div className="flex flex-1 flex-col justify-between p-4">
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <h3 className="font-editorial text-xl font-semibold text-[#F7F3E9]">
@@ -237,6 +254,7 @@ export default function PersonalCloudTreesSection() {
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
+              </div>
               </div>
             </article>
           ))}
@@ -318,7 +336,9 @@ export default function PersonalCloudTreesSection() {
               <button
                 type="button"
                 onClick={async () => {
-                  await dispatch(deleteCloudPersonalTree(deleteTarget.id));
+                  const targetId = deleteTarget.id;
+                  await dispatch(deleteCloudPersonalTree(targetId));
+                  deleteShareTreePreview(getPersonalPreviewKey(targetId)).catch(() => {});
                   setDeleteTarget(null);
                 }}
                 className="rounded-full bg-rose-500 px-5 py-2 text-xs font-semibold text-white"

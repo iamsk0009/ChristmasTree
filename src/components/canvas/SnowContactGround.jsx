@@ -269,21 +269,22 @@ function SnowContactGround({ studioInspection = false }) {
     resourceLifecycleRef.current += 1;
     return () => {
       const cleanupVersion = ++resourceLifecycleRef.current;
-      const disposeTextures = () => {
+      const disposeResources = () => {
         if (resourceLifecycleRef.current !== cleanupVersion) return;
         colorMap.dispose();
         bumpMap.dispose();
         roughnessMap.dispose();
         alphaMap.dispose();
+        snowGeometry.dispose();
       };
 
       if (typeof queueMicrotask === 'function') {
-        queueMicrotask(disposeTextures);
+        queueMicrotask(disposeResources);
       } else {
-        Promise.resolve().then(disposeTextures);
+        Promise.resolve().then(disposeResources);
       }
     };
-  }, [colorMap, bumpMap, roughnessMap, alphaMap]);
+  }, [colorMap, bumpMap, roughnessMap, alphaMap, snowGeometry]);
 
   return (
     <group name="snow-contact-ground">

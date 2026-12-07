@@ -24,6 +24,7 @@ import {
   setCloudSharedTrees,
 } from './features/savedTrees/savedTreesSlice';
 import { clearCloudWishes } from './features/wishes/wishesSlice';
+import { clearInMemoryPreviewCache } from './services/sharePreviewService';
 import ErrorBoundary from './components/ui/ErrorBoundary';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 
@@ -45,6 +46,10 @@ const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
 const MemoriesPage = lazy(() => import('./pages/MemoriesPage'));
+const HelpPage = lazy(() => import('./pages/HelpPage'));
+const TermsPage = lazy(() => import('./pages/TermsPage'));
+const PrivacyPage = lazy(() => import('./pages/PrivacyPage'));
+const ContactPage = lazy(() => import('./pages/ContactPage'));
 
 function RouteFallback() {
   return (
@@ -89,6 +94,7 @@ export default function App() {
   }, [dispatch]);
 
   useEffect(() => {
+    clearInMemoryPreviewCache();
     if (!isFirebaseConfigured) return undefined;
     if (!isAuthenticated || !currentUser?.id || currentUser.isPreviewSession || currentUser.isPreview) {
       dispatch(clearCloudSharedState());
@@ -170,6 +176,10 @@ export default function App() {
             />
             <Route path="/tree/:shareId" element={<SharedTreePage />} />
             <Route path="/explore" element={<ExplorePage />} />
+            <Route path="/help" element={<HelpPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/contact" element={<ContactPage />} />
             <Route path="/ar" element={<ARStudioPage />} />
             <Route path="/ar/:shareId" element={<ARStudioPage />} />
             <Route path="/login" element={<LoginPage />} />

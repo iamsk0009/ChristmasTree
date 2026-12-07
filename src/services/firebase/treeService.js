@@ -70,8 +70,11 @@ export function serializeTreeDoc(id, data) {
   return {
     ...data,
     id,
+    previewVersion:
+      typeof data.previewVersion === 'number' ? data.previewVersion : 0,
     createdAt: toIso(data.createdAt),
     updatedAt: toIso(data.updatedAt),
+    previewUpdatedAt: toIso(data.previewUpdatedAt),
     updatedTs: toMs(data.updatedAt) || toMs(data.createdAt) || Date.now(),
   };
 }
@@ -311,16 +314,22 @@ export async function deletePersonalTreeWithOrnaments(treeId) {
     throw new Error('Tree ID is required.');
   }
   const ornCol = collection(firestoreDb, TREES_COLLECTION, treeId, 'ornaments');
-  const ornSnap = await getDocs(ornCol);
-  const ornamentDeletes = ornSnap.docs.map((d) => ({
+  const [ornSnap, previewSnap] = await Promise.all([
+    getDocs(ornCol),
+    getDoc(doc(firestoreDb, 'treePreviews', treeId)).catch(() => null),
+  ]);
+  const deleteOps = ornSnap.docs.map((d) => ({
     type: 'delete',
     ref: d.ref,
   }));
-  if (ornamentDeletes.length > 0) {
+  if (previewSnap && previewSnap.exists()) {
+    deleteOps.push({ type: 'delete', ref: previewSnap.ref });
+  }
+  if (deleteOps.length > 0) {
     await commitChunkedBatchOperations(
       firestoreDb,
       (db) => writeBatch(db),
-      ornamentDeletes
+      deleteOps
     );
   }
   await deleteDoc(doc(firestoreDb, TREES_COLLECTION, treeId));
@@ -465,6 +474,8 @@ export function serializeSharedTreeForRedux(docId, data = {}, ornaments = null, 
     usedContributionUserIds,
     decorations,
     wishDecorations: Array.isArray(data.wishDecorations) ? data.wishDecorations : [],
+    previewVersion:
+      typeof data.previewVersion === 'number' ? data.previewVersion : 0,
     lastUpdated: 'Synced',
   };
 }
@@ -970,6 +981,7 @@ export async function deleteSharedTreeDocument(treeId, actorId) {
     typeCountSnap,
     invSnap,
     shareLinkSnap,
+    previewSnap,
   ] = await Promise.all([
     getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, 'ornaments')),
     getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION)),
@@ -980,6 +992,7 @@ export async function deleteSharedTreeDocument(treeId, actorId) {
     data.shareId
       ? getDoc(doc(firestoreDb, SHARE_LINKS_COLLECTION, data.shareId)).catch(() => null)
       : Promise.resolve(null),
+    getDoc(doc(firestoreDb, 'treePreviews', treeId)).catch(() => null),
   ]);
 
   const deleteOps = [];
@@ -995,6 +1008,9 @@ export async function deleteSharedTreeDocument(treeId, actorId) {
   });
   if (shareLinkSnap && shareLinkSnap.exists()) {
     deleteOps.push({ type: 'delete', ref: shareLinkSnap.ref });
+  }
+  if (previewSnap && previewSnap.exists()) {
+    deleteOps.push({ type: 'delete', ref: previewSnap.ref });
   }
 
   if (deleteOps.length > 0) {

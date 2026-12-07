@@ -7,6 +7,7 @@ import {
   initializeTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
+  Bytes,
   Timestamp,
   arrayUnion,
   collection,
@@ -165,26 +166,27 @@ async function performSparkContribution(
   });
 }
 
+before(async () => {
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: '127.0.0.1',
+      port: 8080,
+    },
+  });
+});
+
+beforeEach(async () => {
+  await testEnv.clearFirestore();
+  await seedPrivateSharedTree('tree-1', 'owner-a');
+});
+
+after(async () => {
+  await testEnv.cleanup();
+});
+
 describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
-  before(async () => {
-    testEnv = await initializeTestEnvironment({
-      projectId: PROJECT_ID,
-      firestore: {
-        rules,
-        host: '127.0.0.1',
-        port: 8080,
-      },
-    });
-  });
-
-  beforeEach(async () => {
-    await testEnv.clearFirestore();
-    await seedPrivateSharedTree('tree-1', 'owner-a');
-  });
-
-  after(async () => {
-    await testEnv.cleanup();
-  });
 
   it('1. Authenticated member can create a valid contribution', async () => {
     const dbA = authedDb('owner-a', 'a@example.com');
@@ -1347,5 +1349,172 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
     await assertFails(
       performSparkContribution(dbStranger, 'tree-1', 'stranger', 'classic-bauble', 'orn-s1')
     );
+  });
+});
+
+describe('treePreviews/{treeId} security & atomic consistency', () => {
+  async function writeAtomicPreview(db, treeId, ownerId, isShared, version, overrides = {}) {
+    const batch = writeBatch(db);
+    const treeRef = doc(db, 'trees', treeId);
+    const previewRef = doc(db, 'treePreviews', treeId);
+    batch.update(treeRef, {
+      previewVersion: version,
+      previewUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(previewRef, {
+      treeId,
+      ownerId,
+      isShared,
+      imageBytes: Bytes.fromUint8Array(new Uint8Array([82, 73, 70, 70, 1, 2, 3, 4])),
+      contentType: 'image/webp',
+      width: 360,
+      height: 420,
+      previewVersion: version,
+      captureSchemaVersion: 4,
+      updatedAt: serverTimestamp(),
+      ...overrides,
+    });
+    return batch.commit();
+  }
+
+  it('allows personal tree owner read/write/delete and denies strangers and unauthenticated users', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'trees', 'p-tree-1'), {
+        ownerId: 'owner-a',
+        isShared: false,
+        visibility: 'private',
+        memberIds: ['owner-a'],
+        contributorIds: [],
+        usedContributionUserIds: [],
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+    });
+
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbStranger = authedDb('stranger', 'stranger@example.com', true);
+    const dbAnon = unauthedDb();
+
+    await assertSucceeds(writeAtomicPreview(dbOwner, 'p-tree-1', 'owner-a', false, 1));
+    await assertSucceeds(getDoc(doc(dbOwner, 'treePreviews', 'p-tree-1')));
+    await assertFails(getDoc(doc(dbStranger, 'treePreviews', 'p-tree-1')));
+    await assertFails(getDoc(doc(dbAnon, 'treePreviews', 'p-tree-1')));
+    await assertFails(getDocs(collection(dbOwner, 'treePreviews')));
+    await assertFails(writeAtomicPreview(dbStranger, 'p-tree-1', 'owner-a', false, 2));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'treePreviews', 'p-tree-1')));
+  });
+
+  it('enforces shared tree owner-only writes, member-only reads on private, and public revocation + member removal', async () => {
+    await seedPrivateSharedTree('s-tree-1', 'owner-a');
+    await addMemberWithRulesDisabled('s-tree-1', 'friend-b', 'Friend B');
+
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbFriend = authedDb('friend-b', 'friend@example.com', true);
+    const dbStranger = authedDb('stranger', 'stranger@example.com', true);
+    const dbAnon = unauthedDb();
+
+    // Owner writes preview atomically
+    await assertSucceeds(writeAtomicPreview(dbOwner, 's-tree-1', 'owner-a', true, 1));
+
+    // Accepted member can read private preview, cannot overwrite or delete it
+    await assertSucceeds(getDoc(doc(dbFriend, 'treePreviews', 's-tree-1')));
+    await assertFails(writeAtomicPreview(dbFriend, 's-tree-1', 'owner-a', true, 2));
+    await assertFails(deleteDoc(doc(dbFriend, 'treePreviews', 's-tree-1')));
+
+    // Non-member and unauthenticated denied on private shared preview
+    await assertFails(getDoc(doc(dbStranger, 'treePreviews', 's-tree-1')));
+    await assertFails(getDoc(doc(dbAnon, 'treePreviews', 's-tree-1')));
+
+    // Owner publishes tree -> unauthenticated & stranger can get (still cannot list)
+    await assertSucceeds(
+      updateDoc(doc(dbOwner, 'trees', 's-tree-1'), { visibility: 'public', updatedAt: serverTimestamp() })
+    );
+    await assertSucceeds(getDoc(doc(dbAnon, 'treePreviews', 's-tree-1')));
+    await assertSucceeds(getDoc(doc(dbStranger, 'treePreviews', 's-tree-1')));
+    await assertFails(getDocs(collection(dbAnon, 'treePreviews')));
+
+    // Owner reverts to private -> unauthenticated & stranger immediately denied
+    await assertSucceeds(
+      updateDoc(doc(dbOwner, 'trees', 's-tree-1'), { visibility: 'private', updatedAt: serverTimestamp() })
+    );
+    await assertFails(getDoc(doc(dbAnon, 'treePreviews', 's-tree-1')));
+    await assertFails(getDoc(doc(dbStranger, 'treePreviews', 's-tree-1')));
+
+    // Owner removes friend-b -> friend-b immediately denied
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'trees', 's-tree-1'), { memberIds: ['owner-a'] });
+    });
+    await assertFails(getDoc(doc(dbFriend, 'treePreviews', 's-tree-1')));
+  });
+
+  it('rejects oversized images, invalid contentType, mismatched fields, and non-atomic version skew', async () => {
+    await seedPrivateSharedTree('s-tree-2', 'owner-a');
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbUnverified = authedDb('owner-a', 'owner@example.com', false);
+
+    // Unverified owner denied
+    await assertFails(writeAtomicPreview(dbUnverified, 's-tree-2', 'owner-a', true, 1));
+
+    // Oversized (> 153600 bytes) denied
+    await assertFails(
+      writeAtomicPreview(dbOwner, 's-tree-2', 'owner-a', true, 1, {
+        imageBytes: Bytes.fromUint8Array(new Uint8Array(153601)),
+      })
+    );
+
+    // Invalid contentType denied
+    await assertFails(
+      writeAtomicPreview(dbOwner, 's-tree-2', 'owner-a', true, 1, {
+        contentType: 'image/png',
+      })
+    );
+
+    // Extra / invalid field denied
+    await assertFails(
+      writeAtomicPreview(dbOwner, 's-tree-2', 'owner-a', true, 1, {
+        extraField: 'not-allowed',
+      })
+    );
+
+    // Ownership mismatch denied
+    await assertFails(
+      writeAtomicPreview(dbOwner, 's-tree-2', 'owner-a', true, 1, {
+        ownerId: 'someone-else',
+      })
+    );
+
+    // Non-atomic write (treePreviews without matching trees.previewVersion) denied
+    await assertFails(
+      setDoc(doc(dbOwner, 'treePreviews', 's-tree-2'), {
+        treeId: 's-tree-2',
+        ownerId: 'owner-a',
+        isShared: true,
+        imageBytes: Bytes.fromUint8Array(new Uint8Array([1, 2, 3])),
+        contentType: 'image/webp',
+        width: 360,
+        height: 420,
+        previewVersion: 99,
+        captureSchemaVersion: 4,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('allows verified owner to delete orphaned preview even when parent tree is missing, and denies strangers', async () => {
+    await seedPrivateSharedTree('s-tree-orphan', 'owner-a');
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbStranger = authedDb('stranger', 'stranger@example.com', true);
+
+    await assertSucceeds(writeAtomicPreview(dbOwner, 's-tree-orphan', 'owner-a', true, 1));
+
+    // Simulate missing parent tree
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await deleteDoc(doc(ctx.firestore(), 'trees', 's-tree-orphan'));
+    });
+
+    await assertFails(deleteDoc(doc(dbStranger, 'treePreviews', 's-tree-orphan')));
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'treePreviews', 's-tree-orphan')));
   });
 });

@@ -8,6 +8,21 @@ import {
   createStarGeometry,
 } from './ornamentGeometries';
 
+const TOPPER_DEFAULT_VISUAL_SCALE = {
+  'golden-star': 0.75,
+  'silver-star': 0.75,
+  snowflake: 0.75,
+  angel: 0.76,
+  'golden-bow': 0.75,
+  'red-velvet-bow': 0.75,
+  'santa-hat': 0.78,
+  heart: 0.76,
+  'golden-bell': 0.88,
+  'golden-moon': 0.88,
+  'royal-crown': 1,
+  reindeer: 1,
+};
+
 function TreeTopper({
   crownY,
   crownPos = null,
@@ -46,7 +61,7 @@ function TreeTopper({
 
   // Counter-scale X/Z so slim/wide tree proportions don't squash the topper
   const invW = 1 / Math.max(widthScale, 0.5);
-  const s = scale;
+  const s = scale * (TOPPER_DEFAULT_VISUAL_SCALE[type] ?? 1);
   const [cx, cy, cz] = Array.isArray(crownPos) ? crownPos : [0, crownY, 0];
   // Anchor directly at the upper central trunk/stem endpoint
   const mountY = cy;

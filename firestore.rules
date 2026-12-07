@@ -560,5 +560,78 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']);
       allow create, delete: if false;
     }
+
+    // TreePreviews collection:
+    // Stores compressed 360x420 WebP thumbnail Bytes (max 150 KB = 153600 bytes).
+    // Owner-only writes synced atomically with trees/{treeId}.previewVersion;
+    // list is disabled to prevent enumeration; get follows trees/{treeId} visibility/membership.
+    match /treePreviews/{treeId} {
+      function isValidPreviewPayload(targetTreeId, treeData) {
+        return request.resource.data.keys().hasOnly([
+            'treeId',
+            'ownerId',
+            'isShared',
+            'imageBytes',
+            'contentType',
+            'width',
+            'height',
+            'previewVersion',
+            'captureSchemaVersion',
+            'updatedAt'
+          ])
+          && request.resource.data.treeId == targetTreeId
+          && request.resource.data.ownerId == treeData.ownerId
+          && request.resource.data.isShared == treeData.isShared
+          && request.resource.data.imageBytes is bytes
+          && request.resource.data.imageBytes.size() > 0
+          && request.resource.data.imageBytes.size() <= 153600
+          && request.resource.data.contentType == 'image/webp'
+          && request.resource.data.width is int
+          && request.resource.data.width > 0
+          && request.resource.data.width <= 640
+          && request.resource.data.height is int
+          && request.resource.data.height > 0
+          && request.resource.data.height <= 720
+          && request.resource.data.previewVersion is int
+          && request.resource.data.previewVersion >= 1
+          && request.resource.data.captureSchemaVersion is int
+          && request.resource.data.captureSchemaVersion == 4
+          && request.resource.data.updatedAt == request.time
+          && getAfter(/databases/$(database)/documents/trees/$(targetTreeId)).data.get('previewVersion', 0)
+            == request.resource.data.previewVersion;
+      }
+
+      allow get: if exists(/databases/$(database)/documents/trees/$(treeId))
+        && (
+          getTree(treeId).visibility == 'public'
+          || isTreeMember(getTree(treeId))
+        );
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && exists(/databases/$(database)/documents/trees/$(treeId))
+        && isTreeOwner(getTree(treeId))
+        && !isTreeDeleting(getTree(treeId))
+        && isValidPreviewPayload(treeId, getTree(treeId));
+
+      allow update: if isVerifiedUser()
+        && exists(/databases/$(database)/documents/trees/$(treeId))
+        && isTreeOwner(getTree(treeId))
+        && !isTreeDeleting(getTree(treeId))
+        && request.resource.data.treeId == resource.data.treeId
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.isShared == resource.data.isShared
+        && request.resource.data.previewVersion >= resource.data.previewVersion
+        && isValidPreviewPayload(treeId, getTree(treeId));
+
+      allow delete: if isVerifiedUser() && (
+        (
+          exists(/databases/$(database)/documents/trees/$(treeId))
+          && isTreeOwner(getTree(treeId))
+        )
+        || resource.data.ownerId == uid()
+      );
+    }
   }
 }

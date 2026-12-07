@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Eye,
@@ -49,6 +49,12 @@ import {
 import { subscribeToTreeWishes } from '../services/firebase/wishService';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { canViewTreeWishes } from '../utils/wishHelpers';
+import {
+  captureShareTreeWebP,
+  getSharedPreviewKey,
+  saveShareTreePreview,
+} from '../services/sharePreviewService';
+import { saveCloudTreePreview } from '../services/firebase/treePreviewService';
 import TopNav from '../components/ui/TopNav';
 import ChristmasScene from '../components/canvas/ChristmasScene';
 import LoadingScreen from '../components/ui/LoadingScreen';
@@ -98,6 +104,74 @@ export default function SharedTreePage() {
   const [isSceneReady, setIsSceneReady] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [isLoadingCloudTree, setIsLoadingCloudTree] = useState(false);
+  const rendererGetterRef = useRef(null);
+  const lastCapturedSigRef = useRef(null);
+
+  const previewSignature = useMemo(() => {
+    if (!tree) return null;
+    return JSON.stringify({
+      id: tree.id || tree.sharedTreeId,
+      updatedAt: tree.updatedAt || null,
+      themeId: tree.themeId || null,
+      cfg: tree.treeConfiguration || null,
+      decs: (tree.decorations || []).length,
+      wishes: (tree.wishDecorations || []).length,
+      topper: tree.topper?.type || null,
+      topperColor: tree.topper?.color || null,
+      topperScale: tree.topper?.scale || null,
+      lights: Boolean(tree.lighting?.enabled),
+      lightsPreset: tree.lighting?.preset || null,
+    });
+  }, [tree]);
+
+  useEffect(() => {
+    if (!isSceneReady || !tree || !previewSignature || !rendererGetterRef.current) {
+      return undefined;
+    }
+    if (lastCapturedSigRef.current === previewSignature) return undefined;
+
+    const previewKey = getSharedPreviewKey(tree);
+    if (!previewKey) return undefined;
+
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!active || !rendererGetterRef.current) return;
+      captureShareTreeWebP(rendererGetterRef.current()).then((captured) => {
+        if (!active || !captured) return;
+        lastCapturedSigRef.current = previewSignature;
+        const version = Number(tree.previewVersion || 1);
+        saveShareTreePreview(previewKey, captured, {
+          previewVersion: version,
+          ownerId: tree.ownerId || null,
+        });
+        const canOwnerSeedCloud = Boolean(
+          isFirebaseConfigured &&
+            isAuthenticated &&
+            authUser?.id &&
+            authUser?.emailVerified &&
+            !authUser?.isPreviewSession &&
+            tree.ownerId === authUser.id &&
+            !tree.previewVersion
+        );
+        if (canOwnerSeedCloud && (tree.id || tree.sharedTreeId)) {
+          saveCloudTreePreview({
+            treeId: tree.id || tree.sharedTreeId,
+            ownerId: authUser.id,
+            isShared: true,
+            blob: captured.blob,
+            width: captured.width,
+            height: captured.height,
+            previewVersion: 1,
+          }).catch(() => {});
+        }
+      });
+    }, 500);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [isSceneReady, tree, previewSignature]);
   const [cloudAccessDenied, setCloudAccessDenied] = useState(false);
   const [isLeavingGroup, setIsLeavingGroup] = useState(false);
   const [cameraAction, setCameraAction] = useState({ type: 'reset', seq: 0 });
@@ -368,6 +442,9 @@ export default function SharedTreePage() {
           <ChristmasScene
             onReady={handleSceneReady}
             onError={handleSceneError}
+            onRendererReady={(getter) => {
+              rendererGetterRef.current = getter;
+            }}
             cameraAction={cameraAction}
             sharedTree={displayTree}
             onReadOnlyRotate={setVisitorRotationY}

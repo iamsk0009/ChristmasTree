@@ -97,11 +97,11 @@ const OrnamentMesh = memo(function OrnamentMesh({
 
   useEffect(() => {
     return () => {
-      if (canClickWish) {
-        document.body.style.cursor = 'auto';
+      if (canClickWish || interactive) {
+        document.body.style.cursor = '';
       }
     };
-  }, [canClickWish]);
+  }, [canClickWish, interactive]);
 
   const handleSelectClick = (e) => {
     if (canClickWish) {
@@ -117,20 +117,30 @@ const OrnamentMesh = memo(function OrnamentMesh({
   const handlePointerDown = (e) => {
     if (!interactive) return;
     e.stopPropagation();
+    if (e.pointerType !== 'touch' && onStartDrag) {
+      document.body.style.cursor = 'grabbing';
+    }
     onSelect(id);
     onStartDrag?.(item, e);
   };
 
   const handlePointerOver = (e) => {
-    if (!canClickWish || e.pointerType === 'touch') return;
-    e.stopPropagation();
-    document.body.style.cursor = 'pointer';
+    if (e.pointerType === 'touch') return;
+    if (canClickWish) {
+      e.stopPropagation();
+      document.body.style.cursor = 'pointer';
+      return;
+    }
+    if (interactive) {
+      e.stopPropagation();
+      document.body.style.cursor = onStartDrag ? 'grab' : 'pointer';
+    }
   };
 
   const handlePointerOut = (e) => {
-    if (!canClickWish) return;
+    if (!canClickWish && !interactive) return;
     e.stopPropagation();
-    document.body.style.cursor = 'auto';
+    document.body.style.cursor = '';
   };
 
   return (

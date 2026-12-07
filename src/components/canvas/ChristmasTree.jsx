@@ -48,14 +48,63 @@ import TreeTopper from './TreeTopper';
 import TreeFairyLights from './TreeFairyLights';
 import TreeOrnaments from './TreeOrnaments';
 
-const MODEL_PATH = '/models/christmas-tree/christmas-tree.glb';
-const TARGET_TREE_HEIGHT = 4.4;
+const MODEL_PATH = '/models/christmas-tree/tree.glb';
+const DRACO_DECODER_PATH = '/draco/';
+useGLTF.setDecoderPath(DRACO_DECODER_PATH);
+useGLTF.preload(MODEL_PATH);
+const TARGET_TREE_HEIGHT = 3.50;
 const SNOW_CONTACT_Y = -0.001;
 const AUTO_ROTATE_SPEED_RAD_PER_SEC = 0.15;
 const TWO_PI = Math.PI * 2;
 const DECORATE_SECTIONS = new Set(['decorate', 'gifts', 'ornaments']);
 const _worldScale = new THREE.Vector3();
 const _worldPosition = new THREE.Vector3();
+const _tintTarget = new THREE.Color();
+const _tintHsl = { h: 0, s: 0, l: 0 };
+
+function isFoliageMaterial(mat) {
+  const name = mat?.name || '';
+  return name === 'Material.001' || /leaves|foliage|needle/i.test(name);
+}
+
+function isTrunkMaterial(mat) {
+  const name = mat?.name || '';
+  return (
+    name === 'Material' ||
+    name === 'Material.002' ||
+    /trunk|stem|bark|wood|branch/i.test(name)
+  );
+}
+
+function applyMaterialTint(mat, hexColor, originalColor, isModified) {
+  if (!mat || !mat.color) return;
+  if (!isModified) {
+    if (originalColor) mat.color.copy(originalColor);
+    return;
+  }
+
+  if (!mat.map) {
+    mat.color.set(hexColor);
+    return;
+  }
+
+  // Textured materials (e.g. tree.glb leaves/branches) multiply mat.color with
+  // mat.map in Three.js. Normalize the tint multiplier so dark presets shift
+  // hue without crushing textured foliage or bark to near-black.
+  _tintTarget.set(hexColor);
+  _tintTarget.getHSL(_tintHsl);
+  const maxChannel = Math.max(_tintTarget.r, _tintTarget.g, _tintTarget.b, 0.001);
+  const lumScale = THREE.MathUtils.clamp(0.58 + _tintHsl.l * 0.85, 0.58, 1.0);
+  const nr = (_tintTarget.r / maxChannel) * lumScale;
+  const ng = (_tintTarget.g / maxChannel) * lumScale;
+  const nb = (_tintTarget.b / maxChannel) * lumScale;
+
+  mat.color.setRGB(
+    0.22 + 0.78 * nr,
+    0.22 + 0.78 * ng,
+    0.22 + 0.78 * nb
+  );
+}
 
 function attachSnowFrostShader(material) {
   if (material.userData?.snowShaderAttached) return;
@@ -157,7 +206,10 @@ function ChristmasTree({
   const color = sharedTree ? (sharedTree.treeConfiguration?.foliageColor ?? '#176B38') : reduxColor;
   const colorModified = sharedTree ? Boolean(sharedTree.treeConfiguration?.colorModified) : reduxColorModified;
   const trunkColor = sharedTree ? (sharedTree.treeConfiguration?.trunkColor ?? '#4E3524') : reduxTrunkColor;
-  const trunkColorModified = sharedTree ? Boolean(sharedTree.treeConfiguration?.trunkColor) : reduxTrunkColorModified;
+  const trunkColorModified = sharedTree
+    ? (sharedTree.treeConfiguration?.trunkColorModified ??
+        Boolean(sharedTree.treeConfiguration?.trunkColor))
+    : reduxTrunkColorModified;
   const frostAmount = sharedTree ? (sharedTree.treeConfiguration?.frostAmount ?? 0.04) : reduxFrostAmount;
   const showTrunk = sharedTree ? (sharedTree.treeConfiguration?.showTrunk ?? true) : reduxShowTrunk;
   const rotationY = sharedTree ? (sharedTree.treeConfiguration?.rotationY ?? 0) : reduxRotationY;
@@ -178,9 +230,13 @@ function ChristmasTree({
     [rawExistingItems]
   );
   const activeSelectedId = sharedTree ? selectedSharedDecorationId : personalSelectedId;
+  const dispatchSelectOrnament = useCallback(
+    (id) => dispatch(selectOrnament(id)),
+    [dispatch]
+  );
   const handleSelectItem = sharedTree
     ? onSelectSharedDecoration
-    : (id) => dispatch(selectOrnament(id));
+    : dispatchSelectOrnament;
 
   const memberNameById = useMemo(() => {
     const map = new Map();
@@ -348,15 +404,12 @@ function ChristmasTree({
           materialCloneCache.set(srcMat.uuid, matClone);
           clonedMaterials.push(matClone);
 
-          if (matClone.name === 'Material.001') {
+          if (isFoliageMaterial(matClone)) {
             if (matClone.color) {
               originalFoliageColors.set(matClone.uuid, matClone.color.clone());
             }
             attachSnowFrostShader(matClone);
-          } else if (
-            (matClone.name === 'Material' || matClone.name === 'Material.002') &&
-            matClone.color
-          ) {
+          } else if (isTrunkMaterial(matClone) && matClone.color) {
             originalTrunkColors.set(matClone.uuid, matClone.color.clone());
           }
         }
@@ -367,12 +420,7 @@ function ChristmasTree({
 
       const isTrunk =
         obj.name === 'foglia 2.3462_Material_0' ||
-        nextMats.some(
-          (m) =>
-            m?.name === 'Material' ||
-            m?.name === 'Material.002' ||
-            /trunk|stem|bark|wood/i.test(m?.name || '')
-        );
+        nextMats.some((m) => isTrunkMaterial(m));
 
       // Only cast directional shadow from trunk; SnowContactGround handles soft canopy shadow
       // without re-rendering 1.47M foliage triangles into the shadow map every frame.
@@ -399,10 +447,11 @@ function ChristmasTree({
     });
 
     // Inspect actual transformed trunk vertices (accounting for all GLB parent transforms)
-    // so the lowest visible trunk vertex rests at exact Y = 0 without Box3 inflation gaps.
+    // so the lowest visible trunk vertex rests at exact Y = 0 without Box3 inflation gaps
+    // or allocating thousands of temporary vertex objects.
     const vStemTmp = new THREE.Vector3();
-    const rawTrunkVerts = [];
     let actualTrunkMinY = Infinity;
+    let totalTrunkVertCount = 0;
     let trunkCenterX = center.x;
     let trunkCenterZ = center.z;
 
@@ -410,9 +459,9 @@ function ChristmasTree({
       const posAttr = tMesh.geometry?.attributes?.position;
       if (!posAttr) continue;
       tMesh.updateMatrixWorld(true);
+      totalTrunkVertCount += posAttr.count;
       for (let i = 0; i < posAttr.count; i += 1) {
         vStemTmp.fromBufferAttribute(posAttr, i).applyMatrix4(tMesh.matrixWorld);
-        rawTrunkVerts.push({ x: vStemTmp.x, y: vStemTmp.y, z: vStemTmp.z });
         if (vStemTmp.y < actualTrunkMinY) {
           actualTrunkMinY = vStemTmp.y;
         }
@@ -420,7 +469,7 @@ function ChristmasTree({
     }
 
     const groundMinY =
-      rawTrunkVerts.length > 0 && Number.isFinite(actualTrunkMinY)
+      totalTrunkVertCount > 0 && Number.isFinite(actualTrunkMinY)
         ? actualTrunkMinY
         : box.min.y;
 
@@ -433,29 +482,41 @@ function ChristmasTree({
     const crownY = (box.max.y - groundMinY) * normalizeScale;
     const maxRadius = Math.max(size.x, size.z) * 0.5 * normalizeScale;
 
-    // Map trunk vertices into normalized tree-group space and find exact base & crown centers
+    // Second pass over trunk vertices in normalized tree-group space:
+    // find exact stemTopY and base cluster averages without allocating intermediate arrays.
     let stemTopY = -Infinity;
-    const stemVerts = [];
-    for (const rv of rawTrunkVerts) {
-      const nx = rv.x * normalizeScale + offset[0];
-      const ny = rv.y * normalizeScale + offset[1];
-      const nz = rv.z * normalizeScale + offset[2];
-      stemVerts.push({ x: nx, y: ny, z: nz });
-      if (ny > stemTopY) stemTopY = ny;
+    let baseCount = 0;
+    let sumBX = 0;
+    let sumBY = 0;
+    let sumBZ = 0;
+
+    for (const tMesh of trunkMeshes) {
+      const posAttr = tMesh.geometry?.attributes?.position;
+      if (!posAttr) continue;
+      for (let i = 0; i < posAttr.count; i += 1) {
+        vStemTmp.fromBufferAttribute(posAttr, i).applyMatrix4(tMesh.matrixWorld);
+        const nx = vStemTmp.x * normalizeScale + offset[0];
+        const ny = vStemTmp.y * normalizeScale + offset[1];
+        const nz = vStemTmp.z * normalizeScale + offset[2];
+        if (ny > stemTopY) stemTopY = ny;
+        if (ny <= 0.08) {
+          baseCount += 1;
+          sumBX += nx;
+          sumBY += ny;
+          sumBZ += nz;
+        }
+      }
     }
 
-    const trunkBaseCluster = stemVerts.filter((v) => v.y <= 0.08);
     let trunkBaseX = 0;
     let trunkBaseZ = 0;
-    if (trunkBaseCluster.length > 0) {
-      let sumBX = 0;
-      let sumBZ = 0;
-      for (const v of trunkBaseCluster) {
-        sumBX += v.x;
-        sumBZ += v.z;
-      }
-      trunkBaseX = sumBX / trunkBaseCluster.length;
-      trunkBaseZ = sumBZ / trunkBaseCluster.length;
+    let trunkBaseContactY = 0;
+    if (baseCount > 0) {
+      trunkBaseX = sumBX / baseCount;
+      trunkBaseZ = sumBZ / baseCount;
+      // Slight natural embed (up to 0.008 units) based on actual transformed trunk base vertices
+      // instead of rotated Box3 AABB corners that otherwise lift the trunk above the snow.
+      trunkBaseContactY = Math.min(0.008, sumBY / baseCount);
     } else if (trunkMeshes.length > 0) {
       const trunkBox = new THREE.Box3();
       const meshBox = new THREE.Box3();
@@ -477,19 +538,38 @@ function ChristmasTree({
 
     let crownX = trunkBaseX;
     let crownZ = trunkBaseZ;
-    const resolvedCrownY = stemTopY > 0 ? stemTopY : crownY;
+    const resolvedCrownY = stemTopY > 0 ? Math.max(stemTopY, crownY) : crownY;
+    const tipSourceMeshes =
+      crownY > stemTopY && foliageMeshes.length > 0 ? foliageMeshes : trunkMeshes;
 
-    const stemTipCluster = stemVerts.filter((v) => v.y >= resolvedCrownY - 0.06);
-    if (stemTipCluster.length > 0) {
-      let sumX = 0;
-      let sumZ = 0;
-      for (const v of stemTipCluster) {
-        sumX += v.x;
-        sumZ += v.z;
+    let tipCount = 0;
+    let sumTipX = 0;
+    let sumTipZ = 0;
+    for (const tipMesh of tipSourceMeshes) {
+      const posAttr = tipMesh.geometry?.attributes?.position;
+      if (!posAttr) continue;
+      tipMesh.updateMatrixWorld(true);
+      for (let i = 0; i < posAttr.count; i += 1) {
+        vStemTmp.fromBufferAttribute(posAttr, i).applyMatrix4(tipMesh.matrixWorld);
+        const ny = vStemTmp.y * normalizeScale + offset[1];
+        if (ny >= resolvedCrownY - 0.08) {
+          tipCount += 1;
+          sumTipX += vStemTmp.x * normalizeScale + offset[0];
+          sumTipZ += vStemTmp.z * normalizeScale + offset[2];
+        }
       }
-      crownX = sumX / stemTipCluster.length;
-      crownZ = sumZ / stemTipCluster.length;
     }
+    if (tipCount > 0) {
+      crownX = sumTipX / tipCount;
+      crownZ = sumTipZ / tipCount;
+    }
+
+    // Freeze static GLB child transforms now that world matrices and bounds are resolved.
+    cloned.traverse((obj) => {
+      if (obj !== cloned) {
+        obj.matrixAutoUpdate = false;
+      }
+    });
 
     const crownPos = [crownX, resolvedCrownY, crownZ];
 
@@ -628,6 +708,7 @@ function ChristmasTree({
       crownY: resolvedCrownY,
       crownPos,
       trunkBasePos,
+      trunkBaseContactY,
       maxRadius,
       fairyLightPoints: sampleBuckets,
     };
@@ -639,31 +720,14 @@ function ChristmasTree({
     const parent = assembly?.parent;
     if (!assembly || !parent) return;
 
-    // Measure the trunk after it has been attached to the live R3F hierarchy so
-    // all GLB node transforms and the normalization transform are represented.
+    // Align the actual transformed trunk base vertices (not the rotated Box3 AABB)
+    // with the center snow contact height.
     parent.updateWorldMatrix(true, false);
-    assembly.updateWorldMatrix(false, true);
-    const contactBounds = new THREE.Box3().makeEmpty();
-    const meshBounds = new THREE.Box3();
-    const contactMeshes = prepared.trunkMeshes.length
-      ? prepared.trunkMeshes
-      : [prepared.cloned];
-
-    for (const mesh of contactMeshes) {
-      meshBounds.setFromObject(mesh);
-      contactBounds.union(meshBounds);
-    }
-
-    if (contactBounds.isEmpty() || !Number.isFinite(contactBounds.min.y)) return;
-
     const parentScale = parent.getWorldScale(_worldScale).y;
     if (!Number.isFinite(parentScale) || Math.abs(parentScale) < 1e-8) return;
     const parentWorldY = parent.getWorldPosition(_worldPosition).y;
 
-    // Record the trunk's base in assembly-local coordinates and put it exactly
-    // on the center snow contact height. The legacy model stays untouched.
-    replacementBaseLocalMinYRef.current =
-      (contactBounds.min.y - parentWorldY) / parentScale - assembly.position.y;
+    replacementBaseLocalMinYRef.current = prepared.trunkBaseContactY;
     assembly.position.y =
       (SNOW_CONTACT_Y - parentWorldY) / parentScale -
       replacementBaseLocalMinYRef.current;
@@ -681,8 +745,10 @@ function ChristmasTree({
     const parentScaleY = parent.getWorldScale(_worldScale).y;
     if (!Number.isFinite(parentScaleY) || Math.abs(parentScaleY) < 1e-8) return;
     const parentWorldY = parent.getWorldPosition(_worldPosition).y;
-    assembly.position.y =
-      (SNOW_CONTACT_Y - parentWorldY) / parentScaleY - baseLocalMinY;
+    const nextY = (SNOW_CONTACT_Y - parentWorldY) / parentScaleY - baseLocalMinY;
+    if (Math.abs(assembly.position.y - nextY) > 1e-6) {
+      assembly.position.y = nextY;
+    }
   });
 
   useEffect(() => {
@@ -713,13 +779,12 @@ function ChristmasTree({
         : [trunkMesh.material];
 
       for (const mat of mats) {
-        if (!mat || !mat.color) continue;
-        if (trunkColorModified) {
-          mat.color.set(trunkColor);
-        } else {
-          const orig = prepared.originalTrunkColors.get(mat.uuid);
-          if (orig) mat.color.copy(orig);
-        }
+        applyMaterialTint(
+          mat,
+          trunkColor,
+          prepared.originalTrunkColors.get(mat?.uuid),
+          trunkColorModified
+        );
       }
     }
   }, [prepared, showTrunk, trunkColor, trunkColorModified]);
@@ -735,13 +800,12 @@ function ChristmasTree({
         if (mat.userData?.uFrost) {
           mat.userData.uFrost.value = frostAmount;
         }
-        if (!mat.color) continue;
-        if (colorModified) {
-          mat.color.set(color);
-        } else {
-          const orig = prepared.originalFoliageColors.get(mat.uuid);
-          if (orig) mat.color.copy(orig);
-        }
+        applyMaterialTint(
+          mat,
+          color,
+          prepared.originalFoliageColors.get(mat.uuid),
+          colorModified
+        );
       }
     }
   }, [prepared, color, colorModified, frostAmount]);
@@ -1149,7 +1213,7 @@ function ChristmasTree({
             <primitive
               object={prepared.cloned}
               onClick={handleTreeClick}
-              onPointerMove={(e) => handleDragMove(e, 'surface')}
+              onPointerMove={draggingItem ? (e) => handleDragMove(e, 'surface') : undefined}
             />
           </group>
 
@@ -1228,7 +1292,7 @@ function ChristmasTree({
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, 0.003, 0]}
         onClick={handleGroundClick}
-        onPointerMove={(e) => handleDragMove(e, 'ground')}
+        onPointerMove={draggingItem ? (e) => handleDragMove(e, 'ground') : undefined}
       >
         <circleGeometry args={[2.6, 32]} />
         <meshBasicMaterial transparent opacity={0} depthWrite={false} />

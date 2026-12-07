@@ -15,10 +15,20 @@ const DB_NAME = 'christmastree_share_previews_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'share_previews';
 
-const DEFAULT_WIDTH = 480;
-const DEFAULT_HEIGHT = 560;
-const DEFAULT_QUALITY = 0.86;
-const CAPTURE_VERSION = 3;
+const DEFAULT_WIDTH = 360;
+const DEFAULT_HEIGHT = 420;
+const DEFAULT_QUALITY = 0.8;
+const CAPTURE_VERSION = 4;
+
+export function getPersonalPreviewKey(personalTreeId, userId = null) {
+  if (personalTreeId) return `personal:${personalTreeId}`;
+  return userId ? `personal-workspace:${userId}` : 'personal-workspace:guest';
+}
+
+export function getSharedPreviewKey(tree) {
+  const id = tree?.id || tree?.sharedTreeId || null;
+  return id ? `shared:${id}` : null;
+}
 
 const urlCache = new Map(); // key -> { key, url, width, height, bytes, generationMs, updatedAt }
 const listeners = new Map(); // key -> Set<Function>
@@ -303,7 +313,7 @@ export async function captureShareTreeWebP(
     };
 }
 
-export async function saveShareTreePreview(previewKey, captureResult) {
+export async function saveShareTreePreview(previewKey, captureResult, meta = {}) {
   if (!previewKey || !captureResult?.blob) return null;
 
   const prev = urlCache.get(previewKey);
@@ -311,13 +321,18 @@ export async function saveShareTreePreview(previewKey, captureResult) {
     URL.revokeObjectURL(prev.url);
   }
 
+  const previewVersion = Number(meta?.previewVersion || captureResult.previewVersion || 1);
+  const ownerId = meta?.ownerId || captureResult.ownerId || null;
   const url = URL.createObjectURL(captureResult.blob);
   const entry = {
     previewKey,
     url,
-    width: captureResult.width,
-    height: captureResult.height,
-    bytes: captureResult.bytes,
+    captureVersion: CAPTURE_VERSION,
+    previewVersion,
+    ownerId,
+    width: captureResult.width || DEFAULT_WIDTH,
+    height: captureResult.height || DEFAULT_HEIGHT,
+    bytes: captureResult.bytes || captureResult.blob.size,
     generationMs: captureResult.generationMs || 0,
     updatedAt: Date.now(),
   };
@@ -331,11 +346,13 @@ export async function saveShareTreePreview(previewKey, captureResult) {
         tx.objectStore(STORE_NAME).put({
           previewKey,
           captureVersion: CAPTURE_VERSION,
+          previewVersion,
+          ownerId,
           blob: captureResult.blob,
-          mimeType: captureResult.mimeType,
-          width: captureResult.width,
-          height: captureResult.height,
-          bytes: captureResult.bytes,
+          mimeType: captureResult.mimeType || 'image/webp',
+          width: entry.width,
+          height: entry.height,
+          bytes: entry.bytes,
           generationMs: entry.generationMs,
           updatedAt: entry.updatedAt,
         });
@@ -349,6 +366,15 @@ export async function saveShareTreePreview(previewKey, captureResult) {
 
   notify(previewKey, entry);
   return entry;
+}
+
+export function clearInMemoryPreviewCache() {
+  for (const entry of urlCache.values()) {
+    if (entry?.url) {
+      URL.revokeObjectURL(entry.url);
+    }
+  }
+  urlCache.clear();
 }
 
 export async function loadShareTreePreview(previewKey) {
@@ -371,12 +397,20 @@ export async function loadShareTreePreview(previewKey) {
     }
   });
 
-  if (!record?.blob || record.captureVersion !== CAPTURE_VERSION) return null;
+  if (!record?.blob || record.captureVersion !== CAPTURE_VERSION) {
+    if (record && record.captureVersion !== CAPTURE_VERSION) {
+      deleteShareTreePreview(previewKey).catch(() => {});
+    }
+    return null;
+  }
 
   const url = URL.createObjectURL(record.blob);
   const entry = {
     previewKey,
     url,
+    captureVersion: record.captureVersion,
+    previewVersion: Number(record.previewVersion || 1),
+    ownerId: record.ownerId || null,
     width: record.width || DEFAULT_WIDTH,
     height: record.height || DEFAULT_HEIGHT,
     bytes: record.bytes || record.blob.size,
@@ -385,6 +419,30 @@ export async function loadShareTreePreview(previewKey) {
   };
   urlCache.set(previewKey, entry);
   return entry;
+}
+
+export async function deleteShareTreePreview(previewKey) {
+  if (!previewKey) return;
+  const prev = urlCache.get(previewKey);
+  if (prev?.url) {
+    URL.revokeObjectURL(prev.url);
+  }
+  urlCache.delete(previewKey);
+
+  const db = await openSharePreviewDB();
+  if (db) {
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(previewKey);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+  notify(previewKey, null);
 }
 
 export function subscribeToSharePreview(previewKey, callback) {

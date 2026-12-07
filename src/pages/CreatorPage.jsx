@@ -59,8 +59,12 @@ import {
 import { DECORATION_ITEMS } from '../data/decorationCatalog';
 import {
   captureShareTreeWebP,
+  getPersonalPreviewKey,
+  getSharedPreviewKey,
+  loadShareTreePreview,
   saveShareTreePreview,
 } from '../services/sharePreviewService';
+import { saveCloudTreePreview } from '../services/firebase/treePreviewService';
 import { selectTopperState } from '../features/topper/topperSlice';
 import {
   addGroupContribution,
@@ -811,11 +815,15 @@ export default function CreatorPage() {
           throw new Error('Shared tree storage verification failed.');
         }
 
+        let capturedShared = null;
         if (isSceneReady && rendererGetterRef.current) {
-          const captured = await captureShareTreeWebP(rendererGetterRef.current());
-          if (captured) {
-            const key = getSharedTreeCloudDocId(activeSharedTree);
-            await saveShareTreePreview(key, captured);
+          capturedShared = await captureShareTreeWebP(rendererGetterRef.current());
+          if (capturedShared) {
+            const key = getSharedPreviewKey(activeSharedTree);
+            await saveShareTreePreview(key, capturedShared, {
+              previewVersion: activeSharedTree.previewVersion || 1,
+              ownerId: activeSharedTree.ownerId || authUser?.id || null,
+            });
           }
         }
 
@@ -836,6 +844,23 @@ export default function CreatorPage() {
             authUser.id,
             metadataPayload
           );
+          if (capturedShared) {
+            const nextPreviewVersion = (activeSharedTree.previewVersion || 0) + 1;
+            const sharedKey = getSharedPreviewKey(activeSharedTree);
+            saveCloudTreePreview({
+              treeId: targetSharedId,
+              ownerId: authUser.id,
+              isShared: true,
+              blob: capturedShared.blob,
+              width: capturedShared.width,
+              height: capturedShared.height,
+              previewVersion: nextPreviewVersion,
+            }).catch(() => {});
+            saveShareTreePreview(sharedKey, capturedShared, {
+              previewVersion: nextPreviewVersion,
+              ownerId: authUser.id,
+            }).catch(() => {});
+          }
           setSharedCloudSaveStatus('saved_cloud');
         } else {
           setSharedCloudSaveStatus('local_only');
@@ -890,17 +915,29 @@ export default function CreatorPage() {
           dispatch(syncLinkedPersonalTree(unlinkedPreviewConfig));
         }
 
+        let capturedPersonal = null;
         if (isSceneReady && rendererGetterRef.current) {
-          const captured = await captureShareTreeWebP(rendererGetterRef.current());
-          if (captured) {
+          capturedPersonal = await captureShareTreeWebP(rendererGetterRef.current());
+          if (capturedPersonal) {
             await saveShareTreePreview(
-              urlPersonalTreeId ? `personal:${urlPersonalTreeId}` : 'personal-workspace',
-              captured
+              getPersonalPreviewKey(
+                currentPersonalTreeId || urlPersonalTreeId,
+                authUser?.id || null
+              ),
+              capturedPersonal,
+              {
+                previewVersion: currentPersonalTree?.previewVersion || 1,
+                ownerId: authUser?.id || null,
+              }
             );
             if (linkedPersonalSharedTree) {
               await saveShareTreePreview(
-                linkedPersonalSharedTree.id || linkedPersonalSharedTree.sharedTreeId,
-                captured
+                getSharedPreviewKey(linkedPersonalSharedTree),
+                capturedPersonal,
+                {
+                  previewVersion: linkedPersonalSharedTree.previewVersion || 1,
+                  ownerId: authUser?.id || null,
+                }
               );
             }
           }
@@ -918,6 +955,7 @@ export default function CreatorPage() {
           };
 
           const targetCloudId = urlPersonalTreeId || null;
+          let resolvedCloudId = targetCloudId;
           if (targetCloudId) {
             await dispatch(
               saveCloudPersonalTree({
@@ -934,10 +972,32 @@ export default function CreatorPage() {
                 ...cloudTreePayload,
               })
             ).unwrap();
+            resolvedCloudId = created.id;
             loadedCloudIdRef.current = created.id;
             navigate(`/create?treeId=${encodeURIComponent(created.id)}`, {
               replace: true,
             });
+          }
+
+          if (capturedPersonal && resolvedCloudId) {
+            const nextPreviewVersion = (currentPersonalTree?.previewVersion || 0) + 1;
+            saveCloudTreePreview({
+              treeId: resolvedCloudId,
+              ownerId: authUser.id,
+              isShared: false,
+              blob: capturedPersonal.blob,
+              width: capturedPersonal.width,
+              height: capturedPersonal.height,
+              previewVersion: nextPreviewVersion,
+            }).catch(() => {});
+            saveShareTreePreview(
+              getPersonalPreviewKey(resolvedCloudId, authUser.id),
+              capturedPersonal,
+              {
+                previewVersion: nextPreviewVersion,
+                ownerId: authUser.id,
+              }
+            ).catch(() => {});
           }
         } else {
           dispatch(setCloudSaveLocalOnly());
@@ -1024,18 +1084,29 @@ export default function CreatorPage() {
     handleSaveChanges();
   }, [activeModeKey, decorationsSignature, ruleMessage, handleSaveChanges]);
 
-  // Ensure Share modal always has a fresh v2 WebP preview when opened
+  // Ensure Share modal always has a fresh WebP preview when opened
   useEffect(() => {
     if (!isShareOpen || !isSceneReady || !rendererGetterRef.current) return;
     const key = activeSharedTree
-      ? activeSharedTree.id || activeSharedTree.sharedTreeId
+      ? getSharedPreviewKey(activeSharedTree)
       : linkedPersonalSharedTree
-        ? linkedPersonalSharedTree.id || linkedPersonalSharedTree.sharedTreeId
-        : 'personal-workspace';
+        ? getSharedPreviewKey(linkedPersonalSharedTree)
+        : getPersonalPreviewKey(
+            currentPersonalTreeId || urlPersonalTreeId,
+            authUser?.id || null
+          );
     captureShareTreeWebP(rendererGetterRef.current()).then((captured) => {
       if (captured) saveShareTreePreview(key, captured);
     });
-  }, [isShareOpen, isSceneReady, activeSharedTree, linkedPersonalSharedTree]);
+  }, [
+    isShareOpen,
+    isSceneReady,
+    activeSharedTree,
+    linkedPersonalSharedTree,
+    currentPersonalTreeId,
+    urlPersonalTreeId,
+    authUser?.id,
+  ]);
   const prevLinkedIdRef = useRef(linkedPersonalSharedTree?.id || null);
   useEffect(() => {
     const nextId = linkedPersonalSharedTree?.id || null;
@@ -1045,11 +1116,40 @@ export default function CreatorPage() {
     }
     prevLinkedIdRef.current = nextId;
     if (isSceneReady && rendererGetterRef.current) {
+      const sharedKey = getSharedPreviewKey(linkedPersonalSharedTree);
       captureShareTreeWebP(rendererGetterRef.current()).then((captured) => {
-        if (captured) saveShareTreePreview(nextId, captured);
+        if (captured && sharedKey) saveShareTreePreview(sharedKey, captured);
       });
     }
-  }, [linkedPersonalSharedTree?.id, isSceneReady]);
+  }, [linkedPersonalSharedTree, isSceneReady]);
+
+  // Seed a preview once on initial scene ready if none is cached at current version
+  useEffect(() => {
+    if (!isSceneReady || !rendererGetterRef.current) return undefined;
+    const key = activeSharedTree
+      ? getSharedPreviewKey(activeSharedTree)
+      : getPersonalPreviewKey(
+          currentPersonalTreeId || urlPersonalTreeId,
+          authUser?.id || null
+        );
+    if (!key) return undefined;
+    let active = true;
+    loadShareTreePreview(key).then((existing) => {
+      if (!active || existing || !rendererGetterRef.current) return;
+      captureShareTreeWebP(rendererGetterRef.current()).then((captured) => {
+        if (active && captured) saveShareTreePreview(key, captured);
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    isSceneReady,
+    activeSharedTree,
+    currentPersonalTreeId,
+    urlPersonalTreeId,
+    authUser?.id,
+  ]);
 
   useEffect(() => {
     const el = sidebarRef.current;
@@ -1108,6 +1208,9 @@ export default function CreatorPage() {
             onError={(msg) => setLoadError(msg)}
             cameraAction={cameraAction}
             sharedTree={activeSharedTree}
+            placementArmed={Boolean(
+              isPlacementArmed && !(activeSharedTree && hasCurrentUserUsedSlot)
+            )}
             selectedSharedDecorationId={selectedSharedDecorationId}
             onSelectSharedDecoration={setSelectedSharedDecorationId}
             onOrnamentSelected={(selectedId) => {

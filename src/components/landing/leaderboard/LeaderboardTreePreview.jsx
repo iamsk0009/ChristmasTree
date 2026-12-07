@@ -1,12 +1,10 @@
-import { lazy, Suspense } from 'react';
-
-const SharedTreeCardPreview = lazy(() =>
-  import('../../shared/SharedTreeCardPreview')
-);
+import TreePreviewImage from '../../shared/TreePreviewImage';
+import { getSharedPreviewKey } from '../../../services/sharePreviewService';
 
 /**
- * Reuses the existing SharedTreeCardPreview 3D component so Friends Group Leaderboard
- * cards always display each group's latest saved 3D tree configuration.
+ * Lightweight WebP leaderboard card preview backed by sharePreviewService,
+ * avoiding multiple WebGL Canvas contexts on the landing page.
+ * Clicking opens LeaderboardTreeModal for interactive 3D inspection.
  */
 export default function LeaderboardTreePreview({
   groupConfig,
@@ -27,24 +25,21 @@ export default function LeaderboardTreePreview({
       }}
       className="group/preview relative w-full cursor-pointer overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-[#D6AD43]"
     >
-      <Suspense
-        fallback={
-          <div
-            className={`w-full bg-[#04120E] ${
-              isWinner ? 'h-68 sm:h-76' : 'h-56 sm:h-64'
-            }`}
-          />
+      <TreePreviewImage
+        previewKey={getSharedPreviewKey(groupConfig)}
+        cloudTreeId={
+          !groupConfig?.isDemo
+            ? groupConfig?.id || groupConfig?.sharedTreeId || null
+            : null
         }
-      >
-        <SharedTreeCardPreview
-          treeConfiguration={groupConfig?.treeConfiguration}
-          decorations={groupConfig?.decorations}
-          wishDecorations={groupConfig?.wishDecorations}
-          topper={groupConfig?.topper}
-          lighting={groupConfig?.lighting}
-          heightClassName={isWinner ? 'h-68 sm:h-76' : 'h-56 sm:h-64'}
-        />
-      </Suspense>
+        expectedVersion={groupConfig?.previewVersion || 0}
+        isAuthorized={
+          groupConfig?.visibility === 'public' || Boolean(groupConfig?.isDemo)
+        }
+        alt={`${groupConfig?.groupName || 'Group'} Christmas tree preview`}
+        heightClassName={isWinner ? 'h-68 sm:h-76' : 'h-56 sm:h-64'}
+        fallbackMessage="Click to inspect in 3D"
+      />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpDown,
@@ -45,11 +45,12 @@ import TopNav from '../components/ui/TopNav';
 import FestiveToast from '../components/ui/FestiveToast';
 import LandingFooter from '../components/landing/LandingFooter';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
+import TreePreviewImage from '../components/shared/TreePreviewImage';
 import PersonalCloudTreesSection from '../components/personal/PersonalCloudTreesSection';
-
-const SharedTreeCardPreview = lazy(() =>
-  import('../components/shared/SharedTreeCardPreview')
-);
+import {
+  deleteShareTreePreview,
+  getSharedPreviewKey,
+} from '../services/sharePreviewService';
 
 export default function MySharedTreesPage() {
   const dispatch = useAppDispatch();
@@ -456,21 +457,22 @@ export default function MySharedTreesPage() {
                 key={tree.id}
                 className="group relative flex flex-col overflow-hidden rounded-2xl border border-[#D6AD43]/25 bg-[#061812]/90 shadow-xl transition-all duration-300 hover:-translate-y-1 hover:border-[#D6AD43]/55"
               >
-                {/* Live 3D Shared Tree Preview */}
+                {/* Shared Tree WebP Preview */}
                 <div className="relative w-full">
-                  <Suspense
-                    fallback={
-                      <div className="h-56 w-full bg-[#04120E]" />
+                  <TreePreviewImage
+                    previewKey={getSharedPreviewKey(tree)}
+                    cloudTreeId={useCloudShared ? tree.id || tree.sharedTreeId : null}
+                    expectedVersion={tree.previewVersion || 0}
+                    isAuthorized={
+                      tree.visibility === 'public' ||
+                      tree.ownerId === currentUserId ||
+                      (Array.isArray(tree.memberIds) &&
+                        tree.memberIds.includes(currentUserId))
                     }
-                  >
-                    <SharedTreeCardPreview
-                      treeConfiguration={tree.treeConfiguration}
-                      decorations={tree.decorations}
-                      wishDecorations={tree.wishDecorations}
-                      topper={tree.topper}
-                      lighting={tree.lighting}
-                    />
-                  </Suspense>
+                    alt={`${tree.groupName || 'Shared'} Christmas tree preview`}
+                    heightClassName="h-56"
+                    fallbackMessage="Open tree to generate preview"
+                  />
 
                   {/* Visibility badge (owner-only toggle) */}
                   <button
@@ -813,6 +815,7 @@ export default function MySharedTreesPage() {
                           actorId: currentUserId,
                         })
                       ).unwrap();
+                      deleteShareTreePreview(getSharedPreviewKey(target)).catch(() => {});
                       showToast(`Deleted "${target.groupName}"`);
                       setDeleteTarget(null);
                     } catch (err) {
@@ -829,6 +832,7 @@ export default function MySharedTreesPage() {
                         actorId: currentUserId,
                       })
                     );
+                    deleteShareTreePreview(getSharedPreviewKey(target)).catch(() => {});
                     showToast(`Deleted "${target.groupName}"`);
                     setDeleteTarget(null);
                   }
