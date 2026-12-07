@@ -72,7 +72,11 @@ import {
   clearRuleMessage,
   finishCloudSharedContribution,
   finishLocalSharedContribution,
+  removeCloudTreeMember,
+  revokeCloudInvitation,
+  revokeInvitation,
   selectActiveSharedTreeId,
+  selectPendingInvitations,
   selectSavedTrees,
   selectSavedTreesRuleMessage,
   setActiveSharedTree,
@@ -128,6 +132,7 @@ import MobileDecorBottomSheet from '../components/ui/MobileDecorBottomSheet';
 import MobileDecorOverlay from '../components/ui/MobileDecorOverlay';
 import MobileExpandableDrawer from '../components/ui/MobileExpandableDrawer';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
+import SharedGroupMembers from '../components/shared/SharedGroupMembers';
 // AR TEMPORARILY DISABLED
 // AR will be re-enabled after the main Christmas Tree Creator project is completed.
 // Preserve the original implementation. Do not delete.
@@ -206,6 +211,9 @@ export default function CreatorPage() {
   const [isMobileDrawerExpanded, setIsMobileDrawerExpanded] = useState(false);
   const [mobileDecorMode, setMobileDecorMode] = useState('idle'); // 'idle' | 'selecting' | 'placing'
   const [isFinishingDecoration, setIsFinishingDecoration] = useState(false);
+  const [isMobileMembersOpen, setIsMobileMembersOpen] = useState(false);
+  const [isMobilePrivacyOpen, setIsMobilePrivacyOpen] = useState(false);
+  const pendingInvitations = useAppSelector(selectPendingInvitations);
   const feedbackTimerRef = useRef(null);
 
   const handlePlacementRejected = (reason) => {
@@ -1242,7 +1250,11 @@ export default function CreatorPage() {
             }`}
           >
             {/* Camera & Undo/Redo Controls */}
-            <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-[#D6AD43]/25 bg-[#061812]/85 p-1 shadow-lg backdrop-blur-xl">
+            <div
+              className={`pointer-events-auto ${
+                activeSharedTree ? 'hidden lg:flex' : 'flex'
+              } items-center gap-1 rounded-full border border-[#D6AD43]/25 bg-[#061812]/85 p-1 shadow-lg backdrop-blur-xl`}
+            >
               <button
                 type="button"
                 disabled={!canUndo}
@@ -1307,7 +1319,11 @@ export default function CreatorPage() {
               </button>
             </div>
 
-            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div
+              className={`pointer-events-auto ${
+                activeSharedTree ? 'hidden lg:flex' : 'flex'
+              } flex-wrap items-center gap-1.5 sm:gap-2`}
+            >
               <button
                 type="button"
                 disabled={saveStatus === 'saving'}
@@ -1382,9 +1398,173 @@ export default function CreatorPage() {
                   <ARLaunchButton sharedTree={activeSharedTree} /> */}
             </div>
 
-            {/* Shared Tree Context Banner */}
+            {/* Mobile Shared Tree Floating Corner Controls */}
             {activeSharedTree && (
-              <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-full sm:rounded-2xl border border-[#D6AD43]/35 bg-[#041512]/90 px-2.5 py-1 text-xs shadow-xl backdrop-blur-xl sm:gap-2 sm:px-3 sm:py-2">
+              <div className="lg:hidden flex w-full items-start justify-between gap-2">
+                {/* Top-Left: Circular Back Button */}
+                <button
+                  type="button"
+                  onClick={() => navigate('/my-trees')}
+                  aria-label="Back to My Trees"
+                  className="pointer-events-auto flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#D6AD43]/45 bg-[#061812]/80 text-[#F5D78E] shadow-lg backdrop-blur-xl transition-colors hover:border-[#D6AD43] hover:bg-[#0B291F]/90"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+
+                {/* Top-Right: Members, Privacy, Share Circular Icon Buttons */}
+                <div className="pointer-events-auto relative flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobilePrivacyOpen(false);
+                      setIsMobileMembersOpen((v) => !v);
+                    }}
+                    aria-label="Group members"
+                    aria-expanded={isMobileMembersOpen}
+                    className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-colors ${
+                      isMobileMembersOpen
+                        ? 'border-[#D6AD43] bg-[#0B291F]/95 text-[#F5D78E]'
+                        : 'border-[#D6AD43]/45 bg-[#061812]/80 text-[#D6AD43] hover:border-[#D6AD43] hover:bg-[#0B291F]/90'
+                    }`}
+                  >
+                    <Users className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMembersOpen(false);
+                      setIsMobilePrivacyOpen((v) => !v);
+                    }}
+                    aria-label={
+                      activeSharedTree.visibility === 'public'
+                        ? 'Public tree privacy info'
+                        : 'Private tree privacy info'
+                    }
+                    aria-expanded={isMobilePrivacyOpen}
+                    className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-colors ${
+                      isMobilePrivacyOpen
+                        ? 'border-[#D6AD43] bg-[#0B291F]/95 text-[#F5D78E]'
+                        : 'border-[#D6AD43]/45 bg-[#061812]/80 text-[#D6AD43] hover:border-[#D6AD43] hover:bg-[#0B291F]/90'
+                    }`}
+                  >
+                    {activeSharedTree.visibility === 'public' ? (
+                      <Globe className="h-4 w-4" />
+                    ) : (
+                      <Lock className="h-4 w-4" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMembersOpen(false);
+                      setIsMobilePrivacyOpen(false);
+                      setIsShareOpen(true);
+                    }}
+                    aria-label="Share tree"
+                    className="flex h-10 w-10 items-center justify-center rounded-full border border-[#D6AD43]/45 bg-[#061812]/80 text-[#D6AD43] shadow-lg backdrop-blur-xl transition-colors hover:border-[#D6AD43] hover:bg-[#0B291F]/90"
+                  >
+                    <Share2 className="h-4 w-4" />
+                  </button>
+
+                  {/* Mobile Members Popover */}
+                  {isMobileMembersOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Shared tree members"
+                      className="ct-scroll absolute right-0 top-12 z-40 max-h-[60vh] w-[min(20rem,calc(100vw-24px))] overflow-y-auto rounded-2xl border border-[#D6AD43]/35 bg-[#041512]/95 p-4 shadow-2xl backdrop-blur-xl"
+                    >
+                      <div className="mb-3 flex items-center justify-between border-b border-[#F7F3E9]/10 pb-2">
+                        <span className="truncate text-xs font-semibold text-[#F5D78E]">
+                          {activeSharedTree.groupName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsMobileMembersOpen(false)}
+                          aria-label="Close members"
+                          className="text-[11px] font-medium text-[#8BA399] hover:text-[#F7F3E9]"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <SharedGroupMembers
+                        sharedTree={activeSharedTree}
+                        pendingInvitations={pendingInvitations}
+                        onRevokeInvitation={async (id) => {
+                          if (!currentUserId) return;
+                          if (useCloudShared) {
+                            await dispatch(
+                              revokeCloudInvitation({ id, actorId: currentUserId })
+                            );
+                          } else {
+                            dispatch(revokeInvitation({ id, actorId: currentUserId }));
+                          }
+                        }}
+                        onRemoveMember={async (member) => {
+                          if (!currentUserId || !useCloudShared || !member?.id) return;
+                          await dispatch(
+                            removeCloudTreeMember({
+                              treeId: activeSharedTree.id,
+                              memberUid: member.id,
+                              actorUid: currentUserId,
+                            })
+                          );
+                        }}
+                        compact
+                      />
+                    </div>
+                  )}
+
+                  {/* Mobile Privacy Info Popover */}
+                  {isMobilePrivacyOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Tree privacy info"
+                      className="absolute right-0 top-12 z-40 w-[min(17.5rem,calc(100vw-24px))] rounded-2xl border border-[#D6AD43]/35 bg-[#041512]/95 p-4 text-xs shadow-2xl backdrop-blur-xl"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#F5D78E]">
+                          {activeSharedTree.visibility === 'public' ? (
+                            <Globe className="h-3.5 w-3.5 text-emerald-300" />
+                          ) : (
+                            <Lock className="h-3.5 w-3.5 text-amber-300" />
+                          )}
+                          {activeSharedTree.visibility === 'public'
+                            ? 'Public Tree'
+                            : 'Private Tree'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsMobilePrivacyOpen(false)}
+                          aria-label="Close privacy info"
+                          className="text-[11px] font-medium text-[#8BA399] hover:text-[#F7F3E9]"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-[#8BA399]">
+                        {activeSharedTree.visibility === 'public'
+                          ? 'Visible on Explore. Only accepted members can decorate or leave wishes.'
+                          : 'Invite only. Only accepted members can view or decorate this tree.'}
+                      </p>
+                      <div className="mt-2.5 flex items-center justify-between border-t border-[#F7F3E9]/10 pt-2 text-[10.5px] text-[#F7F3E9]/80">
+                        <span className="truncate">
+                          Host: {activeSharedTree.ownerName || 'Owner'}
+                        </span>
+                        <span className="shrink-0 text-[#D6AD43]">
+                          {activeSharedTree.members?.length || 1} members
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Shared Tree Context Banner (Desktop) */}
+            {activeSharedTree && (
+              <div className="pointer-events-auto hidden lg:flex max-w-full flex-wrap items-center gap-2 rounded-2xl border border-[#D6AD43]/35 bg-[#041512]/90 px-3 py-2 text-xs shadow-xl backdrop-blur-xl">
                 <button
                   type="button"
                   onClick={() => navigate('/my-trees')}
@@ -1475,7 +1655,11 @@ export default function CreatorPage() {
           {(placementFeedback || (activeSharedTree && ruleMessage)) && (
             <div
               className={`pointer-events-none absolute left-1/2 z-30 flex w-max max-w-[92vw] -translate-x-1/2 flex-col items-center gap-2 ${
-                isSidebarOpen ? 'bottom-4 lg:bottom-6 lg:pr-[330px]' : 'bottom-24 lg:bottom-6'
+                isSidebarOpen
+                  ? 'bottom-4 lg:bottom-6 lg:pr-[330px]'
+                  : activeSharedTree
+                    ? 'bottom-16 lg:bottom-6'
+                    : 'bottom-24 lg:bottom-6'
               }`}
             >
               {placementFeedback && (
@@ -1548,7 +1732,11 @@ export default function CreatorPage() {
             !(activeSharedTree && hasCurrentUserUsedSlot) &&
             !isSidebarOpen &&
             !placementFeedback && (
-              <div className="md:hidden pointer-events-none absolute inset-x-0 bottom-2.5 z-20 flex justify-center px-3">
+              <div
+                className={`md:hidden pointer-events-none absolute inset-x-0 z-20 flex justify-center px-3 ${
+                  activeSharedTree ? 'bottom-14' : 'bottom-2.5'
+                }`}
+              >
                 <div className="flex items-center gap-2 rounded-full border border-[#D6AD43]/40 bg-[#041512]/90 px-3.5 py-1.5 text-[11px] text-[#F5D78E] shadow-lg backdrop-blur-md">
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/30"
@@ -1562,6 +1750,32 @@ export default function CreatorPage() {
                     to place <strong>{armedCatalogItem.name}</strong>
                   </span>
                 </div>
+              </div>
+            )}
+
+          {/* Mobile Floating Finish Decoration Button (Shared Tree only, above bottom panel) */}
+          {activeSharedTree &&
+            !isSidebarOpen &&
+            !(activeSection === 'decorate' && mobileDecorMode !== 'idle') && (
+              <div className="lg:hidden pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
+                {hasCurrentUserUsedSlot ? (
+                  <span className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-[#D6AD43]/40 bg-[#061812]/88 px-4 py-2 text-xs font-medium text-[#F5D78E] shadow-lg backdrop-blur-xl">
+                    <Lock className="h-3.5 w-3.5 text-[#D6AD43]" />
+                    <span>Completed · Locked</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isFinishingDecoration}
+                    onClick={handleFinishDecoration}
+                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-[#D6AD43]/60 bg-[#06281E]/92 px-5 py-2 text-xs font-semibold text-[#F7F3E9] shadow-[0_8px_24px_rgba(0,0,0,0.45)] backdrop-blur-xl transition-all hover:border-[#D6AD43] hover:bg-[#0B3B2B] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <Check className="h-3.5 w-3.5 text-[#D6AD43]" />
+                    <span>
+                      {isFinishingDecoration ? 'Finishing...' : 'Finish Decoration'}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 

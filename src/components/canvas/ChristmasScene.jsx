@@ -417,6 +417,7 @@ export default function ChristmasScene({
   const currentActorId =
     activeUser?.id || (!isFirebaseConfigured ? SIMULATED_CURRENT_USER.id : null);
   const controlsRef = useRef(null);
+  const sceneContainerRef = useRef(null);
   const [graphicsTierOverride, setGraphicsTierOverride] = useState(null);
   const graphics = useMemo(
     () => getAdaptiveGraphicsProfile(graphicsTierOverride),
@@ -440,17 +441,29 @@ export default function ChristmasScene({
     setTreeViewZoom(zoom);
   }, []);
 
-  const handleTreeZoomWheel = useCallback((e) => {
-    if (isDraggingOrnamentRef.current || !Number.isFinite(e.deltaY) || e.deltaY === 0) {
-      return;
-    }
-    e.preventDefault();
-    const delta =
-      e.deltaY *
-      (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1);
-    applyTreeViewZoom(
-      treeViewZoomRef.current * Math.pow(0.95, (delta * 0.85) / 100)
-    );
+  useEffect(() => {
+    const container = sceneContainerRef.current;
+    if (!container) return undefined;
+
+    const handleTreeZoomWheel = (e) => {
+      if (isDraggingOrnamentRef.current || !Number.isFinite(e.deltaY) || e.deltaY === 0) {
+        return;
+      }
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+      const delta =
+        e.deltaY *
+        (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1);
+      applyTreeViewZoom(
+        treeViewZoomRef.current * Math.pow(0.95, (delta * 0.85) / 100)
+      );
+    };
+
+    container.addEventListener('wheel', handleTreeZoomWheel, { passive: false });
+    return () => {
+      container.removeEventListener('wheel', handleTreeZoomWheel);
+    };
   }, [applyTreeViewZoom]);
 
   useEffect(() => {
@@ -742,7 +755,7 @@ export default function ChristmasScene({
 
   return (
     <div
-      onWheel={handleTreeZoomWheel}
+      ref={sceneContainerRef}
       className={`relative h-full w-full overflow-hidden ${sceneCursorClass} ${
         studioInspection ? 'bg-[#D9D5CC]' : 'bg-[#061522]'
       }`}
