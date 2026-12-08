@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
+import { trackEvent } from '../analytics';
 import { TREES_COLLECTION } from './treeService';
 import { DECORATION_ITEMS } from '../../data/decorationCatalog';
 import {
@@ -534,6 +535,19 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
       };
     });
 
+    const addedDecorationType =
+      config.catalogId === 'lights'
+        ? 'lights'
+        : config.catalogId === 'topper'
+          ? 'topper'
+          : config.category === 'gifts' || config.shape === 'gift'
+            ? 'gift'
+            : 'ornament';
+    trackEvent('decoration_added', {
+      tree_type: 'shared',
+      decoration_type: addedDecorationType,
+    });
+
     return result;
   } catch (err) {
     throw new Error(mapFirestoreContributionError(err, 'Could not save your contribution.'));
@@ -554,6 +568,8 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
 
   const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
   const contributionRef = doc(treeRef, CONTRIBUTIONS_SUBCOLLECTION, uid);
+
+  let removedDecorationType = 'ornament';
 
   try {
     await runTransaction(firestoreDb, async (tx) => {
@@ -598,6 +614,14 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
 
       // Use the catalog ID from the decoration document being deleted.
       const catalogId = ornamentData.catalogId || ornamentData.shape || ornamentData.decorationType;
+      removedDecorationType =
+        catalogId === 'lights'
+          ? 'lights'
+          : catalogId === 'topper'
+            ? 'topper'
+            : ornamentData.category === 'gifts' || ornamentData.shape === 'gift'
+              ? 'gift'
+              : 'ornament';
 
       // One-decoration-type-at-a-time check: the decoration being deleted belongs to
       // this participant, so its catalogId IS their active type. Deleting it is always
@@ -683,6 +707,11 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
       tx.update(treeRef, treeUpdateOnDelete);
     });
 
+    trackEvent('decoration_removed', {
+      tree_type: 'shared',
+      decoration_type: removedDecorationType,
+    });
+
     return { ok: true, contributionId: uid, decorationId };
   } catch (err) {
     throw new Error(mapFirestoreContributionError(err, 'Could not remove your decoration.'));
@@ -699,6 +728,8 @@ export async function updateSharedTreeContribution({ treeId, decorationId = null
 
   const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
   const contributionRef = doc(treeRef, CONTRIBUTIONS_SUBCOLLECTION, uid);
+
+  let removedDecorationType = 'ornament';
 
   try {
     await runTransaction(firestoreDb, async (tx) => {
@@ -834,6 +865,8 @@ export async function finishSharedTreeContribution({ treeId }) {
   const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
   const contributionRef = doc(treeRef, CONTRIBUTIONS_SUBCOLLECTION, uid);
 
+  let removedDecorationType = 'ornament';
+
   try {
     await runTransaction(firestoreDb, async (tx) => {
       const [treeSnap, contribSnap] = await Promise.all([
@@ -871,6 +904,10 @@ export async function finishSharedTreeContribution({ treeId }) {
           updatedAt: serverTimestamp(),
         });
       }
+    });
+
+    trackEvent('finish_decoration', {
+      tree_type: 'shared',
     });
 
     return {

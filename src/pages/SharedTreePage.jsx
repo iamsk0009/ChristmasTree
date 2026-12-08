@@ -28,6 +28,7 @@ import {
   upsertCloudSharedTree,
 } from '../features/savedTrees/savedTreesSlice';
 import { isFirebaseConfigured } from '../services/firebase/firebase';
+import { trackEvent } from '../services/analytics';
 import {
   getSharedTreeByShareIdOrToken,
   serializeSharedTreeForRedux,
@@ -70,6 +71,7 @@ export default function SharedTreePage() {
   const { shareId } = useParams();
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
+  const trackedViewTreeIdRef = useRef(null);
 
   const trees = useAppSelector(selectSavedTrees);
   const tree = useMemo(
@@ -207,6 +209,16 @@ export default function SharedTreePage() {
       active = false;
     };
   }, [shareId, tree?.id, dispatch]);
+
+  useEffect(() => {
+    if (!tree?.id) return;
+    if (trackedViewTreeIdRef.current === tree.id) return;
+    trackedViewTreeIdRef.current = tree.id;
+    trackEvent('view_shared_tree', {
+      tree_type: 'shared',
+      visibility: tree.visibility === 'public' ? 'public' : 'private',
+    });
+  }, [tree?.id, tree?.visibility]);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !tree?.id) return undefined;

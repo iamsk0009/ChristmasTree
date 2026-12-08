@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { trackEvent } from '../../../services/analytics';
 import {
   ChevronRight,
   Copy,
@@ -391,6 +392,10 @@ export default function GiftsPanel({
                       }
                     } else {
                       dispatch(removeOrnament(selectedGift.id));
+                      trackEvent('decoration_removed', {
+                        tree_type: 'personal',
+                        decoration_type: 'gift',
+                      });
                     }
                   }}
                   title="Delete"

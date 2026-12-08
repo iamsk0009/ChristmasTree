@@ -16,6 +16,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
+import { trackEvent } from '../analytics';
 import {
   sanitizeFirestorePayload,
   sanitizeTreeConfiguration,
@@ -147,6 +148,12 @@ export async function createTreeDocument(ownerUid, treeInput) {
 
   const sanitizedPayload = sanitizeFirestorePayload(payload);
   await setDoc(docRef, sanitizedPayload);
+  if (!isShared) {
+    trackEvent('create_personal_tree', {
+      tree_type: 'personal',
+      visibility,
+    });
+  }
   return {
     ...sanitizedPayload,
     createdAt: new Date().toISOString(),
@@ -714,6 +721,11 @@ export async function createSharedTree({
     batch.set(item.ref, item.data);
   }
   await batch.commit();
+
+  trackEvent('create_shared_tree', {
+    tree_type: 'shared',
+    visibility: resolvedVisibility,
+  });
 
   return serializeSharedTreeForRedux(
     treeRef.id,

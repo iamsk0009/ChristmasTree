@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAppDispatch, useAppSelector } from './app/hooks';
 import {
   selectCurrentUser,
@@ -25,6 +25,7 @@ import {
 } from './features/savedTrees/savedTreesSlice';
 import { clearCloudWishes } from './features/wishes/wishesSlice';
 import { clearInMemoryPreviewCache } from './services/sharePreviewService';
+import { initAnalytics, trackPageView } from './services/analytics';
 import ErrorBoundary from './components/ui/ErrorBoundary';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 
@@ -50,6 +51,20 @@ const HelpPage = lazy(() => import('./pages/HelpPage'));
 const TermsPage = lazy(() => import('./pages/TermsPage'));
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage'));
 const ContactPage = lazy(() => import('./pages/ContactPage'));
+
+function AnalyticsRouteTracker() {
+  const location = useLocation();
+
+  useEffect(() => {
+    initAnalytics();
+  }, []);
+
+  useEffect(() => {
+    trackPageView(location.pathname);
+  }, [location.pathname]);
+
+  return null;
+}
 
 function RouteFallback() {
   return (
@@ -139,6 +154,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <BrowserRouter>
+        <AnalyticsRouteTracker />
         <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/" element={<LandingPage />} />

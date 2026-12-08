@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { trackEvent } from '../../../services/analytics';
 import {
   Bell,
   ChevronRight,
@@ -435,6 +436,13 @@ export default function DecoratePanel({
                       }
                     } else {
                       dispatch(removeOrnament(selectedItem.id));
+                      trackEvent('decoration_removed', {
+                        tree_type: 'personal',
+                        decoration_type:
+                          selectedItem.category === 'gifts' || selectedItem.shape === 'gift'
+                            ? 'gift'
+                            : 'ornament',
+                      });
                     }
                   }}
                   title="Delete"

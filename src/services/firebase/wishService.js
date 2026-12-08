@@ -15,6 +15,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
+import { trackEvent } from '../analytics';
 import { TREES_COLLECTION } from './treeService';
 import {
   DEFAULT_CHRISTMAS_REVEAL_AT,
@@ -158,6 +159,7 @@ export async function createWish({
   };
 
   await setDoc(docRef, payload);
+  trackEvent('wish_created', { tree_type: 'shared' });
   return serializeWishDoc(
     docRef.id,
     {

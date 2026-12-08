@@ -19,6 +19,7 @@ import {
   verifyPasswordResetCode,
 } from 'firebase/auth';
 import { firebaseAuth, isFirebaseConfigured } from './firebase';
+import { trackEvent } from '../analytics';
 
 const GOOGLE_REDIRECT_STORAGE_KEY = 'ct_google_redirect_to';
 const GOOGLE_REDIRECT_PENDING_KEY = 'ct_google_redirect_pending';
@@ -160,6 +161,7 @@ export async function registerWithEmail({ name, email, password }) {
       await updateProfile(credential.user, { displayName: trimmedName });
     }
     await sendEmailVerification(credential.user);
+    trackEvent('sign_up', { method: 'email' });
     return {
       user: serializeFirebaseUser(credential.user),
       emailVerified: Boolean(credential.user.emailVerified),
@@ -178,6 +180,7 @@ export async function loginWithEmail({ email, password }) {
       password
     );
     await reload(credential.user);
+    trackEvent('login', { method: 'email' });
     return {
       user: serializeFirebaseUser(credential.user),
       emailVerified: Boolean(credential.user.emailVerified),
@@ -191,6 +194,7 @@ export async function logoutUser() {
   if (!firebaseAuth) return;
   try {
     await firebaseSignOut(firebaseAuth);
+    trackEvent('logout');
   } catch (error) {
     throw new Error(mapFirebaseAuthError(error));
   }
@@ -295,6 +299,7 @@ export async function signInWithGoogle(redirectTo = '/my-trees') {
       // because cross-origin signInWithRedirect breaks under modern browser storage partitioning.
       const credential = await signInWithPopup(firebaseAuth, provider);
       clearSavedAuthRedirectTarget();
+      trackEvent('login', { method: 'google' });
       return {
         user: serializeFirebaseUser(credential.user),
         emailVerified: Boolean(credential.user.emailVerified),
@@ -346,6 +351,7 @@ export async function resolveGoogleRedirectResult() {
 
     if (result?.user) {
       clearSavedAuthRedirectTarget();
+      trackEvent('login', { method: 'google' });
       return {
         user: serializeFirebaseUser(result.user),
         redirectTo: savedRedirectTo || '/my-trees',
@@ -356,6 +362,7 @@ export async function resolveGoogleRedirectResult() {
     if (firebaseAuth.currentUser) {
       if (wasRedirectPending) {
         clearSavedAuthRedirectTarget();
+        trackEvent('login', { method: 'google' });
       }
       return {
         user: serializeFirebaseUser(firebaseAuth.currentUser),

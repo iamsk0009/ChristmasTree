@@ -16,6 +16,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { trackEvent } from '../analytics';
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
 import {
   MEMBERS_SUBCOLLECTION,
@@ -248,6 +249,7 @@ export async function createInvitation({
   };
 
   await setDoc(docRef, payload);
+  trackEvent('invite_sent', { tree_type: 'shared' });
   return serializeInvitationDoc(docRef.id, {
     ...payload,
     expiresAt: new Date(expiresAtMs).toISOString(),
@@ -546,6 +548,10 @@ export async function acceptInvitation({
     }
     throw err;
   }
+  trackEvent('join_shared_tree', {
+    tree_type: 'shared',
+    method: invitationId ? 'invite' : 'share_link',
+  });
   return { treeId: resolvedTreeId, memberId: uid, alreadyMember: false };
 }
 

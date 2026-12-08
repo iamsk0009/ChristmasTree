@@ -44,6 +44,7 @@ import {
 } from '../../utils/contributionRules';
 import { getPublicSenderLabel } from '../../utils/wishHelpers';
 import { useTreeAnimation } from '../../hooks/useTreeAnimation';
+import { trackEvent } from '../../services/analytics';
 import TreeTopper from './TreeTopper';
 import TreeFairyLights from './TreeFairyLights';
 import TreeOrnaments from './TreeOrnaments';
@@ -1059,6 +1060,13 @@ function ChristmasTree({
       onPlaceSharedDecoration?.(result.ornament);
     } else {
       dispatch(addOrnament(result.ornament));
+      trackEvent('decoration_added', {
+        tree_type: 'personal',
+        decoration_type:
+          result.ornament.category === 'gifts' || result.ornament.shape === 'gift'
+            ? 'gift'
+            : 'ornament',
+      });
     }
   };
 
@@ -1146,6 +1154,13 @@ function ChristmasTree({
       onPlaceSharedDecoration?.(result.ornament);
     } else {
       dispatch(addOrnament(result.ornament));
+      trackEvent('decoration_added', {
+        tree_type: 'personal',
+        decoration_type:
+          result.ornament.category === 'gifts' || result.ornament.shape === 'gift'
+            ? 'gift'
+            : 'ornament',
+      });
     }
   };
 
