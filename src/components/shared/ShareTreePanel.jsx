@@ -11,6 +11,7 @@ import {
   Mail,
   MessageCircle,
   Plus,
+  Share2,
   Sparkles,
   Users,
   X,
@@ -32,6 +33,13 @@ import {
   getSharedPreviewKey,
 } from '../../services/sharePreviewService';
 import TreePreviewImage from './TreePreviewImage';
+import {
+  buildInvitationMailtoUrl,
+  buildInvitationUrl,
+  buildNativeSharePayload,
+  buildOpenTreeUrl,
+  buildWhatsAppShareUrl,
+} from '../../utils/shareInvitation';
 
 export default function ShareTreePanel({
   isOpen,
@@ -152,12 +160,8 @@ export default function ShareTreePanel({
   if (!isOpen) return null;
 
   const treeShareKey = sharedTree ? sharedTree.shareId || sharedTree.id : '';
-  const invitationUrl = treeShareKey
-    ? `${window.location.origin}/join/${treeShareKey}`
-    : '';
-  const openTreeUrl = treeShareKey
-    ? `${window.location.origin}/tree/${treeShareKey}`
-    : '';
+  const invitationUrl = buildInvitationUrl(treeShareKey);
+  const openTreeUrl = buildOpenTreeUrl(treeShareKey);
 
   const triggerToast = () => {
     setShowToast(true);
@@ -274,19 +278,30 @@ export default function ShareTreePanel({
     }
   };
 
-  const whatsappUrl = invitationUrl
-    ? `https://wa.me/?text=${encodeURIComponent(
-        `Let's decorate a Christmas tree together! Join my Christmas tree here: ${invitationUrl}`
-      )}`
-    : '';
+  const whatsappUrl = buildWhatsAppShareUrl(treeShareKey);
 
-  const emailHref = invitationUrl
-    ? `mailto:?subject=${encodeURIComponent(
-        `Join my Christmas tree: ${sharedTree?.groupName || 'My Christmas Tree'}`
-      )}&body=${encodeURIComponent(
-        `Let's decorate a Christmas tree together!\n\nOpen my shared Christmas tree here: ${invitationUrl}`
-      )}`
-    : '';
+  const emailHref = buildInvitationMailtoUrl(treeShareKey);
+
+  const nativeSharePayload = buildNativeSharePayload(treeShareKey);
+  const canNativeShare = Boolean(
+    nativeSharePayload &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function'
+  );
+
+  const handleNativeShare = async () => {
+    if (!nativeSharePayload || typeof navigator?.share !== 'function') {
+      await handleCopyLink();
+      return;
+    }
+    try {
+      await navigator.share(nativeSharePayload);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        await handleCopyLink();
+      }
+    }
+  };
 
   const previewConfig = sharedTree
     ? {
@@ -492,6 +507,17 @@ export default function ShareTreePanel({
                       <Mail className="h-4 w-4 text-[#D6AD43]" />
                       Email Share Link
                     </a>
+
+                    {canNativeShare && (
+                      <button
+                        type="button"
+                        onClick={handleNativeShare}
+                        className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#0B291F] px-4 py-2 text-xs font-semibold text-[#F7F3E9] transition-colors hover:border-[#D6AD43]/60 hover:bg-[#D6AD43]/15 sm:col-span-2"
+                      >
+                        <Share2 className="h-4 w-4 text-[#D6AD43]" />
+                        Share via Device
+                      </button>
+                    )}
                   </div>
                 </div>
 

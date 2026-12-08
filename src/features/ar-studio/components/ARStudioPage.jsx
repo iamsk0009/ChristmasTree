@@ -18,6 +18,7 @@ import { useAppSelector } from '../../../app/hooks';
 import { selectSavedTrees } from '../../savedTrees/savedTreesSlice';
 import TopNav from '../../../components/ui/TopNav';
 import ChristmasScene from '../../../components/canvas/ChristmasScene';
+import { buildOpenTreeUrl } from '../../../utils/shareInvitation';
 import {
   AR_DEFAULT_HEIGHT_METERS,
   AR_HEIGHT_PRESETS,
@@ -183,10 +184,7 @@ export default function ARStudioPage() {
 
   const handleShareTree = useCallback(async () => {
     setActionError(null);
-    const targetUrl =
-      typeof window !== 'undefined' && shareId
-        ? `${window.location.origin}/tree/${shareId}`
-        : arShareUrl;
+    const targetUrl = shareId ? buildOpenTreeUrl(shareId) : arShareUrl;
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
