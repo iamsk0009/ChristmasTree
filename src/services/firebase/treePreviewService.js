@@ -28,6 +28,12 @@ export async function saveCloudTreePreview({
   previewVersion = 1,
 }) {
   if (!isFirebaseConfigured || !firestoreDb || !treeId || !blob) return null;
+  const actualContentType = String(blob.type || '').toLowerCase();
+  // Firestore rules strictly require contentType == 'image/webp'; skip cloud upload cleanly
+  // on iOS WebKit browsers where canvas.toBlob falls back to image/png (local L1 cache still works).
+  if (actualContentType !== 'image/webp') {
+    return null;
+  }
   const user = firebaseAuth?.currentUser;
   if (!user || !user.uid || !user.emailVerified || user.uid !== ownerId) {
     return null;

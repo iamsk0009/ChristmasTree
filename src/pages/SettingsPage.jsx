@@ -133,7 +133,7 @@ export default function SettingsPage() {
               <select
                 value={prefs.defaultTreeVisibility}
                 onChange={(e) => handleToggle('defaultTreeVisibility', e.target.value)}
-                className="rounded-xl border border-[#D6AD43]/25 bg-[#041416] px-3 py-1.5 text-xs text-[#F7F3E9] outline-none"
+                className="rounded-xl border border-[#D6AD43]/25 bg-[#041416] px-3 py-1.5 text-base text-[#F7F3E9] outline-none sm:text-xs"
               >
                 <option value="private">Private (Invite Only)</option>
                 <option value="public">Public</option>

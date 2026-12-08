@@ -39,7 +39,7 @@ export default function InfoPageLayout({
   const hasSidebar = Array.isArray(tocItems) && tocItems.length > 0;
 
   return (
-    <div className="relative flex min-h-screen flex-col overflow-x-hidden bg-[#04110D] text-[#F7F3E9]">
+    <div className="relative flex min-h-dvh flex-col overflow-x-hidden bg-[#04110D] text-[#F7F3E9]">
       {/* Subtle festive emerald & gold ambient glow */}
       <div
         aria-hidden="true"

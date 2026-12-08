@@ -1195,7 +1195,7 @@ export default function CreatorPage() {
   };
 
   return (
-    <div className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#061522]">
+    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[#061522]">
       <LoadingScreen isReady={isSceneReady && !isPersonalCloudLoading} error={loadError} />
 
       <TopNav />

@@ -252,7 +252,7 @@ export default function HelpPage() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search questions about ornaments, shared trees, wishes, or accounts..."
-            className="w-full rounded-2xl border border-[#D6AD43]/25 bg-[#04110D]/90 py-3 pl-11 pr-10 text-sm text-[#F7F3E9] placeholder-[#F7F3E9]/45 outline-none transition-colors focus:border-[#D6AD43]"
+            className="w-full rounded-2xl border border-[#D6AD43]/25 bg-[#04110D]/90 py-3 pl-11 pr-10 text-base text-[#F7F3E9] placeholder-[#F7F3E9]/45 outline-none transition-colors focus:border-[#D6AD43] sm:text-sm"
           />
           {searchQuery && (
             <button

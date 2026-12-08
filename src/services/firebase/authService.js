@@ -72,6 +72,10 @@ export async function ensureAuthPersistence() {
   await persistencePromise;
 }
 
+if (typeof window !== 'undefined' && isFirebaseConfigured && firebaseAuth) {
+  void ensureAuthPersistence();
+}
+
 function computeInitials(name, email) {
   const source = String(name || '').trim() || String(email || '').split('@')[0] || 'CT';
   const parts = source.split(/\s+/).filter(Boolean);
@@ -281,7 +285,8 @@ export async function signInWithGoogle(redirectTo = '/my-trees') {
   saveAuthRedirectTarget(targetPath);
 
   inFlightGooglePromise = (async () => {
-    await ensureAuthPersistence();
+    // Do not await persistence before signInWithPopup so iOS Safari preserves synchronous user-gesture activation
+    void ensureAuthPersistence();
     const provider = createGoogleProvider();
 
     const startRedirect = async () => {

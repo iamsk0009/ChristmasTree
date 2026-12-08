@@ -47,7 +47,7 @@ export default function ExplorePage() {
   }, [publicTrees, searchQuery, sortBy]);
 
   return (
-    <div className="relative flex min-h-screen flex-col bg-[#041418] text-[#F7F3E9]">
+    <div className="relative flex min-h-dvh flex-col bg-[#041418] text-[#F7F3E9]">
       <img
         src={villageBg}
         alt=""
@@ -82,7 +82,7 @@ export default function ExplorePage() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search public groups, themes, or hosts..."
-              className="w-full rounded-full border border-[#F7F3E9]/12 bg-[#071C16]/85 py-2.5 pl-10 pr-4 text-xs text-[#F7F3E9] placeholder-[#8BA399] outline-none focus:border-[#D6AD43]/50"
+              className="w-full rounded-full border border-[#F7F3E9]/12 bg-[#071C16]/85 py-2.5 pl-10 pr-4 text-base text-[#F7F3E9] placeholder-[#8BA399] outline-none focus:border-[#D6AD43]/50 sm:text-xs"
             />
           </div>
 
@@ -92,7 +92,7 @@ export default function ExplorePage() {
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value)}
               aria-label="Sort public trees"
-              className="rounded-full border border-[#F7F3E9]/12 bg-[#071C16]/90 px-4 py-2 text-xs text-[#F7F3E9] outline-none focus:border-[#D6AD43]/50"
+              className="rounded-full border border-[#F7F3E9]/12 bg-[#071C16]/90 px-4 py-2 text-base text-[#F7F3E9] outline-none focus:border-[#D6AD43]/50 sm:text-xs"
             >
               <option value="contributors">Most Contributors</option>
               <option value="recent">Recently Updated</option>

@@ -191,7 +191,7 @@ export default function SelectTreePage() {
   };
 
   return (
-    <div className="relative flex min-h-screen w-full flex-col overflow-x-hidden bg-[#031214] text-[#F7F3E9]">
+    <div className="relative flex min-h-dvh w-full flex-col overflow-x-hidden bg-[#031214] text-[#F7F3E9]">
       {/* Subtle midnight-emerald ambient glow */}
       <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,rgba(23,107,56,0.22),transparent_60%)]" />
 

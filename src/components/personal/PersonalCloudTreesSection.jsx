@@ -291,7 +291,7 @@ export default function PersonalCloudTreesSection() {
               onChange={(e) =>
                 setRenameTarget((prev) => ({ ...prev, name: e.target.value }))
               }
-              className="mt-4 w-full rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3.5 py-2.5 text-xs text-[#F7F3E9] outline-none focus:border-[#D6AD43]"
+              className="mt-4 w-full rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3.5 py-2.5 text-base text-[#F7F3E9] outline-none focus:border-[#D6AD43] sm:text-xs"
             />
             <div className="mt-5 flex justify-end gap-2">
               <button

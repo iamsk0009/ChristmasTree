@@ -522,7 +522,7 @@ export default function ShareTreePanel({
                       value={invitationUrl}
                       aria-label="Share invitation URL"
                       onFocus={(e) => e.target.select()}
-                      className="min-w-0 flex-1 rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3 py-2.5 font-mono text-[11px] text-[#F7F3E9]/90 outline-none focus:border-[#D6AD43]"
+                      className="min-w-0 flex-1 rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3 py-2.5 font-mono text-base text-[#F7F3E9]/90 outline-none focus:border-[#D6AD43] sm:text-[11px]"
                     />
                     <button
                       type="button"
@@ -579,7 +579,7 @@ export default function ShareTreePanel({
                           onChange={(e) => setInviteEmailInput(e.target.value)}
                           placeholder="friend@example.com"
                           aria-label="Invite friend by email"
-                          className="min-w-0 flex-1 rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3 py-2 text-xs text-[#F7F3E9] placeholder-[#8BA399]/60 outline-none focus:border-[#D6AD43]"
+                          className="min-w-0 flex-1 rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3 py-2 text-base text-[#F7F3E9] placeholder-[#8BA399]/60 outline-none focus:border-[#D6AD43] sm:text-xs"
                         />
                         <button
                           type="submit"

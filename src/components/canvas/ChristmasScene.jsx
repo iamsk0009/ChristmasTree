@@ -426,6 +426,9 @@ export default function ChristmasScene({
   const [isPageVisible, setIsPageVisible] = useState(() =>
     typeof document !== 'undefined' ? document.visibilityState !== 'hidden' : true
   );
+  const [webglContextLost, setWebglContextLost] = useState(false);
+  const [canvasMountKey, setCanvasMountKey] = useState(0);
+  const webglCleanupRef = useRef(null);
   const [isDraggingOrnament, setIsDraggingOrnament] = useState(false);
   const [isDraggingTree, setIsDraggingTree] = useState(false);
   const [treeViewZoom, setTreeViewZoom] = useState(1);
@@ -478,7 +481,11 @@ export default function ChristmasScene({
       setIsPageVisible(document.visibilityState !== 'hidden');
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      webglCleanupRef.current?.();
+      webglCleanupRef.current = null;
+    };
   }, []);
   const isDraggingTreeRef = useRef(false);
   const autoRotateResumeAtRef = useRef(0);
@@ -788,13 +795,28 @@ export default function ChristmasScene({
 
       {/* Interactive 3D tree layer */}
       <Canvas
+        key={canvasMountKey}
         frameloop={isPageVisible ? 'always' : 'demand'}
         shadows={graphics.shadows}
         dpr={graphics.dpr}
         camera={{ position: DEFAULT_CAMERA_POSITION, fov: 40, near: 0.1, far: 100 }}
         gl={{ alpha: true, antialias: graphics.antialias, powerPreference: 'high-performance' }}
         onCreated={({ gl }) => {
-          gl.domElement.addEventListener('webglcontextlost', (e) => e.preventDefault(), false);
+          webglCleanupRef.current?.();
+          const domElement = gl.domElement;
+          const handleContextLost = (e) => {
+            e.preventDefault();
+            setWebglContextLost(true);
+          };
+          const handleContextRestored = () => {
+            setWebglContextLost(false);
+          };
+          domElement.addEventListener('webglcontextlost', handleContextLost, false);
+          domElement.addEventListener('webglcontextrestored', handleContextRestored, false);
+          webglCleanupRef.current = () => {
+            domElement.removeEventListener('webglcontextlost', handleContextLost, false);
+            domElement.removeEventListener('webglcontextrestored', handleContextRestored, false);
+          };
         }}
         onPointerDown={handleCanvasPointerDown}
         style={{ touchAction: 'none' }}
@@ -879,6 +901,29 @@ export default function ChristmasScene({
           maxPolarAngle={Math.PI / 2 - 0.05}
         />
       </Canvas>
+
+      {webglContextLost && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#041410]/85 px-5 backdrop-blur-md">
+          <div className="max-w-xs rounded-2xl border border-[#D6AD43]/40 bg-[#071C16]/95 p-5 text-center shadow-2xl">
+            <p className="font-editorial text-lg font-semibold text-[#F5D78E]">
+              Restoring 3D Tree View
+            </p>
+            <p className="mt-1.5 text-xs text-[#F7F3E9]/80">
+              Your browser paused WebGL graphics while in the background. Tap below if it does not resume automatically.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setWebglContextLost(false);
+                setCanvasMountKey((k) => k + 1);
+              }}
+              className="mt-4 inline-flex items-center justify-center rounded-full border border-[#D6AD43]/60 bg-[#0B3B2B] px-4 py-2 text-xs font-semibold text-[#F7F3E9] transition-colors hover:border-[#D6AD43] hover:bg-[#114D39]"
+            >
+              Reload 3D View
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -298,16 +298,87 @@ export async function captureShareTreeWebP(
       drawH
     );
 
-    const blob = await new Promise((resolve) => {
-      outCanvas.toBlob((b) => resolve(b), 'image/webp', quality);
-    });
+    const encodeBlob = (canvas, mimeType, q) =>
+      new Promise((resolve) => {
+        try {
+          if (typeof canvas.toBlob !== 'function') {
+            resolve(null);
+            return;
+          }
+          canvas.toBlob((b) => resolve(b || null), mimeType, q);
+        } catch {
+          resolve(null);
+        }
+      });
+
+    const scaleCanvas = (canvas, scale) => {
+      const nextW = Math.max(120, Math.round(canvas.width * scale));
+      const nextH = Math.max(140, Math.round(canvas.height * scale));
+      const resized = document.createElement('canvas');
+      resized.width = nextW;
+      resized.height = nextH;
+      const rCtx = resized.getContext('2d');
+      if (!rCtx) return null;
+      rCtx.clearRect(0, 0, nextW, nextH);
+      rCtx.drawImage(canvas, 0, 0, nextW, nextH);
+      return resized;
+    };
+
+    const MAX_PREVIEW_BYTES = 153600;
+    let finalWidth = width;
+    let finalHeight = height;
+    let blob = await encodeBlob(outCanvas, 'image/webp', quality);
+
+    if (blob && blob.type === 'image/webp') {
+      if (blob.size > MAX_PREVIEW_BYTES) {
+        for (const q of [0.7, 0.55, 0.42]) {
+          const candidate = await encodeBlob(outCanvas, 'image/webp', q);
+          if (candidate && candidate.type === 'image/webp') {
+            blob = candidate;
+            if (blob.size <= MAX_PREVIEW_BYTES) break;
+          }
+        }
+      }
+      if (blob.size > MAX_PREVIEW_BYTES) {
+        for (const scale of [0.75, 0.6]) {
+          const scaled = scaleCanvas(outCanvas, scale);
+          if (!scaled) continue;
+          const candidate = await encodeBlob(scaled, 'image/webp', 0.65);
+          if (candidate && candidate.type === 'image/webp') {
+            blob = candidate;
+            finalWidth = scaled.width;
+            finalHeight = scaled.height;
+            if (blob.size <= MAX_PREVIEW_BYTES) break;
+          }
+        }
+      }
+    } else {
+      // iOS WebKit fallback when canvas.toBlob('image/webp') returns image/png or null
+      if (!blob || !blob.type) {
+        blob = await encodeBlob(outCanvas, 'image/png');
+      }
+      if (blob && blob.size > MAX_PREVIEW_BYTES) {
+        for (const scale of [0.75, 0.6, 0.45]) {
+          const scaled = scaleCanvas(outCanvas, scale);
+          if (!scaled) continue;
+          const candidate = await encodeBlob(scaled, 'image/png');
+          if (candidate) {
+            blob = candidate;
+            finalWidth = scaled.width;
+            finalHeight = scaled.height;
+            if (blob.size <= MAX_PREVIEW_BYTES) break;
+          }
+        }
+      }
+    }
+
     if (!blob) return null;
 
     return {
       blob,
-      mimeType: blob.type || 'image/webp',
-      width,
-      height,
+      mimeType: blob.type || 'image/png',
+      width: finalWidth,
+      height: finalHeight,
       bytes: blob.size,
       generationMs: Math.round(performance.now() - t0),
     };

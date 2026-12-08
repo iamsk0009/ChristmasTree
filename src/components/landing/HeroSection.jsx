@@ -15,7 +15,7 @@ export default function HeroSection() {
   return (
     <section
       id="hero"
-      className="relative flex min-h-screen w-full flex-col justify-center overflow-hidden bg-[#061522] pt-16 lg:flex-row lg:items-center"
+      className="relative flex min-h-dvh w-full flex-col justify-center overflow-hidden bg-[#061522] pt-16 lg:flex-row lg:items-center"
     >
       {/* Combined snowy village and Christmas tree hero background */}
       <img

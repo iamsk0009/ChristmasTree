@@ -40,7 +40,7 @@ export default function WishSenderInput({
           maxLength={SENDER_NAME_MAX_LENGTH}
           onChange={(e) => onSenderNameChange(e.target.value)}
           placeholder="Your name (e.g. Maya)"
-          className={`w-full rounded-xl border py-2.5 pl-10 pr-4 text-sm transition-colors focus:outline-none ${
+          className={`w-full rounded-xl border py-2.5 pl-10 pr-4 text-base transition-colors focus:outline-none sm:text-sm ${
             isAnonymous
               ? 'cursor-not-allowed border-[#F7F3E9]/10 bg-[#051816]/50 text-[#8BA399]'
               : error

@@ -102,7 +102,7 @@ export default function ProfilePage() {
                   maxLength={50}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="mt-2 w-full rounded-xl border border-[#D6AD43]/25 bg-[#041416] px-3.5 py-2.5 text-sm text-[#F7F3E9] outline-none focus:border-[#D6AD43]"
+                  className="mt-2 w-full rounded-xl border border-[#D6AD43]/25 bg-[#041416] px-3.5 py-2.5 text-base text-[#F7F3E9] outline-none focus:border-[#D6AD43] sm:text-sm"
                 />
               </label>
 
@@ -137,7 +137,7 @@ export default function ProfilePage() {
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
                 placeholder="Share a short festive note..."
-                className="mt-2 w-full rounded-xl border border-[#D6AD43]/25 bg-[#041416] px-3.5 py-2.5 text-sm text-[#F7F3E9] outline-none focus:border-[#D6AD43]"
+                className="mt-2 w-full rounded-xl border border-[#D6AD43]/25 bg-[#041416] px-3.5 py-2.5 text-base text-[#F7F3E9] outline-none focus:border-[#D6AD43] sm:text-sm"
               />
             </label>
 

@@ -271,7 +271,7 @@ export default function MySharedTreesPage() {
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#031214] text-[#F7F3E9]">
+    <div className="min-h-dvh w-full bg-[#031214] text-[#F7F3E9]">
       <TopNav />
 
       {/* Hero Header Banner */}
@@ -420,7 +420,7 @@ export default function MySharedTreesPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search your trees..."
-                className="w-48 rounded-full border border-[#D6AD43]/25 bg-[#061812] py-1.5 pl-8 pr-3 text-xs text-[#F7F3E9] placeholder-[#8BA399]/70 outline-none focus:border-[#D6AD43] sm:w-56"
+                className="w-48 rounded-full border border-[#D6AD43]/25 bg-[#061812] py-1.5 pl-8 pr-3 text-base text-[#F7F3E9] placeholder-[#8BA399]/70 outline-none focus:border-[#D6AD43] sm:w-56 sm:text-xs"
               />
             </div>
 
@@ -430,7 +430,7 @@ export default function MySharedTreesPage() {
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
                 aria-label="Sort shared trees"
-                className="bg-transparent text-xs outline-none"
+                className="bg-transparent text-base outline-none sm:text-xs"
               >
                 <option value="recent" className="bg-[#061812]">
                   Recently Updated
@@ -759,7 +759,7 @@ export default function MySharedTreesPage() {
               onChange={(e) =>
                 setRenameTarget((prev) => ({ ...prev, name: e.target.value }))
               }
-              className="mt-4 w-full rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3.5 py-2.5 text-xs text-[#F7F3E9] outline-none focus:border-[#D6AD43]"
+              className="mt-4 w-full rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3.5 py-2.5 text-base text-[#F7F3E9] outline-none focus:border-[#D6AD43] sm:text-xs"
             />
             <div className="mt-5 flex justify-end gap-2">
               <button

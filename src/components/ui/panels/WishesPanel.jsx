@@ -146,7 +146,7 @@ export default function WishesPanel({
           <select
             value={targetTree.id}
             onChange={(e) => setSelectedOwnedTreeId(e.target.value)}
-            className="w-full rounded-xl border border-[#F7F3E9]/15 bg-[#051816] px-3 py-1.5 text-xs text-[#F7F3E9] focus:border-[#D6AD43] focus:outline-none"
+            className="w-full rounded-xl border border-[#F7F3E9]/15 bg-[#051816] px-3 py-1.5 text-base text-[#F7F3E9] focus:border-[#D6AD43] focus:outline-none sm:text-xs"
           >
             {ownedTrees.map((t) => (
               <option key={t.id} value={t.id}>
