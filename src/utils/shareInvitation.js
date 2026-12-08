@@ -1,7 +1,7 @@
 export const PRODUCTION_APP_ORIGIN = 'https://christmastree.equanimoustech.com';
 export const SHARE_BRAND_TITLE = 'Christmas Tree Creator — 3D Studio';
 export const SHARE_BRAND_DESCRIPTION = "Let's decorate a Christmas tree together!";
-export const SHARE_OG_IMAGE_URL = `${PRODUCTION_APP_ORIGIN}/og-christmas-tree.png`;
+export const SHARE_OG_IMAGE_URL = `${PRODUCTION_APP_ORIGIN}/og-christmas-tree-v2.png`;
 
 function escapeHtml(value) {
   return String(value || '')
