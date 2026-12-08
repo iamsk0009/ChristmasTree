@@ -47,7 +47,7 @@ export default function ExplorePage() {
   }, [publicTrees, searchQuery, sortBy]);
 
   return (
-    <div className="relative flex min-h-dvh flex-col bg-[#041418] text-[#F7F3E9]">
+    <div className="relative flex min-h-dvh flex-col overflow-x-clip bg-[#041418] text-[#F7F3E9]">
       <img
         src={villageBg}
         alt=""

@@ -45,10 +45,13 @@ export default function AuthField({
           onBlur={onBlur}
           placeholder={placeholder}
           autoComplete={autoComplete}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           disabled={disabled}
           aria-invalid={Boolean(error)}
           aria-describedby={error ? `${id}-error` : undefined}
-          className={`w-full rounded-xl border bg-[#0A221B]/85 py-3 text-sm text-[#F7F3E9] placeholder-[#94ACA2]/75 transition-all duration-200 focus:outline-none ${
+          className={`w-full rounded-xl border bg-[#0A221B]/85 py-3 text-base text-[#F7F3E9] placeholder-[#94ACA2]/75 transition-all duration-200 focus:outline-none sm:text-sm ${
             Icon ? 'pl-10' : 'pl-4'
           } ${isPassword ? 'pr-11' : 'pr-4'} ${
             error

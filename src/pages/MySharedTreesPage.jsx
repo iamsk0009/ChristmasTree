@@ -271,7 +271,7 @@ export default function MySharedTreesPage() {
   };
 
   return (
-    <div className="min-h-dvh w-full bg-[#031214] text-[#F7F3E9]">
+    <div className="min-h-dvh w-full overflow-x-clip bg-[#031214] text-[#F7F3E9]">
       <TopNav />
 
       {/* Hero Header Banner */}

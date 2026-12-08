@@ -444,7 +444,7 @@ export default function SharedTreePage() {
   };
 
   return (
-    <div className="relative flex min-h-dvh flex-col bg-[#041418] text-[#F7F3E9] lg:h-dvh lg:overflow-hidden">
+    <div className="relative flex min-h-dvh flex-col overflow-x-clip bg-[#041418] text-[#F7F3E9] lg:h-dvh lg:overflow-hidden">
       <LoadingScreen isReady={isSceneReady} error={loadError} />
       <TopNav />
 

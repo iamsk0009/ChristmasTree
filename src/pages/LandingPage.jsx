@@ -63,7 +63,7 @@ export default function LandingPage() {
   }, []);
 
   return (
-    <div ref={pageRef} className="min-h-dvh w-full bg-[#061812] text-[#F7F3E9]">
+    <div ref={pageRef} className="min-h-dvh w-full overflow-x-clip bg-[#061812] text-[#F7F3E9]">
       <LandingNavbar />
       <main>
         <HeroSection />
