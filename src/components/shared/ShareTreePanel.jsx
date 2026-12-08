@@ -17,13 +17,8 @@ import {
 } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import {
-  addPendingInvitation,
   addSharedTree,
-  createCloudInvitation,
   createCloudSharedTree,
-  revokeCloudInvitation,
-  revokeInvitation,
-  selectPendingInvitations,
   selectSavedTrees,
 } from '../../features/savedTrees/savedTreesSlice';
 import {
@@ -51,7 +46,6 @@ export default function ShareTreePanel({
   const dispatch = useAppDispatch();
   const store = useStore();
   const savedTrees = useAppSelector(selectSavedTrees);
-  const pendingInvitations = useAppSelector(selectPendingInvitations);
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const useCloudShared = Boolean(
@@ -64,11 +58,7 @@ export default function ShareTreePanel({
     authUser?.id || (!isFirebaseConfigured ? SIMULATED_CURRENT_USER.id : null);
 
   const [treeNameInput, setTreeNameInput] = useState('');
-  const [inviteEmailInput, setInviteEmailInput] = useState('');
-  const [inviteStatusMsg, setInviteStatusMsg] = useState('');
-  const [inviteErrorMsg, setInviteErrorMsg] = useState('');
   const [createErrorMsg, setCreateErrorMsg] = useState('');
-  const [isSendingInvite, setIsSendingInvite] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const createLockRef = useRef(false);
   const [copyStatus, setCopyStatus] = useState('idle'); // 'idle' | 'copied' | 'error'
@@ -109,23 +99,11 @@ export default function ShareTreePanel({
     setShowAllMembers(false);
     setIsCreating(false);
     setCreateErrorMsg('');
-    setInviteErrorMsg('');
-    setInviteStatusMsg('');
     createLockRef.current = false;
     if (!sharedTree) {
       setTreeNameInput('');
     }
   }, [sharedTree?.id, isOpen]);
-
-  const treeInvites = useMemo(() => {
-    if (!sharedTree) return [];
-    return pendingInvitations.filter(
-      (inv) =>
-        (inv.sharedTreeId === sharedTree.sharedTreeId ||
-          inv.treeId === sharedTree.id) &&
-        inv.status === 'pending'
-    );
-  }, [pendingInvitations, sharedTree]);
 
   const members = useMemo(() => {
     if (!sharedTree) return [];
@@ -293,60 +271,6 @@ export default function ShareTreePanel({
       );
       createLockRef.current = false;
       setIsCreating(false);
-    }
-  };
-
-  const isOwner = Boolean(sharedTree && currentUserId && sharedTree.ownerId === currentUserId);
-
-  const handleSendEmailInvite = async (e) => {
-    e.preventDefault();
-    if (!sharedTree || !isOwner || isSendingInvite) return;
-    setInviteErrorMsg('');
-    setInviteStatusMsg('');
-    const normalized = inviteEmailInput.trim().toLowerCase();
-    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
-      setInviteErrorMsg('Please enter a valid email address.');
-      return;
-    }
-
-    setIsSendingInvite(true);
-    try {
-      if (useCloudShared) {
-        await dispatch(
-          createCloudInvitation({
-            treeId: sharedTree.id,
-            sharedTreeId: sharedTree.sharedTreeId || sharedTree.id,
-            shareId: sharedTree.shareId || sharedTree.id,
-            treeName: sharedTree.groupName,
-            inviterId: currentUserId,
-            inviterName: authUser?.name || sharedTree.ownerName || 'Friend',
-            inviterEmail: authUser?.email || null,
-            inviteeEmail: normalized,
-          })
-        ).unwrap();
-      } else {
-        dispatch(
-          addPendingInvitation({
-            sharedTreeId: sharedTree.sharedTreeId || sharedTree.id,
-            email: normalized,
-          })
-        );
-      }
-      setInviteEmailInput('');
-      setInviteStatusMsg(`Invitation sent to ${normalized}`);
-    } catch (err) {
-      setInviteErrorMsg(typeof err === 'string' ? err : err?.message || 'Failed to send invitation.');
-    } finally {
-      setIsSendingInvite(false);
-    }
-  };
-
-  const handleRevokeInvite = async (inviteId) => {
-    if (!inviteId || !isOwner) return;
-    if (useCloudShared) {
-      await dispatch(revokeCloudInvitation({ id: inviteId, actorId: currentUserId }));
-    } else {
-      dispatch(revokeInvitation({ id: inviteId, actorId: currentUserId }));
     }
   };
 
@@ -569,56 +493,6 @@ export default function ShareTreePanel({
                       Email Share Link
                     </a>
                   </div>
-
-                  {isOwner && (
-                    <div className="mt-4 border-t border-[#F7F3E9]/10 pt-3.5">
-                      <form onSubmit={handleSendEmailInvite} className="flex items-center gap-2">
-                        <input
-                          type="email"
-                          value={inviteEmailInput}
-                          onChange={(e) => setInviteEmailInput(e.target.value)}
-                          placeholder="friend@example.com"
-                          aria-label="Invite friend by email"
-                          className="min-w-0 flex-1 rounded-xl border border-[#D6AD43]/25 bg-[#031214] px-3 py-2 text-base text-[#F7F3E9] placeholder-[#8BA399]/60 outline-none focus:border-[#D6AD43] sm:text-xs"
-                        />
-                        <button
-                          type="submit"
-                          disabled={isSendingInvite}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[#D6AD43]/40 bg-[#D6AD43]/15 px-3.5 py-2 text-xs font-semibold text-[#F5D78E] transition-colors hover:bg-[#D6AD43]/25 disabled:opacity-60"
-                        >
-                          <Mail className="h-3.5 w-3.5" />
-                          {isSendingInvite ? 'Sending...' : 'Send Invite'}
-                        </button>
-                      </form>
-                      {inviteStatusMsg && (
-                        <p className="mt-1.5 text-[11px] text-emerald-300">{inviteStatusMsg}</p>
-                      )}
-                      {inviteErrorMsg && (
-                        <p className="mt-1.5 text-[11px] text-rose-400">{inviteErrorMsg}</p>
-                      )}
-                      {treeInvites.length > 0 && (
-                        <div className="mt-2.5 space-y-1">
-                          {treeInvites.map((inv) => (
-                            <div
-                              key={inv.id}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-[#F7F3E9]/10 bg-[#031214]/75 px-2.5 py-1 text-[11px]"
-                            >
-                              <span className="truncate text-[#F7F3E9]/85">
-                                {inv.inviteeEmail || inv.email}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleRevokeInvite(inv.id)}
-                                className="shrink-0 text-[10px] font-medium text-rose-400 hover:text-rose-300"
-                              >
-                                Revoke
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
 
                 {/* Group Members */}
