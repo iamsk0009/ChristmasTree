@@ -154,11 +154,16 @@ export function computeSmartPlacement({
 
   // 1. Ground placement (gifts under the tree)
   if (catalogItem.placementMode === 'ground') {
-    const angle = Math.atan2(localPt.z, localPt.x);
+    // Keep gifts out of the occluded back-center wedge behind the lower branches
+    const safeZ =
+      localPt.z < 0.15 && Math.abs(localPt.x) < 1.1
+        ? Math.max(0.55, Math.abs(localPt.z))
+        : localPt.z;
+    const angle = Math.atan2(safeZ, localPt.x);
     const r = THREE.MathUtils.clamp(
-      Math.hypot(localPt.x, localPt.z),
-      0.72,
-      1.6
+      Math.hypot(localPt.x, safeZ),
+      0.9,
+      1.7
     );
     const position = [
       Number((Math.cos(angle) * r).toFixed(3)),

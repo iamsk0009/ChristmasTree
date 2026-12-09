@@ -36,7 +36,11 @@ function getPercent(value, min, max) {
   return (((clamped - min) / (max - min)) * 100).toFixed(2);
 }
 
-export default function LightsPanel({ onCollapse, sharedTree = null }) {
+export default function LightsPanel({
+  onCollapse,
+  sharedTree = null,
+  compact = false,
+}) {
   const dispatch = useAppDispatch();
   const reduxLights = useAppSelector(selectLightsConfig);
   const personalItems = useAppSelector(selectOrnamentItems);
@@ -206,17 +210,17 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
   };
 
   return (
-    <div className="p-4 sm:p-5">
-      <div className="mb-4 flex items-start justify-between gap-2 border-b border-[#F7F3E9]/8 pb-3">
-        <div>
-          <h2 className="font-editorial text-xl font-semibold text-[#F7F3E9]">
-            Fairy Lights
-          </h2>
-          <p className="mt-0.5 text-[10.5px] text-[#8BA399]">
-            Configure glow, style &amp; light density.
-          </p>
-        </div>
-        {onCollapse && (
+    <div className={compact ? 'space-y-1' : 'space-y-2 p-1'}>
+      {!compact && onCollapse && (
+        <div className="flex items-center justify-between border-b border-[#F7F3E9]/8 pb-2">
+          <div>
+            <h2 className="font-editorial text-base font-semibold text-[#F7F3E9]">
+              Fairy Lights
+            </h2>
+            <p className="text-[10px] text-[#8BA399]">
+              Configure glow, style &amp; light density.
+            </p>
+          </div>
           <button
             type="button"
             onClick={onCollapse}
@@ -225,139 +229,102 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
           >
             <ChevronRight className="h-4 w-4" />
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       {!isSharedMode && !lightsTypeCheck.allowed && !reduxLights.enabled && (
         <div
           role="alert"
-          className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
+          className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[10.5px] font-medium text-amber-200"
         >
           {ONE_TYPE_AT_A_TIME_MESSAGE}
         </div>
       )}
 
-      {isSharedMode && (
-        <div className="mb-3 space-y-2">
-          <div className="flex items-center justify-between rounded-xl border border-[#D6AD43]/25 bg-[#051816]/85 px-3 py-2 text-[11px]">
-            <span className="font-medium text-[#F7F3E9]">Tree-wide Lights</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                isLightsTaken
-                  ? 'border border-amber-400/30 bg-amber-500/15 text-amber-200'
-                  : 'border border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
-              }`}
-            >
-              {isLightsTaken ? 'Already added (0/1)' : 'Available (1/1)'}
-            </span>
-          </div>
-          {!participantState.hasUsedSlot &&
-            !isMyLightsContribution &&
-            !lightsTypeCheck.allowed && (
-              <div
-                role="alert"
-                className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
-              >
-                {ONE_TYPE_AT_A_TIME_MESSAGE}
-              </div>
-            )}
-
-          {!canContributeLights && !isMyLightsContribution && (
-            <div className="flex items-start gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#D6AD43]/10 p-2.5 text-[11px] text-[#F5D78E]">
-              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
-              <p className="text-[10.5px]">
-                {participantState.hasUsedSlot
-                  ? 'You have already used your 1 contribution slot on this shared tree. Deleting a decoration does not restore it.'
-                  : 'Lights have already been added to this shared tree (limit: 1 per tree).'}
-              </p>
-            </div>
-          )}
+      {isSharedMode && !canContributeLights && !isMyLightsContribution && (
+        <div className="flex items-center gap-1.5 rounded-lg border border-[#D6AD43]/35 bg-[#D6AD43]/10 px-2.5 py-1 text-[10.5px] text-[#F5D78E]">
+          <Lock className="h-3 w-3 shrink-0 text-[#D6AD43]" />
+          <span className="truncate">
+            {!participantState.hasUsedSlot && !lightsTypeCheck.allowed
+              ? ONE_TYPE_AT_A_TIME_MESSAGE
+              : participantState.hasUsedSlot
+                ? 'Contribution slot already used on this shared tree.'
+                : 'Tree-wide Lights already added (1/1).'}
+          </span>
         </div>
       )}
 
-      <div className={!isOwner ? 'pointer-events-none opacity-55' : ''}>
-      {/* Enable / Disable Toggle */}
-      <button
-        type="button"
-        disabled={!isOwner}
-        onClick={() => updateLights({ enabled: !lights.enabled })}
-        aria-pressed={lights.enabled}
-        className={`mb-4 flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 transition-all ${
-          lights.enabled
-            ? 'border-[#D6AD43]/40 bg-[#D6AD43]/12 text-[#F7F3E9]'
-            : 'border-[#F7F3E9]/10 text-[#8BA399]'
-        }`}
-      >
-        <span className="flex items-center gap-2 text-xs font-medium">
-          <Lightbulb
-            className={`h-4 w-4 ${
-              lights.enabled ? 'text-[#D6AD43]' : 'text-current'
-            }`}
-          />
-          {lights.enabled ? 'Lights On' : 'Lights Off'}
-        </span>
-        <div
-          className={`relative h-4.5 w-8 rounded-full transition-colors ${
-            lights.enabled ? 'bg-[#D6AD43]' : 'bg-[#F7F3E9]/15'
+      {/* Horizontal Light Style Cards + On/Off + Custom Color + Shared Action */}
+      <div className="ct-scroll flex items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <button
+          type="button"
+          disabled={!isOwner}
+          onClick={() => updateLights({ enabled: !lights.enabled })}
+          aria-pressed={lights.enabled}
+          className={`flex h-[42px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[10.5px] font-semibold transition-all disabled:opacity-50 ${
+            lights.enabled
+              ? 'border-[#D6AD43]/60 bg-[#D6AD43]/18 text-[#F5D78E]'
+              : 'border-[#F7F3E9]/14 bg-[#041410]/85 text-[#9EB5AC] hover:border-[#D6AD43]/40'
           }`}
         >
-          <div
-            className={`absolute top-0.5 h-3.5 w-3.5 rounded-full bg-[#071C16] transition-transform ${
-              lights.enabled ? 'translate-x-4' : 'translate-x-0.5'
+          <Lightbulb
+            className={`h-3.5 w-3.5 ${
+              lights.enabled ? 'text-[#D6AD43]' : 'text-[#8BA399]'
             }`}
           />
-        </div>
-      </button>
+          <span>{lights.enabled ? 'On' : 'Off'}</span>
+        </button>
 
-      {/* 5 Light Styles */}
-      <div className="mb-4">
-        <span className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.14em] uppercase text-[#D6AD43]">
-          <Sparkles className="h-3.5 w-3.5" />
-          Lighting Style
-        </span>
-        <div className="space-y-1.5">
-          {LIGHT_STYLES.map((style) => {
-            const active = !lights.useCustomColor && lights.style === style.id;
-            return (
-              <button
-                key={style.id}
-                type="button"
-                disabled={!isOwner}
-                onClick={() =>
-                  updateLights({
-                    style: style.id,
-                    useCustomColor: false,
-                    color: style.colors[0],
-                    enabled: true,
-                  })
-                }
-                className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs transition-all ${
-                  active
-                    ? 'border-[#D6AD43] bg-[#D6AD43]/15 text-[#F7F3E9]'
-                    : 'border-[#F7F3E9]/10 bg-[#051816]/80 text-[#8BA399] hover:border-[#D6AD43]/40 hover:text-[#F7F3E9]'
-                }`}
-              >
-                <span>{style.name}</span>
-                <span className="flex items-center gap-1">
-                  {style.colors.slice(0, 3).map((hex) => (
-                    <span
-                      key={hex}
-                      className="h-3 w-3 rounded-full border border-white/25"
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+        {LIGHT_STYLES.map((style) => {
+          const active = !lights.useCustomColor && lights.style === style.id;
+          return (
+            <button
+              key={style.id}
+              type="button"
+              disabled={!isOwner}
+              onClick={() =>
+                updateLights({
+                  style: style.id,
+                  useCustomColor: false,
+                  color: style.colors[0],
+                  enabled: true,
+                })
+              }
+              className={`flex h-[42px] shrink-0 flex-col items-center justify-center gap-1 rounded-xl border px-2.5 transition-all disabled:opacity-50 ${
+                active
+                  ? 'border-[#D6AD43] ring-1 ring-[#D6AD43]/60 bg-gradient-to-b from-[#D6AD43]/22 to-[#07241B]/75 text-[#F7F3E9] shadow-[0_4px_12px_rgba(214,173,67,0.22)]'
+                  : 'border-white/[0.08] bg-white/[0.04] text-[#C7D6CF] hover:border-[#D6AD43]/45 hover:bg-white/[0.08] hover:text-[#F7F3E9]'
+              }`}
+            >
+              <span className="flex items-center gap-1">
+                {style.colors.slice(0, 4).map((hex) => (
+                  <span
+                    key={hex}
+                    className="h-2.5 w-2.5 rounded-full border border-white/30 shadow-[0_0_6px_rgba(255,255,255,0.25)]"
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </span>
+              <span className="whitespace-nowrap text-[9.5px] font-medium leading-none">
+                {style.name}
+              </span>
+            </button>
+          );
+        })}
 
-      {/* Custom Light Color */}
-      <div className="mb-4 flex items-center justify-between rounded-xl border border-[#F7F3E9]/10 bg-[#051816]/75 px-3 py-2">
-        <span className="text-[11px] text-[#8BA399]">Custom Bulb Color</span>
-        <label className="relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-white/25 bg-[#0B291F]">
-          <Pencil className="h-3 w-3 text-[#F7F3E9]/70" />
+        <label
+          title="Custom bulb color"
+          className={`relative flex h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 text-[10px] font-medium transition-all ${
+            lights.useCustomColor
+              ? 'border-[#D6AD43] ring-1 ring-[#D6AD43]/60 bg-[#D6AD43]/15 text-[#F5D78E]'
+              : 'border-[#F7F3E9]/14 bg-[#041410]/85 text-[#C7D6CF] hover:border-[#D6AD43]/45'
+          } ${!isOwner ? 'pointer-events-none opacity-50' : ''}`}
+        >
+          <span
+            className="h-3.5 w-3.5 rounded-full border border-white/35"
+            style={{ backgroundColor: lights.customColor }}
+          />
+          <Pencil className="h-3 w-3 opacity-75" />
           <input
             type="color"
             disabled={!isOwner}
@@ -373,14 +340,40 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
           />
         </label>
+
+        {isSharedMode && canContributeLights && (
+          <button
+            type="button"
+            onClick={handleContributeLights}
+            className="flex h-[42px] shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-3 text-[10.5px] font-semibold text-[#061812] shadow-md transition-all hover:brightness-105"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Add Lights (1/1)</span>
+          </button>
+        )}
+
+        {isSharedMode && isMyLightsContribution && (
+          <button
+            type="button"
+            onClick={handleRemoveLightsContribution}
+            className="flex h-[42px] shrink-0 items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/15 px-2.5 text-[10.5px] font-medium text-rose-300 hover:bg-rose-500/25"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Remove</span>
+          </button>
+        )}
       </div>
 
-      {/* Brightness, Glow, Density */}
-      <div className="space-y-3">
+      {/* Compact Brightness, Glow & Density Sliders */}
+      <div
+        className={`grid grid-cols-1 gap-2 sm:grid-cols-3 sm:gap-3 ${
+          !isOwner ? 'pointer-events-none opacity-55' : ''
+        }`}
+      >
         <label className="block">
-          <div className="mb-1 flex justify-between text-[10px] text-[#8BA399]">
+          <div className="mb-0.5 flex justify-between text-[9.5px] text-[#9EB5AC]">
             <span>Brightness</span>
-            <span className="font-mono text-[#F7F3E9]">
+            <span className="font-mono text-[#F5D78E]">
               {lights.brightness.toFixed(2)}
             </span>
           </div>
@@ -401,9 +394,9 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
         </label>
 
         <label className="block">
-          <div className="mb-1 flex justify-between text-[10px] text-[#8BA399]">
-            <span>Glow Intensity</span>
-            <span className="font-mono text-[#F7F3E9]">
+          <div className="mb-0.5 flex justify-between text-[9.5px] text-[#9EB5AC]">
+            <span>Glow</span>
+            <span className="font-mono text-[#F5D78E]">
               {lights.glowIntensity.toFixed(2)}
             </span>
           </div>
@@ -426,9 +419,9 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
         </label>
 
         <label className="block">
-          <div className="mb-1 flex justify-between text-[10px] text-[#8BA399]">
-            <span>Light Density</span>
-            <span className="font-mono text-[#F7F3E9]">
+          <div className="mb-0.5 flex justify-between text-[9.5px] text-[#9EB5AC]">
+            <span>Density</span>
+            <span className="font-mono text-[#F5D78E]">
               {Math.round(lights.density * 100)}%
             </span>
           </div>
@@ -448,29 +441,6 @@ export default function LightsPanel({ onCollapse, sharedTree = null }) {
           />
         </label>
       </div>
-      </div>
-
-      {isSharedMode && canContributeLights && (
-        <button
-          type="button"
-          onClick={handleContributeLights}
-          className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>Contribute Fairy Lights (Uses 1/1 Slot)</span>
-        </button>
-      )}
-
-      {isSharedMode && isMyLightsContribution && (
-        <button
-          type="button"
-          onClick={handleRemoveLightsContribution}
-          className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          <span>Remove My Lights (Slot stays used)</span>
-        </button>
-      )}
     </div>
   );
 }

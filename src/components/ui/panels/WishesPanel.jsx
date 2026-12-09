@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
+  ArrowRight,
+  CalendarDays,
+  X,
   ChevronRight,
   ExternalLink,
+  Gift,
   Heart,
   Lock,
   Share2,
@@ -28,6 +33,7 @@ import { formatRevealDateLabel } from '../../../utils/christmasReveal';
 import { canViewTreeWishes } from '../../../utils/wishHelpers';
 import OrnamentVisual from '../../wishes/OrnamentVisual';
 import WishDetailModal from '../../wishes/WishDetailModal';
+import WishEditor from '../../wishes/WishEditor';
 import WishRevealStatus from '../../wishes/WishRevealStatus';
 
 function formatCreatedDate(iso) {
@@ -44,6 +50,7 @@ export default function WishesPanel({
   onCollapse,
   sharedTree = null,
   onOpenShare = null,
+  presentation = 'full',
 }) {
   const dispatch = useAppDispatch();
   const savedTrees = useAppSelector(selectSavedTrees);
@@ -64,6 +71,18 @@ export default function WishesPanel({
 
   const [selectedOwnedTreeId, setSelectedOwnedTreeId] = useState(null);
   const [expandedWish, setExpandedWish] = useState(null);
+  const [isWishesModalOpen, setIsWishesModalOpen] = useState(false);
+  const [isWishEditorOpen, setIsWishEditorOpen] = useState(false);
+  const [wishFilter, setWishFilter] = useState('all');
+
+  useEffect(() => {
+    if (!isWishesModalOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setIsWishesModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isWishesModalOpen]);
 
   const targetTree = useMemo(() => {
     if (sharedTree) return sharedTree;
@@ -79,6 +98,25 @@ export default function WishesPanel({
     () => canViewTreeWishes(targetTree, currentUser.id),
     [targetTree, currentUser.id]
   );
+  const isSharedWishesTree = Boolean(
+    targetTree && (targetTree.isShared === true || targetTree.sharedTreeId)
+  );
+  const canWriteWish = Boolean(
+    isSharedWishesTree &&
+      isMember &&
+      (useCloudWishes || (isAuthenticated && authUser?.isPreviewSession))
+  );
+  const wishWriteUnavailableMessage = !targetTree
+    ? 'Select a shared tree to write a wish.'
+    : !isSharedWishesTree
+      ? 'Wishes can only be written for a shared tree.'
+      : !isMember
+        ? 'Only accepted members of this tree can write a wish.'
+        : !isAuthenticated
+          ? authUser?.id
+            ? 'Verify your email address before writing a wish.'
+            : 'Sign in with your verified account to write a wish.'
+          : 'Wish writing is unavailable for this tree right now.';
 
   useEffect(() => {
     if (!useCloudWishes || !targetTree?.id || !isMember) return undefined;
@@ -110,6 +148,151 @@ export default function WishesPanel({
     () => new Set(wishes.map((w) => w.senderId)).size,
     [wishes]
   );
+  const lockedWishCount = wishes.filter((wish) => wish.status === 'locked').length;
+  const revealedWishCount = wishes.filter((wish) => wish.status === 'revealed').length;
+  const filteredWishes = wishFilter === 'all'
+    ? wishes
+    : wishes.filter((wish) => wish.status === wishFilter);
+  const wishesContent = (
+    <ReceivedWishesContent
+      targetTree={targetTree}
+      isMember={isMember}
+      wishes={wishes}
+      onSelectWish={setExpandedWish}
+    />
+  );
+
+  if (presentation === 'creator') {
+    return (
+      <div className="relative flex flex-col gap-1.5 px-1 pt-1 pb-0 sm:px-2">
+        <div className="flex min-w-0 flex-col items-center gap-1.5 sm:flex-row sm:justify-between sm:gap-4">
+          <div className="flex min-w-0 items-center gap-3 self-start sm:self-center">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-[#D6AD43]/35 bg-white/[0.06] text-[#E7C35B] shadow-[0_0_22px_rgba(214,173,67,0.12)] backdrop-blur-xl">
+              <Gift className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <h3 className="font-editorial text-lg font-semibold leading-tight text-[#F7F3E9] sm:text-xl">Holiday Wishes</h3>
+              <p className="mt-1 text-[11px] text-[#AFC2B9] sm:text-xs">Share your warm wishes with your friends.</p>
+            </div>
+          </div>
+          <div className="grid w-full shrink-0 grid-cols-2 gap-2 sm:w-[250px]">
+            <DashboardStat label="Wishes" value={isMember ? wishes.length : 0} />
+            <DashboardStat label="Friends" value={isMember ? uniqueFriendCount : 0} />
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5 border-t border-[#D6AD43]/20 pt-1 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
+            <label htmlFor="creator-wishes-tree-select" className="shrink-0 text-[9px] font-semibold uppercase tracking-[0.16em] text-[#D6AD43]">Your Shared Tree</label>
+            {!sharedTree && ownedTrees.length > 1 && targetTree ? (
+              <select
+                id="creator-wishes-tree-select"
+                value={targetTree.id}
+                onChange={(e) => setSelectedOwnedTreeId(e.target.value)}
+                className="min-w-0 rounded-lg border border-[#D6AD43]/25 bg-[#051816]/90 px-3 py-1.5 text-xs text-[#F7F3E9] outline-none focus:border-[#D6AD43] sm:w-64"
+              >
+                {ownedTrees.map((t) => <option key={t.id} value={t.id}>{t.groupName}</option>)}
+              </select>
+            ) : (
+              <span className="truncate text-xs text-[#E7EDE9]">{targetTree?.groupName || 'No shared tree selected'}</span>
+            )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsWishEditorOpen(true)}
+              disabled={!canWriteWish}
+              title={!canWriteWish ? wishWriteUnavailableMessage : undefined}
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-[#D6AD43]/55 bg-gradient-to-r from-[#D6AD43]/20 to-[#4BB39A]/15 px-3 py-2 text-[11px] font-semibold text-[#F5D78E] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_0_16px_rgba(214,173,67,0.1)] backdrop-blur-xl transition hover:border-[#E7C35B]/75 hover:bg-[#D6AD43]/25 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Sparkles className="h-3.5 w-3.5" />Write a Wish
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsWishesModalOpen(true)}
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E7C35B] to-[#C9A64B] px-3 py-2 text-[11px] font-semibold text-[#061812] shadow-[0_5px_18px_rgba(214,173,67,0.2)] transition hover:brightness-110"
+            >
+              <Heart className="h-3.5 w-3.5" />View All Wishes
+            </button>
+          </div>
+        </div>
+
+        {!canWriteWish && (
+          <p className="text-right text-[10px] leading-snug text-[#AFC2B9]" role="status">
+            {wishWriteUnavailableMessage}
+          </p>
+        )}
+
+        {isWishesModalOpen && createPortal(
+          <div className={`fixed inset-0 z-[70] flex items-center justify-center p-3 backdrop-blur-sm sm:p-6 ${expandedWish ? 'bg-[#020D0A]/14' : 'bg-[#020D0A]/34'}`} onMouseDown={(event) => { if (event.target === event.currentTarget) setIsWishesModalOpen(false); }}>
+            <section role="dialog" aria-modal="true" aria-labelledby="creator-wishes-modal-title" className="ct-wishes-glass flex max-h-[min(80dvh,760px)] w-full max-w-3xl flex-col overflow-hidden rounded-[26px]">
+              <div className="flex shrink-0 items-center justify-between border-b border-[#D6AD43]/20 px-4 py-3 sm:px-6">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#D6AD43]/25 bg-white/[0.055] text-[#E7C35B] shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-xl"><Gift className="h-4 w-4" /></span>
+                    <div className="min-w-0">
+                      <h2 id="creator-wishes-modal-title" className="font-editorial text-lg font-semibold leading-tight text-[#F7F3E9]">All Wishes</h2>
+                      <p className="truncate text-[10px] text-[#AFC2B9]">{targetTree?.groupName || 'Your shared tree'}</p>
+                    </div>
+                  </div>
+                </div>
+                <button type="button" onClick={() => setIsWishesModalOpen(false)} aria-label="Close wishes" className="ml-3 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.035] text-[#D9E5DF] backdrop-blur-xl transition hover:border-[#D6AD43]/45 hover:text-[#F7F3E9]"><X className="h-4 w-4" /></button>
+              </div>
+              <div className="flex shrink-0 gap-1.5 border-b border-white/[0.07] px-3 py-2 sm:gap-2 sm:px-5">
+                {[
+                  { id: 'all', label: 'All Wishes', count: wishes.length },
+                  { id: 'locked', label: 'Locked', count: lockedWishCount },
+                  { id: 'revealed', label: 'Revealed', count: revealedWishCount },
+                ].map((filter) => {
+                  const active = wishFilter === filter.id;
+                  return (
+                    <button
+                      key={filter.id}
+                      type="button"
+                      onClick={() => setWishFilter(filter.id)}
+                      aria-pressed={active}
+                      className={`inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-[10px] font-semibold transition sm:gap-2 sm:px-3 sm:text-[11px] ${active ? 'ct-wishes-glass-control-active text-[#F5D78E]' : 'ct-wishes-glass-control text-[#B7C8C0] hover:border-[#D6AD43]/25 hover:bg-white/[0.055] hover:text-[#F7F3E9]'}`}
+                    >
+                      <span className="truncate">{filter.label}</span>
+                      <span className={`rounded-full px-1.5 py-0.5 text-[9px] tabular-nums ${active ? 'bg-[#D6AD43]/20 text-[#F5D78E]' : 'bg-white/[0.06] text-[#AFC2B9]'}`}>{filter.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="ct-scroll min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
+                <ReceivedWishesContent
+                  targetTree={targetTree}
+                  isMember={isMember}
+                  wishes={filteredWishes}
+                  onSelectWish={setExpandedWish}
+                  creatorCards
+                  emptyMessage={wishFilter === 'locked' ? 'No locked wishes right now.' : wishFilter === 'revealed' ? 'No revealed wishes yet.' : 'Your Christmas tree is waiting for wishes. Share it with your friends!'}
+                />
+              </div>
+            </section>
+          </div>,
+          document.body
+        )}
+        <WishDetailModal
+          wish={expandedWish}
+          presentation="creator"
+          onBack={() => setExpandedWish(null)}
+          onClose={() => {
+            setExpandedWish(null);
+            setIsWishesModalOpen(false);
+          }}
+        />
+        <WishEditor
+          isOpen={isWishEditorOpen && canWriteWish}
+          sharedTree={targetTree}
+          currentUser={currentUser}
+          wishCount={wishes.length}
+          onClose={() => setIsWishEditorOpen(false)}
+          closeOnSuccess
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="p-4 sm:p-5">
@@ -212,92 +395,114 @@ export default function WishesPanel({
         <span className="text-[10px] text-[#8BA399]">Opens Dec 25</span>
       </div>
 
-      {targetTree && !isMember ? (
-        <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 p-3.5 text-[11px] leading-relaxed text-amber-100/90">
-          <div className="mb-1 flex items-center gap-1.5 font-semibold text-[#F5D78E]">
-            <Lock className="h-3.5 w-3.5 text-[#D6AD43]" />
-            Friends Group Only
-          </div>
-          Only accepted members of this friends group can view its wishes.
-        </div>
-      ) : wishes.length === 0 ? (
-        <div className="flex flex-col items-center rounded-2xl border border-[#D6AD43]/20 bg-[#051816]/80 p-5 text-center">
-          <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl border border-[#D6AD43]/30 bg-[#0B291F]">
-            <Sparkles className="h-4 w-4 text-[#D6AD43]" />
-          </div>
-          <p className="text-xs leading-relaxed text-[#F7F3E9]/80">
-            Your Christmas tree is waiting for wishes. Share it with your
-            friends!
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-2.5">
-          {wishes.map((wish) => {
-            const openDate = formatRevealDateLabel(wish.revealAt);
-            const createdDate = formatCreatedDate(wish.createdAt);
-            const ornament = wish.ornamentId
-              ? ORNAMENT_ITEMS.find((item) => item.id === wish.ornamentId) || null
-              : null;
-            return (
-              <div
-                key={wish.id}
-                onClick={() => setExpandedWish(wish)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setExpandedWish(wish);
-                  }
-                }}
-                className="cursor-pointer rounded-xl border border-[#D6AD43]/22 bg-[#051816]/85 p-3 transition-colors hover:border-[#D6AD43]/45"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-[#F7F3E9]">
-                    {wish.publicSenderName}
-                  </span>
-                  {createdDate && (
-                    <span className="shrink-0 text-[10px] text-[#8BA399]">
-                      {createdDate}
-                    </span>
-                  )}
-                </div>
-
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <WishRevealStatus
-                    status={wish.status}
-                    revealAt={wish.revealAt}
-                    compact
-                  />
-                  {ornament && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[#F7F3E9]/12 bg-[#071C16] px-2 py-0.5 text-[10px] text-[#F7F3E9]/85">
-                      <OrnamentVisual ornamentId={ornament.id} size={15} />
-                      <span>{ornament.name}</span>
-                    </span>
-                  )}
-                </div>
-
-                {wish.isRevealed && wish.message ? (
-                  <p className="mt-2.5 line-clamp-2 rounded-lg border border-[#D6AD43]/20 bg-[#FBF6EC] px-2.5 py-2 text-[11px] leading-relaxed text-[#1A2421]">
-                    {wish.message}
-                  </p>
-                ) : (
-                  <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-[#F7F3E9]/8 bg-[#071C16]/75 px-2.5 py-2 text-[10.5px] text-[#8BA399]">
-                    <Lock className="h-3 w-3 shrink-0 text-[#D6AD43]" />
-                    <span>Sealed · Opens {openDate}</span>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {wishesContent}
 
       {/* Wish Detail Modal (Locked countdown before Dec 25 / Full message on Dec 25) */}
       <WishDetailModal
         wish={expandedWish}
         onClose={() => setExpandedWish(null)}
       />
+    </div>
+  );
+}
+
+function DashboardStat({ label, value }) {
+  return (
+    <div className="rounded-xl border border-[#D6AD43]/22 bg-[#041711]/65 px-3 py-2 backdrop-blur-xl">
+      <div className="text-[9px] font-semibold uppercase tracking-[0.15em] text-[#9EB5AC]">{label}</div>
+      <div className="mt-0.5 font-editorial text-xl font-semibold leading-none text-[#F5D78E]">{value}</div>
+    </div>
+  );
+}
+
+function ReceivedWishesContent({
+  targetTree,
+  isMember,
+  wishes,
+  onSelectWish,
+  creatorCards = false,
+  emptyMessage = 'Your Christmas tree is waiting for wishes. Share it with your friends!',
+}) {
+  if (targetTree && !isMember) {
+    return (
+      <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 p-3.5 text-[11px] leading-relaxed text-amber-100/90">
+        <div className="mb-1 flex items-center gap-1.5 font-semibold text-[#F5D78E]">
+          <Lock className="h-3.5 w-3.5 text-[#D6AD43]" />Friends Group Only
+        </div>
+        Only accepted members of this friends group can view its wishes.
+      </div>
+    );
+  }
+  if (!targetTree || wishes.length === 0) {
+    return (
+      <div className="flex flex-col items-center rounded-2xl border border-[#D6AD43]/20 bg-[#051816]/80 p-5 text-center">
+        <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl border border-[#D6AD43]/30 bg-[#0B291F]"><Sparkles className="h-4 w-4 text-[#D6AD43]" /></div>
+        <p className="text-xs leading-relaxed text-[#F7F3E9]/80">{emptyMessage}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2.5">
+      {wishes.map((wish) => {
+        const openDate = formatRevealDateLabel(wish.revealAt);
+        const createdDate = formatCreatedDate(wish.createdAt);
+        const ornament = wish.ornamentId ? ORNAMENT_ITEMS.find((item) => item.id === wish.ornamentId) || null : null;
+        if (creatorCards) {
+          const sender = wish.publicSenderName || 'Friend';
+          const senderInitials = sender
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((part) => part[0])
+            .join('')
+            .toUpperCase();
+          return (
+            <button
+              key={wish.id}
+              type="button"
+              onClick={() => onSelectWish(wish)}
+              aria-label={`Open wish from ${sender}, ${wish.isRevealed ? 'revealed' : 'locked'}${createdDate ? `, ${createdDate}` : ''}`}
+              className="ct-wishes-glass-card group flex w-full items-start gap-3 rounded-2xl p-3 text-left transition duration-200 hover:border-[#D6AD43]/35 hover:bg-white/[0.065] hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_8px_26px_rgba(0,0,0,0.16)] sm:items-center sm:px-4"
+            >
+              <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#D6AD43]/22 bg-[#D6AD43]/[0.08] font-editorial text-xs font-semibold text-[#F5D78E] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
+                {senderInitials || 'F'}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="truncate text-xs font-semibold text-[#F7F3E9]">{sender}</span>
+                  {createdDate && <span className="inline-flex shrink-0 items-center gap-1 text-[9px] text-[#9EB5AC]"><CalendarDays className="h-3 w-3" />{createdDate}</span>}
+                </span>
+                <span className="mt-1.5 flex min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0"><WishRevealStatus status={wish.status} revealAt={wish.revealAt} compact /></span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#AFC2B9] transition group-hover:translate-x-0.5 group-hover:text-[#F5D78E]" />
+                </span>
+                {wish.isRevealed && wish.message ? (
+                  <span className="mt-2 block truncate text-[11px] leading-relaxed text-[#C8D8D1]">{wish.message}</span>
+                ) : (
+                  <span className="mt-2 flex items-center gap-1.5 text-[10px] text-[#AFC2B9]"><Lock className="h-3 w-3 shrink-0 text-[#D6AD43]" />Opens {openDate}</span>
+                )}
+              </span>
+            </button>
+          );
+        }
+        return (
+          <div key={wish.id} onClick={() => onSelectWish(wish)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectWish(wish); } }} className="cursor-pointer rounded-xl border border-[#D6AD43]/22 bg-[#051816]/85 p-3 transition-colors hover:border-[#D6AD43]/45">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-xs font-semibold text-[#F7F3E9]">{wish.publicSenderName}</span>
+              {createdDate && <span className="shrink-0 text-[10px] text-[#8BA399]">{createdDate}</span>}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <WishRevealStatus status={wish.status} revealAt={wish.revealAt} compact />
+              {ornament && <span className="inline-flex items-center gap-1 rounded-full border border-[#F7F3E9]/12 bg-[#071C16] px-2 py-0.5 text-[10px] text-[#F7F3E9]/85"><OrnamentVisual ornamentId={ornament.id} size={15} /><span>{ornament.name}</span></span>}
+            </div>
+            {wish.isRevealed && wish.message ? (
+              <p className="mt-2.5 line-clamp-2 rounded-lg border border-[#D6AD43]/20 bg-[#FBF6EC] px-2.5 py-2 text-[11px] leading-relaxed text-[#1A2421]">{wish.message}</p>
+            ) : (
+              <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-[#F7F3E9]/8 bg-[#071C16]/75 px-2.5 py-2 text-[10.5px] text-[#8BA399]"><Lock className="h-3 w-3 shrink-0 text-[#D6AD43]" /><span>Sealed {'\u00B7'} Opens {openDate}</span></div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

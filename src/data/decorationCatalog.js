@@ -142,9 +142,10 @@ export const DECORATION_ITEMS = [
   },
   {
     id: 'velvet-bow',
-    name: 'Velvet Bow',
+    name: 'Velvet Red Bow',
     category: 'ribbons',
     shape: 'bow',
+    thumbnail: '/decorations/velvet-red-bow.png',
     defaultColor: '#DC2626',
     metalness: 0.12,
     roughness: 0.6,
@@ -153,9 +154,10 @@ export const DECORATION_ITEMS = [
   },
   {
     id: 'gold-bow',
-    name: 'Champagne Bow',
+    name: 'Velvet Golden Bow',
     category: 'ribbons',
     shape: 'bow',
+    thumbnail: '/decorations/velvet-golden-bow.png',
     defaultColor: '#D6AD43',
     metalness: 0.55,
     roughness: 0.3,

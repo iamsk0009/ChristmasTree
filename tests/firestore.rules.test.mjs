@@ -1518,3 +1518,186 @@ describe('treePreviews/{treeId} security & atomic consistency', () => {
     await assertSucceeds(deleteDoc(doc(dbOwner, 'treePreviews', 's-tree-orphan')));
   });
 });
+
+describe('wishDecorations/{wishId} safe keepsake metadata security', () => {
+  async function seedSharedTreeWithMember(treeId = 'w-tree-1') {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'trees', treeId), {
+        id: treeId,
+        ownerId: 'owner-a',
+        visibility: 'private',
+        isShared: true,
+        memberIds: ['owner-a', 'member-b'],
+        contributorIds: [],
+        usedContributionUserIds: [],
+        previewVersion: 1,
+      });
+    });
+  }
+
+  function validDecPayload(treeId, wishId, senderId, overrides = {}) {
+    return {
+      wishId,
+      treeId,
+      senderId,
+      senderLabel: 'Member B',
+      isAnonymous: false,
+      ornamentStyle: 'wish-keepsake',
+      createdAt: serverTimestamp(),
+      ...overrides,
+    };
+  }
+
+  it('allows accepted members to read/create safe metadata, denies non-members/unauthenticated, and blocks message/unknown/spoofed fields', async () => {
+    await seedSharedTreeWithMember('w-tree-1');
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbMember = authedDb('member-b', 'member@example.com', true);
+    const dbStranger = authedDb('stranger', 'stranger@example.com', true);
+    const dbAnon = testEnv.unauthenticatedContext().firestore();
+
+    // Verified member creates their own valid keepsake metadata
+    await assertSucceeds(
+      setDoc(
+        doc(dbMember, 'trees', 'w-tree-1', 'wishDecorations', 'wish-1'),
+        validDecPayload('w-tree-1', 'wish-1', 'member-b')
+      )
+    );
+
+    // Accepted member (owner) can read metadata immediately
+    await assertSucceeds(getDoc(doc(dbOwner, 'trees', 'w-tree-1', 'wishDecorations', 'wish-1')));
+
+    // Non-member and unauthenticated user cannot read metadata
+    await assertFails(getDoc(doc(dbStranger, 'trees', 'w-tree-1', 'wishDecorations', 'wish-1')));
+    await assertFails(getDoc(doc(dbAnon, 'trees', 'w-tree-1', 'wishDecorations', 'wish-1')));
+
+    // Member cannot create metadata for another sender
+    await assertFails(
+      setDoc(
+        doc(dbMember, 'trees', 'w-tree-1', 'wishDecorations', 'wish-spoof'),
+        validDecPayload('w-tree-1', 'wish-spoof', 'owner-a')
+      )
+    );
+
+    // Member cannot write a message field or unknown field into metadata
+    await assertFails(
+      setDoc(
+        doc(dbMember, 'trees', 'w-tree-1', 'wishDecorations', 'wish-msg'),
+        validDecPayload('w-tree-1', 'wish-msg', 'member-b', { message: 'Secret text' })
+      )
+    );
+    await assertFails(
+      setDoc(
+        doc(dbMember, 'trees', 'w-tree-1', 'wishDecorations', 'wish-extra'),
+        validDecPayload('w-tree-1', 'wish-extra', 'member-b', { extraField: true })
+      )
+    );
+
+    // Anonymous metadata cannot expose a real sender name
+    await assertFails(
+      setDoc(
+        doc(dbMember, 'trees', 'w-tree-1', 'wishDecorations', 'wish-anon-leak'),
+        validDecPayload('w-tree-1', 'wish-anon-leak', 'member-b', {
+          isAnonymous: true,
+          senderLabel: 'Real Name',
+        })
+      )
+    );
+    await assertSucceeds(
+      setDoc(
+        doc(dbMember, 'trees', 'w-tree-1', 'wishDecorations', 'wish-anon-ok'),
+        validDecPayload('w-tree-1', 'wish-anon-ok', 'member-b', {
+          isAnonymous: true,
+          senderLabel: 'Anonymous',
+        })
+      )
+    );
+  });
+
+  it('protects immutable metadata fields on update and restricts delete to sender or tree owner', async () => {
+    await seedSharedTreeWithMember('w-tree-2');
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbMember = authedDb('member-b', 'member@example.com', true);
+    const dbStranger = authedDb('stranger', 'stranger@example.com', true);
+
+    await assertSucceeds(
+      setDoc(
+        doc(dbMember, 'trees', 'w-tree-2', 'wishDecorations', 'wish-2'),
+        validDecPayload('w-tree-2', 'wish-2', 'member-b')
+      )
+    );
+
+    // Cannot mutate immutable senderId, treeId, wishId, or ornamentStyle
+    await assertFails(
+      updateDoc(doc(dbMember, 'trees', 'w-tree-2', 'wishDecorations', 'wish-2'), {
+        senderId: 'owner-a',
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbMember, 'trees', 'w-tree-2', 'wishDecorations', 'wish-2'), {
+        ornamentStyle: 'custom-hack',
+      })
+    );
+    // Another member (even owner) cannot alter sender's metadata
+    await assertFails(
+      updateDoc(doc(dbOwner, 'trees', 'w-tree-2', 'wishDecorations', 'wish-2'), {
+        senderLabel: 'Tampered',
+      })
+    );
+
+    // Unauthorized user cannot delete another member's metadata
+    await assertFails(
+      deleteDoc(doc(dbStranger, 'trees', 'w-tree-2', 'wishDecorations', 'wish-2'))
+    );
+
+    // Authorized sender can delete their own metadata
+    await assertSucceeds(
+      deleteDoc(doc(dbMember, 'trees', 'w-tree-2', 'wishDecorations', 'wish-2'))
+    );
+  });
+
+  it('allows owner and accepted member to atomically batch-create wish + wishDecorations and denies non-members', async () => {
+    await seedSharedTreeWithMember('w-tree-batch');
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbMember = authedDb('member-b', 'member@example.com', true);
+    const dbStranger = authedDb('stranger', 'stranger@example.com', true);
+
+    const runAtomicWishCreate = async (db, uid, wishId, { isAnonymous = false, senderLabel = 'Friend' } = {}) => {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'trees', 'w-tree-batch', 'wishes', wishId), {
+        wishId,
+        treeId: 'w-tree-batch',
+        senderId: uid,
+        senderName: isAnonymous ? 'Anonymous' : senderLabel,
+        senderPhotoURL: null,
+        isAnonymous,
+        message: 'Merry Christmas from the batch test!',
+        ornamentId: null,
+        visibility: 'friends',
+        revealAt: '2026-12-25T00:00:00',
+        unlockAt: '2026-12-25T00:00:00',
+        status: 'locked',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(
+        doc(db, 'trees', 'w-tree-batch', 'wishDecorations', wishId),
+        validDecPayload('w-tree-batch', wishId, uid, {
+          isAnonymous,
+          senderLabel: isAnonymous ? 'Anonymous' : senderLabel,
+        })
+      );
+      return batch.commit();
+    };
+
+    // Owner and accepted member can submit named & anonymous wishes atomically
+    await assertSucceeds(runAtomicWishCreate(dbOwner, 'owner-a', 'w-owner-1', { senderLabel: 'Owner A' }));
+    await assertSucceeds(runAtomicWishCreate(dbMember, 'member-b', 'w-member-anon', { isAnonymous: true }));
+
+    // Non-member cannot submit
+    await assertFails(runAtomicWishCreate(dbStranger, 'stranger', 'w-stranger-1'));
+
+    // Before Dec 25, owner sees member's keepsake metadata, but cannot read member's locked wish message
+    await assertSucceeds(getDoc(doc(dbOwner, 'trees', 'w-tree-batch', 'wishDecorations', 'w-member-anon')));
+    await assertFails(getDoc(doc(dbOwner, 'trees', 'w-tree-batch', 'wishes', 'w-member-anon')));
+  });
+});

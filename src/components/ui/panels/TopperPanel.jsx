@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Bell,
+  ChevronLeft,
   ChevronRight,
   Crown,
   Gift,
   Heart,
   Lock,
   Moon,
-  Pencil,
   Ribbon,
   Snowflake,
   Sparkles,
@@ -74,7 +74,15 @@ function getPercent(value, min, max) {
   return (((clamped - min) / (max - min)) * 100).toFixed(2);
 }
 
-export default function TopperPanel({ onCollapse, sharedTree = null }) {
+export default function TopperPanel({
+  onCollapse,
+  sharedTree = null,
+  compact = false,
+}) {
+  const carouselRef = useRef(null);
+  const scrollCarouselBy = (deltaX) => {
+    carouselRef.current?.scrollBy({ left: deltaX, behavior: 'smooth' });
+  };
   const dispatch = useAppDispatch();
   const reduxTopper = useAppSelector(selectTopperState);
   const personalItems = useAppSelector(selectOrnamentItems);
@@ -254,18 +262,27 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
     }
   };
 
+  const topperOptions = TOPPER_OPTIONS.filter((opt) => opt.id !== 'none');
+  const isPlacedOnTree = Boolean(
+    isSharedMode
+      ? isTopperTaken
+      : reduxTopper.type && reduxTopper.type !== 'none'
+  );
+  const canDeletePlaced = isSharedMode ? isMyTopperContribution : isPlacedOnTree;
+  const remainingSlot = isPlacedOnTree ? 0 : 1;
+
   return (
-    <div className="p-4 sm:p-5">
-      <div className="mb-4 flex items-start justify-between gap-2 border-b border-[#F7F3E9]/8 pb-3">
-        <div>
-          <h2 className="font-editorial text-xl font-semibold text-[#F7F3E9]">
-            Tree Topper
-          </h2>
-          <p className="mt-0.5 text-[10.5px] text-[#8BA399]">
-            Crown your tree with a glowing topper.
-          </p>
-        </div>
-        {onCollapse && (
+    <div className="space-y-1">
+      {!compact && onCollapse && (
+        <div className="flex items-center justify-between border-b border-[#F7F3E9]/8 pb-2">
+          <div>
+            <h2 className="font-editorial text-base font-semibold text-[#F7F3E9]">
+              Tree Topper
+            </h2>
+            <p className="text-[10px] text-[#8BA399]">
+              Crown your tree with a glowing topper.
+            </p>
+          </div>
           <button
             type="button"
             onClick={onCollapse}
@@ -274,243 +291,170 @@ export default function TopperPanel({ onCollapse, sharedTree = null }) {
           >
             <ChevronRight className="h-4 w-4" />
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
-      {!isSharedMode &&
+      {!compact &&
+        !isSharedMode &&
         !topperTypeCheck.allowed &&
         (!reduxTopper.type || reduxTopper.type === 'none') && (
           <div
             role="alert"
-            className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
+            className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[10.5px] font-medium text-amber-200"
           >
             {ONE_TYPE_AT_A_TIME_MESSAGE}
           </div>
         )}
 
-      {isSharedMode && (
-        <div className="mb-3 space-y-2">
-          <div className="flex items-center justify-between rounded-xl border border-[#D6AD43]/25 bg-[#051816]/85 px-3 py-2 text-[11px]">
-            <span className="font-medium text-[#F7F3E9]">Tree-wide Topper</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                isTopperTaken
-                  ? 'border border-amber-400/30 bg-amber-500/15 text-amber-200'
-                  : 'border border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
-              }`}
-            >
-              {isTopperTaken ? 'Already added (0/1)' : 'Available (1/1)'}
-            </span>
-          </div>
-          {!participantState.hasUsedSlot &&
-            !isMyTopperContribution &&
-            !topperTypeCheck.allowed && (
-              <div
-                role="alert"
-                className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200"
-              >
-                {ONE_TYPE_AT_A_TIME_MESSAGE}
-              </div>
-            )}
-
-          {!canContributeTopper && !isMyTopperContribution && (
-            <div className="flex items-start gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#D6AD43]/10 p-2.5 text-[11px] text-[#F5D78E]">
-              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
-              <p className="text-[10.5px]">
-                {participantState.hasUsedSlot
-                  ? 'You have already used your 1 contribution slot on this shared tree. Deleting a decoration does not restore it.'
-                  : 'A topper has already been added to this shared tree (limit: 1 per tree).'}
-              </p>
-            </div>
-          )}
+      {!compact && isSharedMode && !canContributeTopper && !isMyTopperContribution && (
+        <div className="flex items-center gap-1.5 rounded-lg border border-[#D6AD43]/35 bg-[#D6AD43]/10 px-2.5 py-1 text-[10.5px] text-[#F5D78E]">
+          <Lock className="h-3 w-3 shrink-0 text-[#D6AD43]" />
+          <span className="truncate">
+            {!participantState.hasUsedSlot && !topperTypeCheck.allowed
+              ? ONE_TYPE_AT_A_TIME_MESSAGE
+              : participantState.hasUsedSlot
+                ? 'Contribution slot already used on this shared tree.'
+                : 'A topper has already been added to this shared tree (1/1).'}
+          </span>
         </div>
       )}
 
-      <div className={!isOwner ? 'pointer-events-none opacity-55' : ''}>
-      {/* 12 Topper Options + No Topper */}
-      <div className="ct-scroll mb-4 grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto pr-1">
-        {TOPPER_OPTIONS.map((opt) => {
-          const active = topper.type === opt.id;
-          const Icon = TOPPER_ICONS[opt.id] || Star;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              disabled={!isOwner}
-              onClick={() =>
-                isSharedMode
-                  ? updateSharedTopper({
-                      type: opt.id,
-                      color: opt.defaultColor || '#F2C94C',
-                    })
-                  : dispatch(setTopperType(opt.id))
-              }
-              className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-[10.5px] font-medium transition-all ${
-                active
-                  ? 'border-[#D6AD43] bg-[#D6AD43]/15 text-[#F7F3E9]'
-                  : 'border-[#F7F3E9]/10 bg-[#051816]/80 text-[#8BA399] hover:border-[#D6AD43]/40 hover:text-[#F7F3E9]'
-              }`}
-            >
-              <Icon
-                className="h-3.5 w-3.5 shrink-0"
-                style={{
-                  color: opt.id === 'none' ? '#64748B' : opt.defaultColor,
-                }}
-              />
-              <span className="truncate">{opt.name}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {topper.type !== 'none' && (
-        <div className="space-y-3 border-t border-[#F7F3E9]/8 pt-3.5">
-          {/* Color */}
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] text-[#8BA399]">Topper Color</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={!isOwner}
-                onClick={() =>
-                  isSharedMode
-                    ? updateSharedTopper({ color: defaultColor })
-                    : dispatch(resetTopperColor())
-                }
-                className="rounded border border-[#F7F3E9]/10 px-2 py-0.5 text-[9.5px] text-[#8BA399] hover:text-[#F7F3E9]"
-              >
-                Default
-              </button>
-              <label className="relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-white/25 bg-[#0B291F]">
-                <Pencil className="h-3 w-3 text-[#F7F3E9]/70" />
-                <input
-                  type="color"
-                  disabled={!isOwner}
-                  value={topper.color}
-                  onChange={(e) =>
-                    isSharedMode
-                      ? updateSharedTopper({ color: e.target.value })
-                      : dispatch(setTopperColor(e.target.value))
-                  }
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-              </label>
-            </div>
-          </div>
-
-          {/* Size */}
-          <label className="block">
-            <div className="mb-1 flex justify-between text-[10px] text-[#8BA399]">
-              <span>Size</span>
-              <span className="font-mono text-[#F7F3E9]">
-                {topper.scale.toFixed(2)}
-              </span>
-            </div>
-            <input
-              type="range"
-              min="0.6"
-              max="1.6"
-              step="0.05"
-              disabled={!isOwner}
-              value={topper.scale}
-              style={{ '--pct': `${getPercent(topper.scale, 0.6, 1.6)}%` }}
-              {...sliderHistory}
-              onChange={(e) =>
-                isSharedMode
-                  ? updateSharedTopper({ scale: Number(e.target.value) })
-                  : dispatch(setTopperScale(Number(e.target.value)))
-              }
-              className="ct-range w-full"
-            />
-          </label>
-
-          {/* Rotation */}
-          <label className="block">
-            <div className="mb-1 flex justify-between text-[10px] text-[#8BA399]">
-              <span>Rotation</span>
-              <span className="font-mono text-[#F7F3E9]">
-                {Math.round((topper.rotationY * 180) / Math.PI)}°
-              </span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max={Math.PI * 2}
-              step="0.1"
-              disabled={!isOwner}
-              value={topper.rotationY}
-              style={{
-                '--pct': `${getPercent(topper.rotationY, 0, Math.PI * 2)}%`,
-              }}
-              {...sliderHistory}
-              onChange={(e) =>
-                isSharedMode
-                  ? updateSharedTopper({ rotationY: Number(e.target.value) })
-                  : dispatch(setTopperRotation(Number(e.target.value)))
-              }
-              className="ct-range w-full"
-            />
-          </label>
-
-          {/* Glow */}
-          <label className="block">
-            <div className="mb-1 flex justify-between text-[10px] text-[#8BA399]">
-              <span>Glow</span>
-              <span className="font-mono text-[#F7F3E9]">
-                {topper.glowIntensity.toFixed(1)}
-              </span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="2.5"
-              step="0.1"
-              disabled={!isOwner}
-              value={topper.glowIntensity}
-              style={{ '--pct': `${getPercent(topper.glowIntensity, 0, 2.5)}%` }}
-              {...sliderHistory}
-              onChange={(e) =>
-                isSharedMode
-                  ? updateSharedTopper({ glowIntensity: Number(e.target.value) })
-                  : dispatch(setTopperGlow(Number(e.target.value)))
-              }
-              className="ct-range w-full"
-            />
-          </label>
-
-          {(!isSharedMode || isMyTopperContribution) && (
-            <button
-              type="button"
-              disabled={!isOwner}
-              onClick={() =>
-                isSharedMode
-                  ? handleRemoveTopperContribution()
-                  : dispatch(removeTopper())
-              }
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>
-                {isSharedMode
-                  ? 'Remove My Topper (Slot stays used)'
-                  : 'Remove Topper'}
-              </span>
-            </button>
-          )}
-        </div>
-      )}
-      </div>
-
-      {isSharedMode && canContributeTopper && (
+      <div className="flex items-center gap-1.5">
         <button
           type="button"
-          onClick={handleContributeTopper}
-          className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] py-2.5 text-xs font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+          onClick={() => scrollCarouselBy(-240)}
+          aria-label="Scroll toppers left"
+          className={`hidden sm:flex shrink-0 items-center justify-center rounded-full border border-[#D6AD43]/30 bg-[#041410]/80 text-[#F5D78E] transition-colors hover:border-[#D6AD43] hover:bg-[#0B291F] ${
+            compact ? 'h-7 w-7' : 'h-8 w-8'
+          }`}
         >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>Contribute Tree Topper (Uses 1/1 Slot)</span>
+          <ChevronLeft className="h-3.5 w-3.5" />
         </button>
-      )}
+
+        <div
+          ref={carouselRef}
+          className={`ct-scroll flex flex-1 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+            compact ? 'gap-1.5 py-0.5' : 'gap-2 pb-0.5 pt-0.5'
+          }`}
+        >
+          {topperOptions.map((opt) => {
+            const active = topper.type === opt.id;
+            const showDeleteInsideCard = active && isPlacedOnTree && canDeletePlaced;
+            const disabled = !isOwner;
+            const Icon = TOPPER_ICONS[opt.id] || Star;
+
+            const selectTopper = () => {
+              if (disabled) return;
+              if (isSharedMode) {
+                updateSharedTopper({
+                  type: opt.id,
+                  color: opt.defaultColor || '#F2C94C',
+                });
+              } else {
+                dispatch(setTopperType(opt.id));
+              }
+            };
+
+            return (
+              <div
+                key={opt.id}
+                role="button"
+                tabIndex={disabled ? -1 : 0}
+                aria-disabled={disabled}
+                onClick={selectTopper}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    selectTopper();
+                  }
+                }}
+                title={
+                  disabled
+                    ? !topperTypeCheck.allowed
+                      ? topperTypeCheck.reason
+                      : 'Topper locked or unavailable'
+                    : opt.name
+                }
+                className={`group relative flex shrink-0 select-none flex-col items-center justify-between rounded-xl border text-center transition-all duration-200 ${
+                  disabled
+                    ? 'cursor-not-allowed opacity-55'
+                    : 'cursor-pointer hover:-translate-y-0.5'
+                } ${
+                  compact
+                    ? 'h-[68px] w-[80px] gap-0.5 px-1.5 py-1'
+                    : 'w-[88px] gap-0.5 px-2 py-1.5 sm:w-[98px]'
+                } ${
+                  active
+                    ? 'border-[#D6AD43] ring-1 ring-[#D6AD43]/60 bg-gradient-to-b from-[#D6AD43]/25 to-[#07241B]/75 shadow-[0_8px_20px_rgba(214,173,67,0.22),inset_0_1px_0_rgba(255,255,255,0.16)]'
+                    : 'border-white/[0.08] bg-white/[0.04] hover:border-[#D6AD43]/50 hover:bg-white/[0.08]'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between text-[9px] leading-none text-[#9EB5AC]">
+                  {showDeleteInsideCard ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isSharedMode) handleRemoveTopperContribution();
+                        else dispatch(removeTopper());
+                      }}
+                      aria-label={`Delete ${opt.name}`}
+                      title={`Delete ${opt.name}`}
+                      className="flex h-4 w-4 items-center justify-center rounded-full bg-rose-500/25 text-rose-300 transition-colors hover:bg-rose-500/45 hover:text-rose-100"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  ) : (
+                    <span className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  <span className="rounded-full bg-black/30 px-1.5 py-0.5 font-mono text-[8.5px] leading-none text-[#F5D78E]">
+                    {remainingSlot}/1
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-center transition-transform duration-200 group-hover:scale-105">
+                  <Icon
+                    className={`${compact ? 'h-7 w-7' : 'h-8 w-8 sm:h-9 sm:w-9'} drop-shadow-[0_4px_10px_rgba(0,0,0,0.45)]`}
+                    style={{ color: opt.defaultColor }}
+                  />
+                </div>
+
+                <span
+                  className={`w-full truncate font-medium leading-tight text-[#F7F3E9] ${
+                    compact ? 'text-[9.5px]' : 'text-[10.5px]'
+                  }`}
+                >
+                  {opt.name}
+                </span>
+              </div>
+            );
+          })}
+
+          {isSharedMode && canContributeTopper && (
+            <button
+              type="button"
+              onClick={handleContributeTopper}
+              className={`flex shrink-0 flex-col items-center justify-center gap-1 rounded-xl bg-gradient-to-b from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-2.5 text-center font-semibold text-[#061812] shadow-md transition-all hover:brightness-105 ${
+                compact ? 'h-[68px] w-[80px] text-[10px]' : 'w-[88px] py-2 text-[10.5px] sm:w-[98px]'
+              }`}
+            >
+              <Sparkles className="h-4 w-4" />
+              <span className="leading-tight">Add Topper</span>
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => scrollCarouselBy(240)}
+          aria-label="Scroll toppers right"
+          className={`hidden sm:flex shrink-0 items-center justify-center rounded-full border border-[#D6AD43]/30 bg-[#041410]/80 text-[#F5D78E] transition-colors hover:border-[#D6AD43] hover:bg-[#0B291F] ${
+            compact ? 'h-7 w-7' : 'h-8 w-8'
+          }`}
+        >
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
     </div>
   );
 }

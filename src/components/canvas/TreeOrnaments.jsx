@@ -211,6 +211,14 @@ const OrnamentMesh = memo(function OrnamentMesh({
             material={assets.goldRingMat}
             position={[0, 0.6, 0]}
           />
+          {item.isWishKeepsake && (
+            <mesh
+              geometry={assets.selectTorusGeo}
+              material={assets.goldRingMat}
+              rotation={[Math.PI / 2, 0, 0]}
+              scale={[0.88, 0.88, 0.88]}
+            />
+          )}
         </group>
       )}
 

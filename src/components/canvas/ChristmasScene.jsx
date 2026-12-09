@@ -404,6 +404,7 @@ export default function ChristmasScene({
   autoRotate = false,
   onRendererReady = null,
   placementArmed = false,
+  dropPlacementRef = null,
 }) {
   const dispatch = useAppDispatch();
   const activeUser = useAppSelector(selectCurrentUser);
@@ -865,6 +866,7 @@ export default function ChristmasScene({
               onRotationSettled={handleFrontRotationSettled}
               cameraAction={cameraAction}
               readOnly={readOnly}
+              dropPlacementRef={dropPlacementRef}
             />
           </Suspense>
         </ModelErrorBoundary>

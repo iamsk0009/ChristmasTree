@@ -143,6 +143,8 @@ const initialState = {
   cloudByTreeId: {},
   cloudLoadingByTreeId: {},
   cloudErrorByTreeId: {},
+  wishDecorationsByTreeId: {},
+  wishDecorationsErrorByTreeId: {},
 };
 
 const wishesSlice = createSlice({
@@ -252,6 +254,23 @@ const wishesSlice = createSlice({
       state.cloudByTreeId = {};
       state.cloudLoadingByTreeId = {};
       state.cloudErrorByTreeId = {};
+      state.wishDecorationsByTreeId = {};
+      state.wishDecorationsErrorByTreeId = {};
+    },
+    setCloudTreeWishDecorations(state, action) {
+      const { treeId, decorations } = action.payload || {};
+      if (!treeId || !Array.isArray(decorations)) return;
+      const byId = new Map();
+      decorations.forEach((d) => {
+        if (d?.wishId || d?.id) byId.set(d.wishId || d.id, d);
+      });
+      state.wishDecorationsByTreeId[treeId] = Array.from(byId.values());
+      state.wishDecorationsErrorByTreeId[treeId] = null;
+    },
+    setCloudTreeWishDecorationsError(state, action) {
+      const { treeId, message } = action.payload || {};
+      if (!treeId) return;
+      state.wishDecorationsErrorByTreeId[treeId] = message || 'Could not sync wish keepsakes.';
     },
   },
   extraReducers: (builder) => {
@@ -283,6 +302,22 @@ const wishesSlice = createSlice({
         if (!list.some((w) => w.id === wish.id)) {
           state.cloudByTreeId[treeId] = [wish, ...list];
         }
+        const decList = state.wishDecorationsByTreeId[treeId] || [];
+        if (!decList.some((d) => (d.wishId || d.id) === wish.id)) {
+          state.wishDecorationsByTreeId[treeId] = [
+            ...decList,
+            {
+              id: wish.id,
+              wishId: wish.id,
+              treeId,
+              senderId: wish.senderId || null,
+              senderLabel: wish.isAnonymous ? 'Anonymous' : wish.senderName || 'Friend',
+              isAnonymous: Boolean(wish.isAnonymous),
+              ornamentStyle: 'wish-keepsake',
+              createdAt: wish.createdAt,
+            },
+          ];
+        }
       })
       .addCase(updateCloudWish.fulfilled, (state, action) => {
         const { treeId, wish } = action.payload || {};
@@ -290,12 +325,25 @@ const wishesSlice = createSlice({
         const list = state.cloudByTreeId[treeId] || [];
         const idx = list.findIndex((w) => w.id === wish.id);
         if (idx !== -1) list[idx] = wish;
+        const decList = state.wishDecorationsByTreeId[treeId] || [];
+        const decIdx = decList.findIndex((d) => (d.wishId || d.id) === wish.id);
+        if (decIdx !== -1) {
+          decList[decIdx] = {
+            ...decList[decIdx],
+            isAnonymous: Boolean(wish.isAnonymous),
+            senderLabel: wish.isAnonymous ? 'Anonymous' : wish.senderName || 'Friend',
+          };
+        }
       })
       .addCase(deleteCloudWish.fulfilled, (state, action) => {
         const { treeId, wishId } = action.payload || {};
         if (!treeId || !wishId) return;
         const list = state.cloudByTreeId[treeId] || [];
         state.cloudByTreeId[treeId] = list.filter((w) => w.id !== wishId);
+        const decList = state.wishDecorationsByTreeId[treeId] || [];
+        state.wishDecorationsByTreeId[treeId] = decList.filter(
+          (d) => (d.wishId || d.id) !== wishId
+        );
       });
   },
 });
@@ -307,6 +355,8 @@ export const {
   updateWishStatus,
   setCloudTreeWishes,
   setCloudTreeWishesError,
+  setCloudTreeWishDecorations,
+  setCloudTreeWishDecorationsError,
   clearCloudWishes,
 } = wishesSlice.actions;
 
@@ -314,6 +364,10 @@ export const selectAllWishes = (state) => state.wishes?.items || [];
 export const selectCloudWishesByTreeMap = (state) => state.wishes?.cloudByTreeId || {};
 export const selectWishCloudErrorForTree = (state, treeId) =>
   (treeId && state.wishes?.cloudErrorByTreeId?.[treeId]) || null;
+export const selectWishDecorationsByTreeMap = (state) =>
+  state.wishes?.wishDecorationsByTreeId || {};
+export const selectWishDecorationsForTree = (state, treeId) =>
+  (treeId && state.wishes?.wishDecorationsByTreeId?.[treeId]) || EMPTY_WISHES;
 
 export const makeSelectTreeWishes = () =>
   createSelector(

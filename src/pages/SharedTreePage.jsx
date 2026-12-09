@@ -43,11 +43,18 @@ import {
   deleteCloudWish,
   deleteWish,
   makeSelectAuthorizedTreeWishes,
+  selectWishDecorationsForTree,
+  setCloudTreeWishDecorations,
+  setCloudTreeWishDecorationsError,
   setCloudTreeWishes,
   setCloudTreeWishesError,
   selectWishCountForTree,
 } from '../features/wishes/wishesSlice';
-import { subscribeToTreeWishes } from '../services/firebase/wishService';
+import {
+  subscribeToTreeWishes,
+  subscribeToWishDecorations,
+} from '../services/firebase/wishService';
+import { DEFAULT_CHRISTMAS_REVEAL_AT } from '../utils/christmasReveal';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { canViewTreeWishes } from '../utils/wishHelpers';
 import {
@@ -299,7 +306,24 @@ export default function SharedTreePage() {
       },
       { uid: currentUser.id }
     );
-    return () => unsubWishes();
+    const unsubWishDecorations = subscribeToWishDecorations(
+      treeId,
+      (decorations) => {
+        dispatch(setCloudTreeWishDecorations({ treeId, decorations }));
+      },
+      (err) => {
+        dispatch(
+          setCloudTreeWishDecorationsError({
+            treeId,
+            message: err?.message || 'Could not sync wish keepsakes.',
+          })
+        );
+      }
+    );
+    return () => {
+      unsubWishes();
+      unsubWishDecorations();
+    };
   }, [useCloudWishes, tree?.id, isMember, currentUser?.id, dispatch]);
 
   const handleSceneReady = useCallback(() => setIsSceneReady(true), []);
@@ -334,13 +358,36 @@ export default function SharedTreePage() {
     return Array.from(names);
   }, [tree]);
 
+  const wishDecorations = useAppSelector((state) =>
+    selectWishDecorationsForTree(state, tree?.sharedTreeId || tree?.id || null)
+  );
+
   const handleSelectWishById = useCallback(
     (wishId) => {
       if (!isMember || !wishId) return;
       const found = authorizedWishes.find((w) => w.id === wishId);
-      if (found) setSelectedWish(found);
+      if (found) {
+        setSelectedWish(found);
+        return;
+      }
+      const meta = wishDecorations.find((wd) => (wd.wishId || wd.id) === wishId);
+      if (!meta) return;
+      setSelectedWish({
+        id: meta.wishId || meta.id,
+        treeId: meta.treeId || tree?.id,
+        senderId: meta.senderId || null,
+        publicSenderName: meta.isAnonymous ? 'Anonymous' : meta.senderLabel || 'Friend',
+        isAnonymous: Boolean(meta.isAnonymous),
+        message: null,
+        ornamentId: null,
+        visibility: 'friends',
+        revealAt: DEFAULT_CHRISTMAS_REVEAL_AT,
+        status: 'locked',
+        isRevealed: false,
+        createdAt: meta.createdAt,
+      });
     },
-    [isMember, authorizedWishes]
+    [isMember, authorizedWishes, wishDecorations, tree?.id]
   );
 
   if (isLoadingCloudTree && !tree) {

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'react-redux';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
@@ -32,11 +32,12 @@ import {
   selectIsAuthenticated,
 } from '../../features/auth/authSlice';
 import { isFirebaseConfigured } from '../../services/firebase/firebase';
-import { selectAllWishes } from '../../features/wishes/wishesSlice';
+import { selectAllWishes, selectWishDecorationsForTree } from '../../features/wishes/wishesSlice';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
 import { selectActiveSection } from '../../features/configurator/configuratorSlice';
 import { DECORATION_ITEMS } from '../../data/decorationCatalog';
 import { computeSmartPlacement } from '../../utils/treePlacement';
+import { placeWishOrnamentOnTree } from '../../utils/wishOrnamentPlacement';
 import {
   getParticipantContribution,
   validatePersonalContribution,
@@ -77,43 +78,60 @@ function isTrunkMaterial(mat) {
   );
 }
 
-function applyMaterialTint(mat, hexColor, originalColor, isModified) {
+const FOLIAGE_TARGET_OVERRIDES = {
+  '#176b38': '#1D7A42', // Classic Fir — natural medium Christmas-tree green
+  '#0f4c29': '#0B381D', // Deep Spruce — dark, rich forest green
+  '#1b5e5a': '#186B7A', // Blue Pine — cool blue-green
+  '#2d6a4f': '#5A7A68', // Alpine Sage — muted sage/grey-green
+  '#3a7a6a': '#7AA396', // Frosted Pine — lighter, desaturated pine green
+};
+
+const TRUNK_TARGET_OVERRIDES = {
+  '#4e3524': '#6B442A', // Warm Bark — natural warm brown
+  '#342217': '#331F14', // Dark Walnut — deep chocolate brown
+  '#6a4329': '#9C4F2B', // Cedar — warm reddish-brown
+};
+
+function resolveTargetHex(hexColor, overrides) {
+  if (!hexColor || typeof hexColor !== 'string') return '#1D7A42';
+  return overrides[hexColor.trim().toLowerCase()] || hexColor;
+}
+
+function applyMaterialTint(mat, hexColor, originalColor, isModified, overrides) {
   if (!mat || !mat.color) return;
   if (!isModified) {
     if (originalColor) mat.color.copy(originalColor);
+    if (mat.userData?.uTintStrength) {
+      mat.userData.uTintStrength.value = 0;
+    }
     return;
   }
 
-  if (!mat.map) {
-    mat.color.set(hexColor);
+  const targetHex = resolveTargetHex(hexColor, overrides);
+
+  if (!mat.map || !mat.userData?.uTintColor || !mat.userData?.uTintStrength) {
+    mat.color.set(targetHex);
     return;
   }
 
-  // Textured materials (e.g. tree.glb leaves/branches) multiply mat.color with
-  // mat.map in Three.js. Normalize the tint multiplier so dark presets shift
-  // hue without crushing textured foliage or bark to near-black.
-  _tintTarget.set(hexColor);
-  _tintTarget.getHSL(_tintHsl);
-  const maxChannel = Math.max(_tintTarget.r, _tintTarget.g, _tintTarget.b, 0.001);
-  const lumScale = THREE.MathUtils.clamp(0.58 + _tintHsl.l * 0.85, 0.58, 1.0);
-  const nr = (_tintTarget.r / maxChannel) * lumScale;
-  const ng = (_tintTarget.g / maxChannel) * lumScale;
-  const nb = (_tintTarget.b / maxChannel) * lumScale;
-
-  mat.color.setRGB(
-    0.22 + 0.78 * nr,
-    0.22 + 0.78 * ng,
-    0.22 + 0.78 * nb
-  );
+  // Let the shader recolor from full-range texture luminance so original
+  // texture hue bias (e.g. green pine needles) cannot override cool/muted presets.
+  mat.color.setRGB(1, 1, 1);
+  mat.userData.uTintColor.value.set(targetHex);
+  mat.userData.uTintStrength.value = 0.92;
 }
 
-function attachSnowFrostShader(material) {
-  if (material.userData?.snowShaderAttached) return;
+function attachFoliageShader(material) {
+  if (material.userData?.foliageShaderAttached) return;
   material.userData.uFrost = { value: 0 };
-  material.userData.snowShaderAttached = true;
+  material.userData.uTintColor = { value: new THREE.Color('#1D7A42') };
+  material.userData.uTintStrength = { value: 0 };
+  material.userData.foliageShaderAttached = true;
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uFrost = material.userData.uFrost;
+    shader.uniforms.uTintColor = material.userData.uTintColor;
+    shader.uniforms.uTintStrength = material.userData.uTintStrength;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -131,17 +149,55 @@ function attachSnowFrostShader(material) {
         '#include <common>',
         `#include <common>
         uniform float uFrost;
+        uniform vec3 uTintColor;
+        uniform float uTintStrength;
         varying vec3 vWorldNormalFrost;`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        if (uTintStrength > 0.001) {
+          float texLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          float detailScale = clamp(texLum / 0.16, 0.22, 2.2);
+          vec3 recolored = uTintColor * detailScale;
+          diffuseColor.rgb = mix(diffuseColor.rgb, recolored, uTintStrength);
+        }
         float upFacing = smoothstep(0.05, 0.72, vWorldNormalFrost.y);
         float snowMask = clamp(upFacing * uFrost * 1.15, 0.0, 0.92);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.90, 0.95, 1.0), snowMask);`
       );
   };
-  material.customProgramCacheKey = () => 'christmas-tree-frost-v1';
+  material.customProgramCacheKey = () => 'christmas-tree-foliage-v2';
+}
+
+function attachTrunkShader(material) {
+  if (material.userData?.trunkShaderAttached) return;
+  material.userData.uTintColor = { value: new THREE.Color('#6B442A') };
+  material.userData.uTintStrength = { value: 0 };
+  material.userData.trunkShaderAttached = true;
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTintColor = material.userData.uTintColor;
+    shader.uniforms.uTintStrength = material.userData.uTintStrength;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uTintColor;
+        uniform float uTintStrength;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (uTintStrength > 0.001) {
+          float texLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          float detailScale = clamp(texLum / 0.14, 0.22, 2.2);
+          vec3 recolored = uTintColor * detailScale;
+          diffuseColor.rgb = mix(diffuseColor.rgb, recolored, uTintStrength);
+        }`
+      );
+  };
+  material.customProgramCacheKey = () => 'christmas-tree-trunk-v1';
 }
 
 function ChristmasTree({
@@ -162,9 +218,12 @@ function ChristmasTree({
   onRotationSettled = null,
   cameraAction = null,
   readOnly = false,
+  dropPlacementRef = null,
 }) {
   const dispatch = useAppDispatch();
   const store = useStore();
+  const { camera, gl } = useThree();
+  const groundMeshRef = useRef(null);
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const currentUserId =
@@ -218,6 +277,10 @@ function ChristmasTree({
   const personalItems = useAppSelector(selectOrnamentItems);
   const personalSelectedId = useAppSelector(selectSelectedOrnamentId);
   const allWishes = useAppSelector(selectAllWishes);
+  const sharedTreeKey = sharedTree ? (sharedTree.sharedTreeId || sharedTree.id) : null;
+  const cloudWishDecorations = useAppSelector((state) =>
+    sharedTreeKey ? selectWishDecorationsForTree(state, sharedTreeKey) : null
+  );
   const rawExistingItems = sharedTree ? (sharedTree.decorations || []) : personalItems;
   const existingItems = useMemo(
     () =>
@@ -288,22 +351,52 @@ function ChristmasTree({
     [existingItems, sharedTree, memberNameById]
   );
 
-  const wishOrnaments = useMemo(
-    () =>
-      (sharedTree?.wishDecorations || []).map((wd) => {
-        const wish = wd.wishId ? wishById.get(wd.wishId) : null;
-        let contributorLabel = null;
-        if (wish) {
-          contributorLabel = getPublicSenderLabel(wish);
-        } else if (wd.contributorName) {
-          contributorLabel = wd.contributorName;
-        } else if (wd.contributorId && memberNameById.has(wd.contributorId)) {
-          contributorLabel = memberNameById.get(wd.contributorId);
-        }
-        return { ...wd, contributorLabel };
-      }),
-    [sharedTree, wishById, memberNameById]
-  );
+  const wishOrnaments = useMemo(() => {
+    if (!sharedTree) return [];
+    const sourceList =
+      Array.isArray(cloudWishDecorations) && cloudWishDecorations.length > 0
+        ? cloudWishDecorations
+        : sharedTree.wishDecorations || [];
+
+    const placedSoFar = [...existingItems];
+    return sourceList.map((wd) => {
+      const wId = wd.wishId || wd.id;
+      const wish = wId ? wishById.get(wId) : null;
+      const isAnon = Boolean(wd.isAnonymous ?? wish?.isAnonymous);
+      let contributorLabel = null;
+      if (isAnon) {
+        contributorLabel = 'Anonymous';
+      } else if (wd.senderLabel) {
+        contributorLabel = wd.senderLabel;
+      } else if (wish) {
+        contributorLabel = getPublicSenderLabel(wish);
+      } else if (wd.contributorName) {
+        contributorLabel = wd.contributorName;
+      } else if (wd.contributorId && memberNameById.has(wd.contributorId)) {
+        contributorLabel = memberNameById.get(wd.contributorId);
+      }
+
+      const placed = placeWishOrnamentOnTree({
+        wishId: wId,
+        treeId: sharedTreeKey,
+        ornamentId: 'gold-ball',
+        contributorId: wd.senderId || wd.contributorId || null,
+        existingDecorations: placedSoFar,
+        widthScale,
+      });
+      placedSoFar.push(placed);
+
+      return {
+        ...placed,
+        color: '#E7C35B',
+        metalness: 0.72,
+        roughness: 0.22,
+        scale: 0.135,
+        isWishKeepsake: true,
+        contributorLabel,
+      };
+    });
+  }, [sharedTree, sharedTreeKey, cloudWishDecorations, existingItems, wishById, memberNameById, widthScale]);
 
   const baseRotationRef = useRef(0);
   const returnTargetRef = useRef(null);
@@ -404,15 +497,6 @@ function ChristmasTree({
           const matClone = srcMat.clone();
           materialCloneCache.set(srcMat.uuid, matClone);
           clonedMaterials.push(matClone);
-
-          if (isFoliageMaterial(matClone)) {
-            if (matClone.color) {
-              originalFoliageColors.set(matClone.uuid, matClone.color.clone());
-            }
-            attachSnowFrostShader(matClone);
-          } else if (isTrunkMaterial(matClone) && matClone.color) {
-            originalTrunkColors.set(matClone.uuid, matClone.color.clone());
-          }
         }
         return materialCloneCache.get(srcMat.uuid);
       });
@@ -422,6 +506,23 @@ function ChristmasTree({
       const isTrunk =
         obj.name === 'foglia 2.3462_Material_0' ||
         nextMats.some((m) => isTrunkMaterial(m));
+
+      for (const matClone of nextMats) {
+        if (!matClone) continue;
+        if (isTrunk) {
+          if (matClone.color && !originalTrunkColors.has(matClone.uuid)) {
+            originalTrunkColors.set(matClone.uuid, matClone.color.clone());
+          }
+          attachTrunkShader(matClone);
+        } else {
+          if (matClone.color && !originalFoliageColors.has(matClone.uuid)) {
+            originalFoliageColors.set(matClone.uuid, matClone.color.clone());
+          }
+          if (isFoliageMaterial(matClone) || !isTrunkMaterial(matClone)) {
+            attachFoliageShader(matClone);
+          }
+        }
+      }
 
       // Only cast directional shadow from trunk; SnowContactGround handles soft canopy shadow
       // without re-rendering 1.47M foliage triangles into the shadow map every frame.
@@ -784,7 +885,8 @@ function ChristmasTree({
           mat,
           trunkColor,
           prepared.originalTrunkColors.get(mat?.uuid),
-          trunkColorModified
+          trunkColorModified,
+          TRUNK_TARGET_OVERRIDES
         );
       }
     }
@@ -805,7 +907,8 @@ function ChristmasTree({
           mat,
           color,
           prepared.originalFoliageColors.get(mat.uuid),
-          colorModified
+          colorModified,
+          FOLIAGE_TARGET_OVERRIDES
         );
       }
     }
@@ -1044,7 +1147,10 @@ function ChristmasTree({
     const result = computeSmartPlacement({
       event: e,
       catalogItem,
-      outerGroup: treeAssemblyRef.current || outerGroupRef.current,
+      outerGroup:
+        catalogItem.placementMode === 'ground'
+          ? outerGroupRef.current
+          : treeAssemblyRef.current || outerGroupRef.current,
       crownY: prepared.crownY,
       widthScale,
       existingItems,
@@ -1204,6 +1310,169 @@ function ChristmasTree({
     };
   }, [trunkAoMap, snowCollarMap]);
 
+  useEffect(() => {
+    if (!dropPlacementRef) return undefined;
+
+    dropPlacementRef.current = ({ catalogId, clientX, clientY }) => {
+      if (readOnly || !catalogId || !outerGroupRef.current) {
+        return false;
+      }
+      const domEl = gl?.domElement;
+      if (!domEl) return false;
+      const rect = domEl.getBoundingClientRect();
+      if (
+        rect.width <= 0 ||
+        rect.height <= 0 ||
+        clientX < rect.left ||
+        clientX > rect.right ||
+        clientY < rect.top ||
+        clientY > rect.bottom
+      ) {
+        return false;
+      }
+
+      const catalogItem = DECORATION_ITEMS.find((d) => d.id === catalogId);
+      if (!catalogItem) return false;
+
+      const state = store.getState();
+      if (sharedTree) {
+        const validation = validateSharedContribution({
+          tree: sharedTree,
+          contributorId: currentUserId,
+          catalogId: catalogItem.id,
+        });
+        if (!validation.allowed) {
+          onPlacementRejected?.(validation.reason);
+          return false;
+        }
+      } else {
+        const validation = validatePersonalContribution({
+          items: state.ornaments?.items || [],
+          lights: state.ornaments?.lights || null,
+          topper: state.topper || null,
+          catalogId: catalogItem.id,
+        });
+        if (!validation.allowed) {
+          onPlacementRejected?.(validation.reason);
+          return false;
+        }
+      }
+
+      const ndc = new THREE.Vector2(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(ndc, camera);
+
+      const isGroundPlacement = catalogItem.placementMode === 'ground';
+      let placementEvent = null;
+
+      if (isGroundPlacement) {
+        const treeHits = treeAssemblyRef.current
+          ? raycaster.intersectObject(treeAssemblyRef.current, true)
+          : [];
+        const groundHits = groundMeshRef.current
+          ? raycaster.intersectObject(groundMeshRef.current, true)
+          : [];
+
+        const treeHit = treeHits?.[0] || null;
+        const groundHit = groundHits?.[0] || null;
+
+        if (treeHit && (!groundHit || treeHit.distance <= groundHit.distance)) {
+          // Dropped on a visible tree branch: project down to the front snowy ground
+          placementEvent = {
+            point: new THREE.Vector3(
+              treeHit.point.x,
+              0,
+              Math.max(0.55, treeHit.point.z)
+            ),
+            object: groundMeshRef.current || treeHit.object,
+            face: null,
+          };
+        } else if (groundHit) {
+          placementEvent = {
+            point: groundHit.point,
+            object: groundHit.object,
+            face: groundHit.face,
+          };
+        }
+      } else {
+        const targetRoot = treeAssemblyRef.current || outerGroupRef.current;
+        if (!targetRoot) return false;
+        const hits = raycaster.intersectObject(targetRoot, true);
+        if (hits && hits.length > 0) {
+          placementEvent = {
+            point: hits[0].point,
+            object: hits[0].object,
+            face: hits[0].face,
+          };
+        }
+      }
+
+      if (!placementEvent) {
+        onPlacementRejected?.(
+          isGroundPlacement
+            ? 'Drop onto the tree or snowy ground around the tree to place a gift.'
+            : 'Drop directly onto the tree branches to place this ornament.'
+        );
+        return false;
+      }
+
+      const result = computeSmartPlacement({
+        event: placementEvent,
+        catalogItem,
+        outerGroup: isGroundPlacement
+          ? outerGroupRef.current
+          : treeAssemblyRef.current || outerGroupRef.current,
+        crownY: prepared.crownY,
+        widthScale,
+        existingItems,
+        trunkMeshSet: prepared.trunkMeshSet,
+      });
+
+      if (!result.ok) {
+        onPlacementRejected?.(result.reason);
+        return false;
+      }
+
+      if (sharedTree) {
+        onPlaceSharedDecoration?.(result.ornament);
+      } else {
+        dispatch(addOrnament(result.ornament));
+        trackEvent('decoration_added', {
+          tree_type: 'personal',
+          decoration_type:
+            result.ornament.category === 'gifts' || result.ornament.shape === 'gift'
+              ? 'gift'
+              : 'ornament',
+        });
+      }
+      return true;
+    };
+
+    return () => {
+      if (dropPlacementRef) {
+        dropPlacementRef.current = null;
+      }
+    };
+  }, [
+    dropPlacementRef,
+    readOnly,
+    gl,
+    camera,
+    store,
+    sharedTree,
+    currentUserId,
+    onPlacementRejected,
+    prepared.crownY,
+    prepared.trunkMeshSet,
+    widthScale,
+    existingItems,
+    onPlaceSharedDecoration,
+    dispatch,
+  ]);
+
   return (
     <group ref={outerGroupRef} name="christmas-tree" position={[0, 0, 0]}>
       <group name="christmas-tree-view-zoom" scale={viewZoomScale}>
@@ -1283,7 +1552,7 @@ function ChristmasTree({
             itemsOverride={treeDecorations}
             selectedIdOverride={activeSelectedId}
             onSelectOverride={handleSelectItem}
-            onStartDrag={readOnly ? null : handleStartDrag}
+            onStartDrag={null}
             onObjectRef={setOrnamentGroupRef}
             widthScale={widthScale}
             interactive={!readOnly}
@@ -1294,7 +1563,7 @@ function ChristmasTree({
               itemsOverride={wishOrnaments}
               widthScale={widthScale}
               interactive={false}
-              showContributorLabels={Boolean(sharedTree)}
+              showContributorLabels={Boolean(sharedTree && wishOrnaments.length <= 15)}
               onSelectWish={onSelectWish}
             />
           )}
@@ -1304,6 +1573,7 @@ function ChristmasTree({
 
       {/* Ground click target for placing gifts around the base of the tree (stationary) */}
       <mesh
+        ref={groundMeshRef}
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, 0.003, 0]}
         onClick={handleGroundClick}
@@ -1318,7 +1588,7 @@ function ChristmasTree({
         itemsOverride={groundGifts}
         selectedIdOverride={activeSelectedId}
         onSelectOverride={handleSelectItem}
-        onStartDrag={readOnly ? null : handleStartDrag}
+        onStartDrag={null}
         onObjectRef={setOrnamentGroupRef}
         widthScale={widthScale}
         interactive={!readOnly}

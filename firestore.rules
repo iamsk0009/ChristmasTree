@@ -462,6 +462,72 @@ service cloud.firestore {
           || isTreeOwner(getTree(treeId))
         );
       }
+
+      // WishDecorations subcollection:
+      // Safe visual metadata only (never stores message text or private sender names when anonymous).
+      // Readable by all accepted members of the Shared Tree so sealed keepsakes render immediately.
+      match /wishDecorations/{wishId} {
+        allow read: if isVerifiedUser()
+          && isTreeMember(getTree(treeId));
+
+        allow create: if isVerifiedUser()
+          && isTreeMember(getTree(treeId))
+          && !isTreeDeleting(getTree(treeId))
+          && request.resource.data.keys().hasOnly([
+            'wishId',
+            'treeId',
+            'senderId',
+            'senderLabel',
+            'isAnonymous',
+            'ornamentStyle',
+            'createdAt'
+          ])
+          && request.resource.data.wishId == wishId
+          && request.resource.data.treeId == treeId
+          && request.resource.data.senderId == uid()
+          && request.resource.data.isAnonymous is bool
+          && request.resource.data.senderLabel is string
+          && request.resource.data.senderLabel.size() >= 1
+          && request.resource.data.senderLabel.size() <= 40
+          && (
+            !request.resource.data.isAnonymous ||
+            request.resource.data.senderLabel == 'Anonymous'
+          )
+          && request.resource.data.ornamentStyle is string
+          && request.resource.data.ornamentStyle in ['wish-keepsake']
+          && request.resource.data.createdAt is timestamp;
+
+        allow update: if isVerifiedUser()
+          && isTreeMember(getTree(treeId))
+          && resource.data.senderId == uid()
+          && request.resource.data.keys().hasOnly([
+            'wishId',
+            'treeId',
+            'senderId',
+            'senderLabel',
+            'isAnonymous',
+            'ornamentStyle',
+            'createdAt'
+          ])
+          && request.resource.data.wishId == resource.data.wishId
+          && request.resource.data.treeId == resource.data.treeId
+          && request.resource.data.senderId == resource.data.senderId
+          && request.resource.data.ornamentStyle == resource.data.ornamentStyle
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.isAnonymous is bool
+          && request.resource.data.senderLabel is string
+          && request.resource.data.senderLabel.size() >= 1
+          && request.resource.data.senderLabel.size() <= 40
+          && (
+            !request.resource.data.isAnonymous ||
+            request.resource.data.senderLabel == 'Anonymous'
+          );
+
+        allow delete: if isVerifiedUser() && (
+          (resource.data.senderId == uid() && isTreeMember(getTree(treeId)))
+          || isTreeOwner(getTree(treeId))
+        );
+      }
     }
 
     // ShareLinks collection:
