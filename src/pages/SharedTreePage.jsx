@@ -533,7 +533,7 @@ export default function SharedTreePage() {
           </div>
 
           {/* Drag Hint Pill */}
-          <div className="pointer-events-none absolute bottom-3 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#D6AD43]/25 bg-[#061812]/80 px-3 py-1 text-[10.5px] text-[#F5D78E] backdrop-blur-md">
+          <div className="pointer-events-none absolute bottom-3 left-1/2 z-20 max-w-[calc(100%-24px)] -translate-x-1/2 rounded-full border border-[#D6AD43]/25 bg-[#061812]/80 px-3 py-1 text-center text-[10.5px] text-[#F5D78E] backdrop-blur-md">
             Drag horizontally to rotate tree · Scroll to zoom
           </div>
         </div>

@@ -51,12 +51,12 @@ export default function BottomCustomizationDock({
   return (
     <div className={`${
       activeStep === 4
-        ? 'pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+22px)] z-30 flex justify-center px-2 sm:px-5'
+        ? 'pointer-events-none fixed inset-x-0 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 flex justify-center px-2 sm:px-5 lg:bottom-[calc(env(safe-area-inset-bottom)+22px)]'
         : 'pointer-events-none absolute inset-x-0 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 flex justify-center px-2 sm:bottom-3 sm:px-5'
     } ${className}`}>
       <section
         aria-label="Tree customization panel"
-        className={`ct-emerald-glass-bottom pointer-events-auto w-full max-w-5xl rounded-2xl px-3 py-2 sm:rounded-2xl sm:px-4 sm:py-2 ${
+        className={`ct-emerald-glass-bottom ct-scroll pointer-events-auto max-h-[min(46dvh,380px)] w-full max-w-5xl overflow-y-auto rounded-2xl px-3 py-2 sm:rounded-2xl sm:px-4 sm:py-2 lg:max-h-none lg:overflow-visible ${
           activeStep === 4
             ? 'flex flex-col pb-0 shadow-[0_14px_45px_rgba(0,0,0,0.3),0_0_28px_rgba(214,173,67,0.1)] lg:w-[min(760px,calc(100%-33rem))] lg:max-w-none'
             : 'lg:max-w-[min(740px,calc(100%-33rem))]'

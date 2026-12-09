@@ -56,13 +56,13 @@ export default function TopNav() {
   }, []);
 
   return (
-    <header className="relative z-40 flex h-13 shrink-0 items-center justify-between border-b border-[#D6AD43]/15 bg-[#061812]/95 px-4 backdrop-blur-2xl sm:px-6">
+    <header className="relative z-40 flex h-13 shrink-0 items-center justify-between border-b border-[#D6AD43]/15 bg-[#061812]/95 px-3 backdrop-blur-2xl sm:px-6">
       {/* Left: Brand */}
-      <Link to="/" className="flex items-center gap-2.5">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#D6AD43]/35 bg-[#0B291F]">
-          <TreePine className="h-4 w-4 text-[#D6AD43]" />
+      <Link to="/" className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#D6AD43]/35 bg-[#0B291F] sm:h-8 sm:w-8">
+          <TreePine className="h-3.5 w-3.5 text-[#D6AD43] sm:h-4 sm:w-4" />
         </div>
-        <span className="font-editorial text-lg font-semibold tracking-wide text-[#F7F3E9]">
+        <span className="truncate font-editorial text-[15px] font-semibold tracking-wide text-[#F7F3E9] sm:text-lg">
           ChristmasTree
         </span>
       </Link>
@@ -126,10 +126,10 @@ export default function TopNav() {
       </nav>
 
       {/* Right: Notifications & Profile Dropdown */}
-      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
         <Link
           to="/my-trees"
-          className="md:hidden shrink-0 rounded-full border border-[#D6AD43]/30 bg-[#0B291F] px-2.5 py-1 text-[10px] font-medium text-[#D6AD43]"
+          className="md:hidden shrink-0 rounded-full border border-[#D6AD43]/30 bg-[#0B291F] px-2 py-1 text-[10px] font-medium text-[#D6AD43] sm:px-2.5"
         >
           My Trees
         </Link>

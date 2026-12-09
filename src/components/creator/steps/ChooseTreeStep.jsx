@@ -162,8 +162,8 @@ export default function ChooseTreeStep({
       <div
         className={`grid ${
           compact
-            ? 'h-[68px] grid-cols-4 gap-2'
-            : 'grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4'
+            ? 'min-h-[68px] grid-cols-4 gap-2'
+            : 'grid-cols-1 gap-2 min-[420px]:grid-cols-2 sm:gap-2.5 lg:grid-cols-4'
         }`}
       >
         {/* Foliage Color */}

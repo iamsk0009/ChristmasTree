@@ -312,7 +312,7 @@ export default function MySharedTreesPage() {
           </button>
 
           {/* 4 Summary Stat Cards */}
-          <div className="mt-10 grid grid-cols-2 gap-3.5 lg:grid-cols-4 lg:gap-5">
+          <div className="mt-10 grid grid-cols-1 gap-3.5 min-[380px]:grid-cols-2 lg:grid-cols-4 lg:gap-5">
             {[
               {
                 label: 'Total Shared Trees',

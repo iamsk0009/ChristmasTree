@@ -189,7 +189,7 @@ export default function WishesPanel({
                 id="creator-wishes-tree-select"
                 value={targetTree.id}
                 onChange={(e) => setSelectedOwnedTreeId(e.target.value)}
-                className="min-w-0 rounded-lg border border-[#D6AD43]/25 bg-[#051816]/90 px-3 py-1.5 text-xs text-[#F7F3E9] outline-none focus:border-[#D6AD43] sm:w-64"
+                className="min-w-0 rounded-lg border border-[#D6AD43]/25 bg-[#051816]/90 px-3 py-1.5 text-base text-[#F7F3E9] outline-none focus:border-[#D6AD43] sm:w-64 sm:text-xs"
               >
                 {ownedTrees.map((t) => <option key={t.id} value={t.id}>{t.groupName}</option>)}
               </select>
