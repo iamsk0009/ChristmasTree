@@ -310,7 +310,7 @@ export default function DecorateStep({
 
             <div
               ref={carouselRef}
-              className={`ct-scroll flex flex-1 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+              className={`ct-scroll flex flex-1 touch-pan-x items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
                 compact ? 'gap-1.5 py-0.5' : 'gap-2 pb-0.5 pt-0.5'
               }`}
             >
@@ -361,7 +361,7 @@ export default function DecorateStep({
                       ? selectionCheck.reason
                       : `Drag onto tree or tap to select ${item.name}`
                   }
-                  className={`group relative flex shrink-0 select-none flex-col items-center justify-between rounded-xl border text-center transition-all duration-200 ${
+                  className={`group relative flex shrink-0 touch-pan-x select-none flex-col items-center justify-between rounded-xl border text-center transition-all duration-200 ${
                     disabled
                       ? 'cursor-not-allowed opacity-55'
                       : 'cursor-pointer hover:-translate-y-0.5'
