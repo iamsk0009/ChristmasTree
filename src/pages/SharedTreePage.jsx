@@ -69,10 +69,7 @@ import LoadingScreen from '../components/ui/LoadingScreen';
 import WishCard from '../components/wishes/WishCard';
 import WishDetailModal from '../components/wishes/WishDetailModal';
 import WishEditor from '../components/wishes/WishEditor';
-// AR TEMPORARILY DISABLED
-// AR will be re-enabled after the main Christmas Tree Creator project is completed.
-// Preserve the original implementation. Do not delete.
-// import ARLaunchButton from '../features/ar-studio/components/ARLaunchButton';
+import ARLaunchButton from '../features/ar-studio/components/ARLaunchButton';
 
 export default function SharedTreePage() {
   const { shareId } = useParams();
@@ -643,12 +640,9 @@ export default function SharedTreePage() {
                   Create My Tree
                 </Link>
               </div>
-              {/* AR TEMPORARILY DISABLED
-                  AR will be re-enabled after the main Christmas Tree Creator project is completed.
-                  Preserve the original implementation. Do not delete.
               <div className="mt-2.5">
                 <ARLaunchButton sharedTree={tree} className="w-full min-h-[40px]" />
-              </div> */}
+              </div>
               {isMember &&
                 tree.ownerId !== currentUser.id &&
                 isFirebaseConfigured &&

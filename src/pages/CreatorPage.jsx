@@ -142,10 +142,6 @@ import TreeInfoPanel from '../components/creator/TreeInfoPanel';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
 import SharedGroupMembers from '../components/shared/SharedGroupMembers';
 import WishDetailModal from '../components/wishes/WishDetailModal';
-// AR TEMPORARILY DISABLED
-// AR will be re-enabled after the main Christmas Tree Creator project is completed.
-// Preserve the original implementation. Do not delete.
-// import ARLaunchButton from '../features/ar-studio/components/ARLaunchButton';
 
 const DECOR_SECTIONS = new Set(['decorate', 'gifts', 'ornaments', 'lights']);
 

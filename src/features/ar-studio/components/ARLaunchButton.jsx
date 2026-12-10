@@ -1,6 +1,10 @@
 import { useNavigate } from 'react-router-dom';
 import { Box } from 'lucide-react';
 import { useAppSelector } from '../../../app/hooks';
+import {
+  selectActiveSharedTreeId,
+  selectSavedTrees,
+} from '../../savedTrees/savedTreesSlice';
 import { serializeTreeForAR } from '../services/arTreeSerializer';
 
 export default function ARLaunchButton({
@@ -9,13 +13,27 @@ export default function ARLaunchButton({
   label = 'View in My Room',
 }) {
   const navigate = useNavigate();
-  const state = useAppSelector((s) => s);
+  const tree = useAppSelector((s) => s.tree);
+  const ornaments = useAppSelector((s) => s.ornaments);
+  const topper = useAppSelector((s) => s.topper);
+  const environment = useAppSelector((s) => s.environment);
+  const activeSharedTreeId = useAppSelector(selectActiveSharedTreeId);
+  const savedTrees = useAppSelector(selectSavedTrees);
 
   const handleLaunch = () => {
     const sharedId = sharedTree?.shareId || sharedTree?.id || null;
     try {
       // Validate & serialize current Redux tree state without modifying or resetting creator state
-      const serialized = serializeTreeForAR(state, { sharedTreeId: sharedId });
+      const serialized = serializeTreeForAR(
+        {
+          tree,
+          ornaments,
+          topper,
+          environment,
+          savedTrees: { trees: savedTrees, activeSharedTreeId },
+        },
+        { sharedTreeId: sharedId }
+      );
       const targetPath = serialized.shareId ? `/ar/${serialized.shareId}` : '/ar';
       navigate(targetPath);
     } catch {

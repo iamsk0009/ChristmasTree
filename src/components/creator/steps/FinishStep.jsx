@@ -1,4 +1,5 @@
 import { Check, Lock, Save, Share2, Users } from 'lucide-react';
+import ARLaunchButton from '../../../features/ar-studio/components/ARLaunchButton';
 
 export default function FinishStep({
   sharedTree = null,
@@ -38,6 +39,12 @@ export default function FinishStep({
             <Share2 className="h-3.5 w-3.5 text-[#D6AD43]" />
             Share Link
           </button>
+
+          <ARLaunchButton
+            sharedTree={sharedTree}
+            label="View in AR"
+            className="py-2 text-xs"
+          />
 
           {hasCurrentUserUsedSlot ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#D6AD43]/40 bg-[#061812] px-4 py-2 text-xs font-medium text-[#F5D78E]">
@@ -90,6 +97,12 @@ export default function FinishStep({
           <Share2 className="h-3.5 w-3.5" />
           Share / Create Group
         </button>
+
+        <ARLaunchButton
+          sharedTree={null}
+          label="View in AR"
+          className="py-2 text-xs"
+        />
       </div>
     </div>
   );

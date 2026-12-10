@@ -18,6 +18,9 @@ import { useAppSelector } from '../../../app/hooks';
 import { selectSavedTrees } from '../../savedTrees/savedTreesSlice';
 import TopNav from '../../../components/ui/TopNav';
 import ChristmasScene from '../../../components/canvas/ChristmasScene';
+import { isFirebaseConfigured } from '../../../services/firebase/firebase';
+import { getSharedTreeByShareIdOrToken } from '../../../services/firebase/treeService';
+import { getTreeOrnaments } from '../../../services/firebase/ornamentService';
 import { buildOpenTreeUrl } from '../../../utils/shareInvitation';
 import {
   AR_DEFAULT_HEIGHT_METERS,
@@ -75,6 +78,8 @@ export default function ARStudioPage() {
   const [activeXRSession, setActiveXRSession] = useState(null);
   const [cameraAction, setCameraAction] = useState({ type: 'reset', seq: 0 });
   const [copiedLink, setCopiedLink] = useState(false);
+  const [fetchedSharedTree, setFetchedSharedTree] = useState(null);
+  const [isLoadingSharedTree, setIsLoadingSharedTree] = useState(false);
   const blobUrlRef = useRef(null);
   const xrOverlayRef = useRef(null);
   const isMountedRef = useRef(true);
@@ -95,15 +100,58 @@ export default function ARStudioPage() {
     );
   }, [savedTrees, shareId]);
 
+  useEffect(() => {
+    if (!shareId || matchedSharedTree || !isFirebaseConfigured) {
+      setIsLoadingSharedTree(false);
+      if (!shareId) setFetchedSharedTree(null);
+      return undefined;
+    }
+
+    let active = true;
+    setIsLoadingSharedTree(true);
+
+    getSharedTreeByShareIdOrToken(shareId)
+      .then(async (cloudTree) => {
+        if (!active || !cloudTree) return;
+        let ornaments = Array.isArray(cloudTree.decorations)
+          ? cloudTree.decorations
+          : [];
+        if (ornaments.length === 0 && cloudTree.id) {
+          try {
+            ornaments = await getTreeOrnaments(cloudTree.id);
+          } catch {
+            // Keep tree metadata even if subcollection read is restricted
+          }
+        }
+        if (active) {
+          setFetchedSharedTree({ ...cloudTree, decorations: ornaments });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsLoadingSharedTree(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [shareId, matchedSharedTree]);
+
+  const effectiveSharedTree = matchedSharedTree || fetchedSharedTree;
+
   const { serializedConfig, configError } = useMemo(() => {
     try {
+      const mergedSavedTrees =
+        effectiveSharedTree && !matchedSharedTree
+          ? [...savedTrees, effectiveSharedTree]
+          : savedTrees;
       const cfg = serializeTreeForAR(
         {
           tree: treeState,
           ornaments: ornamentsState,
           topper: topperState,
           environment: environmentState,
-          savedTrees: { trees: savedTrees },
+          savedTrees: { trees: mergedSavedTrees },
         },
         {
           sharedTreeId: shareId || null,
@@ -117,7 +165,7 @@ export default function ARStudioPage() {
         configError: normalizeARError(err),
       };
     }
-  }, [treeState, ornamentsState, topperState, environmentState, savedTrees, shareId, heightMeters]);
+  }, [treeState, ornamentsState, topperState, environmentState, savedTrees, effectiveSharedTree, matchedSharedTree, shareId, heightMeters]);
 
   useEffect(() => {
     let active = true;
@@ -270,7 +318,7 @@ export default function ARStudioPage() {
 
     try {
       const sessionInit = {
-        optionalFeatures: ['dom-overlay', 'local-floor'],
+        optionalFeatures: ['hit-test', 'dom-overlay', 'local-floor'],
       };
       if (xrOverlayRef.current) {
         sessionInit.domOverlay = { root: xrOverlayRef.current };
@@ -305,7 +353,19 @@ export default function ARStudioPage() {
     setActionNotice('AR session ended.');
   }, []);
 
-  // Graceful invalid :shareId handling
+  // Graceful loading & invalid :shareId handling
+  if (shareId && isLoadingSharedTree && !effectiveSharedTree) {
+    return (
+      <div className="flex min-h-dvh flex-col bg-[#041418] text-[#FAF7F0]">
+        <TopNav />
+        <main className="mx-auto flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
+          <Loader2 className="h-8 w-8 animate-spin text-[#D6AD43]" />
+          <p className="text-xs text-[#F5D78E]">Loading shared Christmas tree for AR...</p>
+        </main>
+      </div>
+    );
+  }
+
   if (shareId && configError) {
     return (
       <div className="flex min-h-dvh flex-col bg-[#041418] text-[#FAF7F0]">
@@ -340,8 +400,8 @@ export default function ARStudioPage() {
   }
 
   const mode = capabilities?.recommendedMode || 'desktop_qr';
-  const backToCreatorPath = matchedSharedTree
-    ? `/create?sharedTreeId=${matchedSharedTree.sharedTreeId || matchedSharedTree.id}`
+  const backToCreatorPath = effectiveSharedTree
+    ? `/create?sharedTreeId=${effectiveSharedTree.sharedTreeId || effectiveSharedTree.id}`
     : '/create';
 
   const styleLabel = (serializedConfig?.tree?.styleId || 'classic-tree').replace(
@@ -452,7 +512,7 @@ export default function ARStudioPage() {
             }
           >
             <DesktopPreview
-              sharedTree={matchedSharedTree}
+              sharedTree={effectiveSharedTree}
               serializedConfig={serializedConfig}
               cameraAction={cameraAction}
               arShareUrl={arShareUrl}
@@ -463,7 +523,7 @@ export default function ARStudioPage() {
           <div className="relative h-[48vh] min-h-[320px] overflow-hidden rounded-3xl border border-[#D6AD43]/30 bg-[#041418] shadow-[0_24px_64px_rgba(0,0,0,0.55)]">
             <ChristmasScene
               cameraAction={cameraAction}
-              sharedTree={matchedSharedTree}
+              sharedTree={effectiveSharedTree}
               readOnly
             />
           </div>

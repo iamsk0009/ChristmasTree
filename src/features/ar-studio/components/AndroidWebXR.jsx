@@ -13,7 +13,9 @@ import {
   radiansToDegrees360,
   useARPlacement,
 } from '../hooks/useARPlacement.js';
+import { useARHitTest } from '../hooks/useARHitTest.js';
 import ARControls from './ARControls.jsx';
+import ARPlacementReticle from './ARPlacementReticle.jsx';
 
 const _camForward = new THREE.Vector3();
 const _xrQuat = new THREE.Quaternion();
@@ -24,6 +26,11 @@ function XRSceneContent({
   baseHeightMeters,
   placedTree,
   isRemoved,
+  hasConfirmedPlacement,
+  hitPoseRef,
+  initHitTest,
+  updateHitTest,
+  cancelHitTest,
   liveTransformRef,
   onInitCameraPreview,
   onSessionError,
@@ -54,6 +61,7 @@ function XRSceneContent({
         gl.xr.setReferenceSpaceType?.('local');
         await gl.xr.setSession(xrSession);
         if (cancelled) return;
+        await initHitTest(xrSession).catch(() => {});
       } catch (err) {
         if (!cancelled) {
           onSessionError?.(normalizeARError(err, AR_ERROR_CODES.UNSUPPORTED_DEVICE));
@@ -65,11 +73,15 @@ function XRSceneContent({
 
     return () => {
       cancelled = true;
+      cancelHitTest();
     };
-  }, [xrSession, gl, onSessionError]);
+  }, [xrSession, gl, initHitTest, cancelHitTest, onSessionError]);
 
   useFrame((_, __, xrFrame) => {
     const frameStart = performance.now();
+    if (gl.xr.isPresenting && xrFrame) {
+      updateHitTest(xrFrame);
+    }
 
     // Initialize camera-relative virtual preview once from the authoritative WebXR viewer pose
     if (customTreeGroup && !previewInitRef.current && !isRemoved && gl.xr.isPresenting && xrFrame) {
@@ -138,10 +150,15 @@ function XRSceneContent({
     return placedTree.heightMeters / baseHeightMeters;
   }, [placedTree, baseHeightMeters]);
 
-  return (
+    return (
     <>
       <ambientLight intensity={1.05} color="#fff9f0" />
       <directionalLight position={[2.5, 5, 3]} intensity={1.5} color="#fffaf0" />
+
+      <ARPlacementReticle
+        hitPoseRef={hitPoseRef}
+        visible={!hasConfirmedPlacement && !isRemoved}
+      />
 
       {!isRemoved && placedTree && customTreeGroup && (
         <group
@@ -183,9 +200,11 @@ export default function AndroidWebXR({
   const [statusState, setStatusState] = useState(
     initialSession ? 'ready' : 'initializing'
   );
+  const [hasConfirmedPlacement, setHasConfirmedPlacement] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
   const [notification, setNotification] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
+  const { hitPoseRef, initHitTest, updateHitTest, cancelHitTest } = useARHitTest();
 
   const notify = useCallback((key, message, options = {}) => {
     if (!options.force && lastNotifiedKeyRef.current === key) return;
@@ -468,12 +487,28 @@ export default function AndroidWebXR({
     placedTree?.rotationY ?? serializedConfig?.tree?.rotationY ?? 0
   );
 
+  const handleOverlayTouchStart = useCallback(
+    (e) => {
+      if (!hasConfirmedPlacement && hitPoseRef.current?.valid && hitPoseRef.current?.position) {
+        initCameraPreview([...hitPoseRef.current.position]);
+        setHasConfirmedPlacement(true);
+        notify('floor_placed', 'Tree placed on detected floor.', {
+          variant: 'success',
+          force: true,
+        });
+        return;
+      }
+      handleTouchStart(e);
+    },
+    [hasConfirmedPlacement, hitPoseRef, initCameraPreview, notify, handleTouchStart]
+  );
+
   const overlayUI = (
     <>
       {!isRemoved && Boolean(placedTree) && (
         <div
           className="pointer-events-auto fixed inset-0 z-10 touch-none"
-          onTouchStart={handleTouchStart}
+          onTouchStart={handleOverlayTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={onGestureTouchEnd}
           onTouchCancel={onGestureTouchEnd}
@@ -537,6 +572,11 @@ export default function AndroidWebXR({
           baseHeightMeters={baseHeightMeters}
           placedTree={placedTree}
           isRemoved={isRemoved}
+          hasConfirmedPlacement={hasConfirmedPlacement}
+          hitPoseRef={hitPoseRef}
+          initHitTest={initHitTest}
+          updateHitTest={updateHitTest}
+          cancelHitTest={cancelHitTest}
           liveTransformRef={liveTransformRef}
           onInitCameraPreview={initCameraPreview}
           onSessionError={handleSessionError}
