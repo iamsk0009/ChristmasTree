@@ -1,3 +1,9 @@
+import {
+  getNextChristmasRevealAt,
+  getWishDisplayStatus,
+  isWishRevealed,
+} from './christmasReveal.js';
+
 export const WISH_MIN_LENGTH = 3;
 export const WISH_MAX_LENGTH = 500;
 export const SENDER_NAME_MAX_LENGTH = 40;
@@ -63,4 +69,28 @@ export function canViewTreeWishes(tree, currentUserId) {
   if (!tree || !currentUserId) return false;
   if (tree.ownerId === currentUserId) return true;
   return (tree.members || []).some((m) => m.id === currentUserId);
+}
+
+/**
+ * Removes locked wish text from the client view model, even when the sender
+ * can read the original Firestore document before the group reveal.
+ */
+export function sanitizeWishForDisplay(wish, now = new Date()) {
+  if (!wish) return null;
+  const revealed = isWishRevealed(wish, now);
+  return {
+    id: wish.id,
+    treeId: wish.treeId,
+    senderId: wish.senderId,
+    publicSenderName: getPublicSenderLabel(wish),
+    senderPhotoURL: wish.isAnonymous ? null : wish.senderPhotoURL || null,
+    isAnonymous: Boolean(wish.isAnonymous),
+    message: revealed ? wish.message : null,
+    ornamentId: wish.ornamentId ?? null,
+    visibility: wish.visibility || 'friends',
+    revealAt: wish.revealAt || wish.unlockAt || getNextChristmasRevealAt(now),
+    status: getWishDisplayStatus(wish, now),
+    isRevealed: revealed,
+    createdAt: wish.createdAt,
+  };
 }

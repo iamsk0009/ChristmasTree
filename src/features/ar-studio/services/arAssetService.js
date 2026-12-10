@@ -64,20 +64,37 @@ export function cloneTreeGroupSafely(sourceGroup) {
   }
   const cloned = sourceGroup.clone(true);
   const matCloneMap = new Map();
+  const geometryCloneMap = new Map();
+  const textureCloneMap = new Map();
+
+  const cloneMaterial = (material) => {
+    if (!material) return material;
+    if (!matCloneMap.has(material.uuid)) {
+      const materialClone = material.clone();
+      Object.entries(materialClone).forEach(([key, value]) => {
+        if (!value?.isTexture) return;
+        if (!textureCloneMap.has(value.uuid)) {
+          textureCloneMap.set(value.uuid, value.clone());
+        }
+        materialClone[key] = textureCloneMap.get(value.uuid);
+      });
+      matCloneMap.set(material.uuid, materialClone);
+    }
+    return matCloneMap.get(material.uuid);
+  };
 
   cloned.traverse((obj) => {
     if (!obj.isMesh) return;
-    if (Array.isArray(obj.material)) {
-      obj.material = obj.material.map((m) => {
-        if (!m) return m;
-        if (!matCloneMap.has(m.uuid)) matCloneMap.set(m.uuid, m.clone());
-        return matCloneMap.get(m.uuid);
-      });
-    } else if (obj.material) {
-      if (!matCloneMap.has(obj.material.uuid)) {
-        matCloneMap.set(obj.material.uuid, obj.material.clone());
+    if (obj.geometry) {
+      if (!geometryCloneMap.has(obj.geometry.uuid)) {
+        geometryCloneMap.set(obj.geometry.uuid, obj.geometry.clone());
       }
-      obj.material = matCloneMap.get(obj.material.uuid);
+      obj.geometry = geometryCloneMap.get(obj.geometry.uuid);
+    }
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map(cloneMaterial);
+    } else if (obj.material) {
+      obj.material = cloneMaterial(obj.material);
     }
   });
 

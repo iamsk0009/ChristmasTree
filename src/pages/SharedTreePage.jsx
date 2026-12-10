@@ -54,7 +54,8 @@ import {
   subscribeToTreeWishes,
   subscribeToWishDecorations,
 } from '../services/firebase/wishService';
-import { DEFAULT_CHRISTMAS_REVEAL_AT } from '../utils/christmasReveal';
+import { getNextChristmasRevealAt } from '../utils/christmasReveal';
+import { useWishRevealClock } from '../hooks/useWishRevealClock';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { canViewTreeWishes } from '../utils/wishHelpers';
 import {
@@ -102,8 +103,9 @@ export default function SharedTreePage() {
   }, [tree, isAuthenticated, currentUser.id]);
 
   const selectAuthorizedWishes = useMemo(makeSelectAuthorizedTreeWishes, []);
+  const revealNow = useWishRevealClock();
   const authorizedWishes = useAppSelector((state) =>
-    selectAuthorizedWishes(state, tree, currentUser.id)
+    selectAuthorizedWishes(state, tree, currentUser.id, revealNow)
   );
   const wishCount = useAppSelector((state) => selectWishCountForTree(state, tree));
 
@@ -378,7 +380,7 @@ export default function SharedTreePage() {
         message: null,
         ornamentId: null,
         visibility: 'friends',
-        revealAt: DEFAULT_CHRISTMAS_REVEAL_AT,
+        revealAt: getNextChristmasRevealAt(),
         status: 'locked',
         isRevealed: false,
         createdAt: meta.createdAt,

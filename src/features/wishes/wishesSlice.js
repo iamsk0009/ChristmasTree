@@ -1,6 +1,13 @@
 import { createAsyncThunk, createSelector, createSlice } from '@reduxjs/toolkit';
-import { DEFAULT_CHRISTMAS_REVEAL_AT, getWishDisplayStatus, isWishRevealed } from '../../utils/christmasReveal';
-import { canViewTreeWishes, generateWishId, getPublicSenderLabel } from '../../utils/wishHelpers';
+import {
+  DEFAULT_CHRISTMAS_REVEAL_AT,
+  getNextChristmasRevealAt,
+} from '../../utils/christmasReveal';
+import {
+  canViewTreeWishes,
+  generateWishId,
+  sanitizeWishForDisplay,
+} from '../../utils/wishHelpers';
 import {
   createWish as createCloudWishService,
   deleteWish as deleteCloudWishService,
@@ -173,7 +180,7 @@ const wishesSlice = createSlice({
       if (duplicateRecent) return;
 
       const isAnonymous = Boolean(payload.isAnonymous);
-      const revealAt = payload.revealAt || DEFAULT_CHRISTMAS_REVEAL_AT;
+      const revealAt = payload.revealAt || getNextChristmasRevealAt();
 
       const newWish = {
         id,
@@ -392,24 +399,7 @@ export function selectAuthorizedTreeWishes(state, tree, currentUserId, now = new
     ? cloudItems
     : selectAllWishes(state).filter((w) => w.treeId === treeId);
 
-  return items.map((wish) => {
-    const revealed = isWishRevealed(wish, now);
-    return {
-      id: wish.id,
-      treeId: wish.treeId,
-      senderId: wish.senderId,
-      publicSenderName: getPublicSenderLabel(wish),
-      senderPhotoURL: wish.isAnonymous ? null : wish.senderPhotoURL || null,
-      isAnonymous: Boolean(wish.isAnonymous),
-      message: revealed ? wish.message : null,
-      ornamentId: wish.ornamentId ?? null,
-      visibility: wish.visibility || 'friends',
-      revealAt: wish.revealAt || DEFAULT_CHRISTMAS_REVEAL_AT,
-      status: getWishDisplayStatus(wish, now),
-      isRevealed: revealed,
-      createdAt: wish.createdAt,
-    };
-  });
+  return items.map((wish) => sanitizeWishForDisplay(wish, now));
 }
 
 const EMPTY_WISHES = [];
@@ -431,24 +421,7 @@ export const makeSelectAuthorizedTreeWishes = () =>
       const sourceItems = Array.isArray(cloudByTreeId?.[treeId])
         ? cloudByTreeId[treeId]
         : items.filter((w) => w.treeId === treeId);
-      return sourceItems.map((wish) => {
-        const revealed = isWishRevealed(wish, now);
-        return {
-          id: wish.id,
-          treeId: wish.treeId,
-          senderId: wish.senderId,
-          publicSenderName: getPublicSenderLabel(wish),
-          senderPhotoURL: wish.isAnonymous ? null : wish.senderPhotoURL || null,
-          isAnonymous: Boolean(wish.isAnonymous),
-          message: revealed ? wish.message : null,
-          ornamentId: wish.ornamentId ?? null,
-          visibility: wish.visibility || 'friends',
-          revealAt: wish.revealAt || DEFAULT_CHRISTMAS_REVEAL_AT,
-          status: getWishDisplayStatus(wish, now),
-          isRevealed: revealed,
-          createdAt: wish.createdAt,
-        };
-      });
+      return sourceItems.map((wish) => sanitizeWishForDisplay(wish, now));
     }
   );
 

@@ -19,7 +19,7 @@ import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
 import { trackEvent } from '../analytics';
 import { TREES_COLLECTION } from './treeService';
 import {
-  DEFAULT_CHRISTMAS_REVEAL_AT,
+  getNextChristmasRevealAt,
   getWishDisplayStatus,
   isWishRevealed,
 } from '../../utils/christmasReveal';
@@ -55,7 +55,8 @@ function toIsoString(val) {
 }
 
 export function serializeWishDoc(id, data = {}, treeIdFallback = null) {
-  const revealAt = data.revealAt || data.unlockAt || DEFAULT_CHRISTMAS_REVEAL_AT;
+  const storedRevealAt = data.revealAt || data.unlockAt || getNextChristmasRevealAt();
+  const revealAt = toIsoString(storedRevealAt) || storedRevealAt;
   return {
     id,
     wishId: data.wishId || id,
@@ -90,7 +91,7 @@ export function serializeWishDecorationDoc(id, data = {}, treeIdFallback = null)
 }
 
 export function getWishUnlockStatus(wish, now = new Date()) {
-  const revealAt = wish?.revealAt || wish?.unlockAt || DEFAULT_CHRISTMAS_REVEAL_AT;
+  const revealAt = wish?.revealAt || wish?.unlockAt || getNextChristmasRevealAt(now);
   const revealed = isWishRevealed({ revealAt }, now);
   return {
     revealed,
@@ -170,6 +171,7 @@ export async function createWish({
     : String(senderName || authUser.displayName || 'Friend').trim().slice(0, 40) || 'Friend';
 
   const nowIso = new Date().toISOString();
+  const revealAt = new Date(getNextChristmasRevealAt());
   const payload = {
     wishId: docRef.id,
     treeId,
@@ -180,8 +182,8 @@ export async function createWish({
     message: trimmedMsg,
     ornamentId: ornamentId ?? null,
     visibility: 'friends',
-    revealAt: DEFAULT_CHRISTMAS_REVEAL_AT,
-    unlockAt: DEFAULT_CHRISTMAS_REVEAL_AT,
+    revealAt,
+    unlockAt: revealAt,
     status: 'locked',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),

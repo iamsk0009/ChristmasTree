@@ -1,28 +1,5 @@
-import {
-  selectBranchDensity,
-  selectColorModified,
-  selectFrostAmount,
-  selectShowTrunk,
-  selectTreeColor,
-  selectTreeRotation,
-  selectTreeScale,
-  selectTreeStyleId,
-  selectTreeType,
-  selectTreeWidthScale,
-  selectTrunkColor,
-  selectTrunkColorModified,
-} from '../../tree/treeSlice.js';
-import {
-  selectLightsConfig,
-  selectOrnamentItems,
-} from '../../ornaments/ornamentSlice.js';
-import { selectTopperState } from '../../topper/topperSlice.js';
-import { selectEnvironmentPreset } from '../../environment/environmentSlice.js';
-import {
-  selectActiveSharedTreeId,
-  selectSavedTrees,
-} from '../../savedTrees/savedTreesSlice.js';
 import { DECORATION_ITEMS, LIGHT_STYLES } from '../../../data/decorationCatalog.js';
+import { placeWishOrnamentOnTree } from '../../../utils/wishOrnamentPlacement.js';
 import { AR_DEFAULT_HEIGHT_METERS, AR_ERROR_CODES } from '../constants/arConstants.js';
 import { createARError } from '../utils/arErrors.js';
 import { clampARHeightMeters } from '../utils/arScale.js';
@@ -47,6 +24,7 @@ function normalizeDecorationItem(raw, index) {
   return {
     id: raw.id || raw.decorationId || `ar-dec-${index}`,
     wishId: raw.wishId || null,
+    isWishKeepsake: Boolean(raw.isWishKeepsake || raw.wishId),
     shape,
     category: raw.category || catalogMatch?.category || (shape === 'gift' ? 'gifts' : 'balls'),
     color: raw.color || catalogMatch?.defaultColor || '#D92626',
@@ -65,6 +43,17 @@ function normalizeDecorationItem(raw, index) {
     position: pos,
     rotation: rot,
   };
+}
+
+function isTreeAccessoryContribution(raw) {
+  const catalogId = raw?.catalogId || raw?.type;
+  const decorationType = raw?.decorationType || raw?.category;
+  return (
+    catalogId === 'lights' ||
+    catalogId === 'topper' ||
+    decorationType === 'lights' ||
+    decorationType === 'topper'
+  );
 }
 
 function normalizeLightsConfig(raw) {
@@ -99,6 +88,8 @@ function normalizeTopperConfig(raw) {
 
 function detectHasCustomizations(config) {
   return Boolean(
+    config.tree.type !== 'classic' ||
+      config.tree.styleId !== 'classic-tree' ||
     config.tree.colorModified ||
       config.tree.trunkColorModified ||
       config.tree.frostAmount > 0.01 ||
@@ -122,11 +113,11 @@ export function serializePersonalTreeForAR(state, targetHeightMeters = AR_DEFAUL
     );
   }
 
-  const ornaments = (selectOrnamentItems(state) || [])
+  const ornaments = (state.ornaments?.items || [])
     .map(normalizeDecorationItem)
     .filter(Boolean);
-  const lights = normalizeLightsConfig(selectLightsConfig(state));
-  const topper = normalizeTopperConfig(selectTopperState(state));
+  const lights = normalizeLightsConfig(state.ornaments?.lights);
+  const topper = normalizeTopperConfig(state.topper);
 
   const config = {
     source: 'personal',
@@ -134,20 +125,20 @@ export function serializePersonalTreeForAR(state, targetHeightMeters = AR_DEFAUL
     shareId: null,
     groupName: 'My Christmas Tree',
     targetHeightMeters: clampARHeightMeters(targetHeightMeters),
-    environmentPreset: selectEnvironmentPreset(state) || 'classic-red',
+    environmentPreset: state.environment?.preset || 'classic-red',
     tree: {
-      type: selectTreeType(state) || 'classic',
-      styleId: selectTreeStyleId(state) || 'classic-tree',
-      color: selectTreeColor(state) || '#176B38',
-      colorModified: Boolean(selectColorModified(state)),
-      trunkColor: selectTrunkColor(state) || '#4E3524',
-      trunkColorModified: Boolean(selectTrunkColorModified(state)),
-      scale: Number(selectTreeScale(state) ?? 1),
-      widthScale: Number(selectTreeWidthScale(state) ?? 1),
-      frostAmount: Number(selectFrostAmount(state) ?? 0),
-      branchDensity: Number(selectBranchDensity(state) ?? 1),
-      showTrunk: selectShowTrunk(state) !== false,
-      rotationY: Number(selectTreeRotation(state) ?? 0),
+      type: state.tree.type || 'classic',
+      styleId: state.tree.styleId || 'classic-tree',
+      color: state.tree.color || '#176B38',
+      colorModified: Boolean(state.tree.colorModified),
+      trunkColor: state.tree.trunkColor || '#4E3524',
+      trunkColorModified: Boolean(state.tree.trunkColorModified),
+      scale: Number(state.tree.scale ?? 1),
+      widthScale: Number(state.tree.widthScale ?? 1),
+      frostAmount: Number(state.tree.frostAmount ?? 0),
+      branchDensity: Number(state.tree.branchDensity ?? 1),
+      showTrunk: state.tree.showTrunk !== false,
+      rotationY: Number(state.tree.rotationY ?? 0),
     },
     ornaments,
     lights,
@@ -175,29 +166,66 @@ export function serializeSharedTreeForAR(
   }
 
   const tc = sharedTree.treeConfiguration || {};
+  const widthScale = Number(tc.widthScale ?? 1);
+  const treeId = sharedTree.sharedTreeId || sharedTree.id;
+  const decorations = (Array.isArray(sharedTree.decorations) ? sharedTree.decorations : [])
+    .filter((item) => !isTreeAccessoryContribution(item));
+  const placedSoFar = [...decorations];
+  const wishDecorations = (Array.isArray(sharedTree.wishDecorations)
+    ? sharedTree.wishDecorations
+    : []
+  ).map((wishDecoration) => {
+    if (Array.isArray(wishDecoration.position)) {
+      const placed = { ...wishDecoration, isWishKeepsake: true };
+      placedSoFar.push(placed);
+      return placed;
+    }
+    const wishId = wishDecoration.wishId || wishDecoration.id;
+    const placed = placeWishOrnamentOnTree({
+      wishId,
+      treeId,
+      ornamentId: 'gold-ball',
+      contributorId: wishDecoration.senderId || null,
+      existingDecorations: placedSoFar,
+      widthScale,
+    });
+    const keepsake = {
+      ...placed,
+      color: '#E7C35B',
+      metalness: 0.72,
+      roughness: 0.22,
+      scale: 0.135,
+      isWishKeepsake: true,
+    };
+    placedSoFar.push(keepsake);
+    return keepsake;
+  });
   const combinedDecorations = [
-    ...(Array.isArray(sharedTree.decorations) ? sharedTree.decorations : []),
-    ...(Array.isArray(sharedTree.wishDecorations) ? sharedTree.wishDecorations : []),
+    ...decorations,
+    ...wishDecorations,
   ]
     .map(normalizeDecorationItem)
     .filter(Boolean);
 
   const config = {
     source: 'shared',
-    treeId: sharedTree.sharedTreeId || sharedTree.id,
+    treeId,
     shareId: sharedTree.shareId || null,
     groupName: sharedTree.groupName || 'Shared Christmas Tree',
     targetHeightMeters: clampARHeightMeters(targetHeightMeters),
     environmentPreset: sharedTree.themeId || 'classic-red',
     tree: {
-      type: tc.treeStyle || 'classic',
-      styleId: `${tc.treeStyle || 'classic'}-tree`,
-      color: tc.foliageColor || '#176B38',
+      type: tc.type || 'classic',
+      styleId: tc.styleId || `${tc.treeStyle || 'classic'}-tree`,
+      color: tc.color || tc.foliageColor || '#176B38',
       colorModified: Boolean(tc.colorModified),
       trunkColor: tc.trunkColor || '#4E3524',
-      trunkColorModified: Boolean(tc.trunkColor && tc.trunkColor !== '#4E3524'),
+      trunkColorModified: Boolean(
+        tc.trunkColorModified ||
+          (tc.trunkColor && tc.trunkColor.toLowerCase() !== '#4e3524')
+      ),
       scale: Number(tc.scale ?? 1),
-      widthScale: Number(tc.widthScale ?? 1),
+      widthScale,
       frostAmount: Number(tc.frostAmount ?? 0.04),
       branchDensity: Number(tc.branchDensity ?? 1),
       showTrunk: tc.showTrunk !== false,
@@ -222,25 +250,22 @@ export function serializeTreeForAR(
   state,
   { sharedTreeId = null, targetHeightMeters = AR_DEFAULT_HEIGHT_METERS } = {}
 ) {
-  const savedTrees = selectSavedTrees(state) || [];
-  const activeId = sharedTreeId || selectActiveSharedTreeId(state);
+  const savedTrees = state?.savedTrees?.trees || [];
 
-  if (activeId) {
+  if (sharedTreeId) {
     const matched = savedTrees.find(
       (t) =>
-        t.id === activeId ||
-        t.sharedTreeId === activeId ||
-        t.shareId === activeId
+        t.id === sharedTreeId ||
+        t.sharedTreeId === sharedTreeId ||
+        t.shareId === sharedTreeId
     );
     if (matched) {
       return serializeSharedTreeForAR(matched, targetHeightMeters);
     }
-    if (sharedTreeId) {
-      throw createARError(
-        AR_ERROR_CODES.INVALID_CONFIG,
-        `Shared tree "${sharedTreeId}" could not be found.`
-      );
-    }
+    throw createARError(
+      AR_ERROR_CODES.INVALID_CONFIG,
+      `Shared tree "${sharedTreeId}" could not be found.`
+    );
   }
 
   return serializePersonalTreeForAR(state, targetHeightMeters);

@@ -4,6 +4,7 @@ import { useAppSelector } from '../../app/hooks';
 import { selectLightsConfig } from '../../features/ornaments/ornamentSlice';
 import { LIGHT_STYLES } from '../../data/decorationCatalog';
 import { getAdaptiveGraphicsProfile } from '../../utils/mobileGraphicsSettings';
+import { resolveLightsConfig } from '../../utils/lightsConfigHelper';
 
 const MAX_BULBS = getAdaptiveGraphicsProfile().maxFairyLights ?? 160;
 
@@ -25,21 +26,10 @@ function TreeFairyLights({
   lightsOverride = null,
 }) {
   const reduxLights = useAppSelector(selectLightsConfig);
-  const lights = useMemo(() => {
-    if (!lightsOverride) return reduxLights;
-    return {
-      enabled: lightsOverride.enabled ?? true,
-      style: lightsOverride.style ?? 'golden-glow',
-      brightness: lightsOverride.brightness ?? 1.5,
-      glowIntensity: lightsOverride.glowIntensity ?? 1,
-      density: lightsOverride.density ?? 0.75,
-      useCustomColor: Boolean(
-        lightsOverride.color &&
-          !LIGHT_STYLES.some((s) => s.id === lightsOverride.style)
-      ),
-      customColor: lightsOverride.color || '#FFF3D6',
-    };
-  }, [lightsOverride, reduxLights]);
+  const lights = useMemo(
+    () => resolveLightsConfig(lightsOverride, reduxLights),
+    [lightsOverride, reduxLights]
+  );
   const meshRef = useRef(null);
   const socketRef = useRef(null);
   const haloRef = useRef(null);

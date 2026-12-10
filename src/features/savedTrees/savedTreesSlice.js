@@ -1323,17 +1323,19 @@ const savedTreesSlice = createSlice({
             });
           }
         }
-        if (decoration.catalogId === 'lights' && decoration.lightingConfig) {
+        if (decoration.catalogId === 'lights') {
           tree.lighting = {
-            ...decoration.lightingConfig,
+            ...(tree.lighting || {}),
+            ...(decoration.lightingConfig || {}),
             enabled: true,
             contributorId: uid,
             contributionId: uid,
             decorationId: decId,
           };
-        } else if (decoration.catalogId === 'topper' && decoration.topperConfig) {
+        } else if (decoration.catalogId === 'topper') {
           tree.topper = {
-            ...decoration.topperConfig,
+            ...(tree.topper || {}),
+            ...(decoration.topperConfig || {}),
             contributorId: uid,
             contributionId: uid,
             decorationId: decId,
@@ -1355,10 +1357,10 @@ const savedTreesSlice = createSlice({
                 d._requestId !== reqId &&
                 (d.decorationId || d.id) !== pendingMeta.tempId
             );
-            if (pendingMeta.catalogId === 'lights' && pendingMeta.prevLighting) {
-              tree.lighting = pendingMeta.prevLighting;
-            } else if (pendingMeta.catalogId === 'topper' && pendingMeta.prevTopper) {
-              tree.topper = pendingMeta.prevTopper;
+            if (pendingMeta.catalogId === 'lights') {
+              tree.lighting = pendingMeta.prevLighting || { enabled: false };
+            } else if (pendingMeta.catalogId === 'topper') {
+              tree.topper = pendingMeta.prevTopper || { type: 'none' };
             }
           }
         }

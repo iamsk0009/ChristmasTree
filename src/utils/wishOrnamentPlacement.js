@@ -1,5 +1,5 @@
-import { ORNAMENT_ITEMS } from '../data/decorationCatalog';
-import { checkOrnamentCollision } from './treePlacement';
+import { ORNAMENT_ITEMS } from '../data/decorationCatalog.js';
+import { checkOrnamentCollision } from './treePlacement.js';
 
 function hashString(str) {
   let h = 2166136261;

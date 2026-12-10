@@ -27,6 +27,7 @@ import {
 } from '../../../features/auth/authSlice';
 import { isFirebaseConfigured } from '../../../services/firebase/firebase';
 import { subscribeToTreeWishes } from '../../../services/firebase/wishService';
+import { useWishRevealClock } from '../../../hooks/useWishRevealClock';
 import { ORNAMENT_ITEMS } from '../../../data/decorationCatalog';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { formatRevealDateLabel } from '../../../utils/christmasReveal';
@@ -53,6 +54,7 @@ export default function WishesPanel({
   presentation = 'full',
 }) {
   const dispatch = useAppDispatch();
+  const revealNow = useWishRevealClock();
   const savedTrees = useAppSelector(selectSavedTrees);
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
@@ -141,7 +143,7 @@ export default function WishesPanel({
 
   const selectAuthorizedWishes = useMemo(makeSelectAuthorizedTreeWishes, []);
   const wishes = useAppSelector((state) =>
-    selectAuthorizedWishes(state, targetTree, currentUser.id)
+    selectAuthorizedWishes(state, targetTree, currentUser.id, revealNow)
   );
 
   const uniqueFriendCount = useMemo(

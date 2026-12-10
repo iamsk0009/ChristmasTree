@@ -294,13 +294,19 @@ function ChristmasTree({
     [rawExistingItems]
   );
   const activeSelectedId = sharedTree ? selectedSharedDecorationId : personalSelectedId;
-  const dispatchSelectOrnament = useCallback(
-    (id) => dispatch(selectOrnament(id)),
-    [dispatch]
+  const handleSelectItem = useCallback(
+    (id) => {
+      if (sharedTree) {
+        onSelectSharedDecoration?.(id);
+      } else {
+        dispatch(selectOrnament(id));
+      }
+      if (id) {
+        onOrnamentSelected?.(id);
+      }
+    },
+    [sharedTree, onSelectSharedDecoration, dispatch, onOrnamentSelected]
   );
-  const handleSelectItem = sharedTree
-    ? onSelectSharedDecoration
-    : dispatchSelectOrnament;
 
   const memberNameById = useMemo(() => {
     const map = new Map();

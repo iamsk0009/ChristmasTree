@@ -529,6 +529,8 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         ornamentId: ornamentRef.id,
         decoration: {
           ...ornamentDoc,
+          ...(config.lightingConfig ? { lightingConfig: config.lightingConfig } : {}),
+          ...(config.topperConfig ? { topperConfig: config.topperConfig } : {}),
           createdAt: nowIso,
           updatedAt: nowIso,
         },

@@ -4,27 +4,24 @@ import {
   selectEnvironmentPreset,
   setEnvironmentPreset,
 } from '../../../features/environment/environmentSlice';
-import { selectThemePreset as selectConfigThemePreset } from '../../../features/configurator/configuratorSlice';
 import { THEME_OPTIONS } from '../../../data/selectionCatalog';
 import { useSharedTreeOwnerConfig } from '../../../hooks/useSharedTreeOwnerConfig';
 
 export default function ThemeStep({ sharedTree = null }) {
   const dispatch = useAppDispatch();
-  const { isShared, isOwner, commitOwnerConfig } =
+  const { isSharedMode: isShared, isOwner, updateSharedConfig } =
     useSharedTreeOwnerConfig(sharedTree);
 
   const reduxPreset = useAppSelector(selectEnvironmentPreset);
-  const configTheme = useAppSelector(selectConfigThemePreset);
-
   const activePreset = isShared
-    ? sharedTree?.themeId || configTheme || reduxPreset
+    ? sharedTree?.themeId || 'classic-red'
     : reduxPreset;
   const readOnly = isShared && !isOwner;
 
   const handleSelectTheme = (theme) => {
     if (readOnly) return;
     if (isShared) {
-      commitOwnerConfig({ themeId: theme.id, themeLabel: theme.name });
+      updateSharedConfig({ themeId: theme.id, themeLabel: theme.name });
     } else {
       dispatch(setEnvironmentPreset(theme.id));
     }

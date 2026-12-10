@@ -13,7 +13,7 @@ import {
   selectIsAuthenticated,
 } from '../../features/auth/authSlice';
 import { isFirebaseConfigured } from '../../services/firebase/firebase';
-import { DEFAULT_CHRISTMAS_REVEAL_AT } from '../../utils/christmasReveal';
+import { getNextChristmasRevealAt } from '../../utils/christmasReveal';
 import { generateWishId, validateWishInput } from '../../utils/wishHelpers';
 import WishMessageInput from './WishMessageInput';
 import WishSenderInput from './WishSenderInput';
@@ -194,7 +194,7 @@ export default function WishEditor({
         message: result.sanitized.message,
         ornamentId: null,
         visibility: 'friends',
-        revealAt: DEFAULT_CHRISTMAS_REVEAL_AT,
+        revealAt: getNextChristmasRevealAt(),
         status: 'locked',
         createdAt: new Date().toISOString(),
       })

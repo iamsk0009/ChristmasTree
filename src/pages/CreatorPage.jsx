@@ -109,7 +109,8 @@ import {
   setCloudTreeWishes,
   setCloudTreeWishesError,
 } from '../features/wishes/wishesSlice';
-import { DEFAULT_CHRISTMAS_REVEAL_AT } from '../utils/christmasReveal';
+import { getNextChristmasRevealAt } from '../utils/christmasReveal';
+import { useWishRevealClock } from '../hooks/useWishRevealClock';
 import {
   createCloudPersonalTree,
   loadCloudPersonalTree,
@@ -547,9 +548,10 @@ export default function CreatorPage() {
   };
 
   const [selectedCreatorWish, setSelectedCreatorWish] = useState(null);
+  const revealNow = useWishRevealClock();
   const selectAuthorizedCreatorWishes = useMemo(makeSelectAuthorizedTreeWishes, []);
   const authorizedCreatorWishes = useAppSelector((state) =>
-    selectAuthorizedCreatorWishes(state, activeSharedTree, currentUserId)
+    selectAuthorizedCreatorWishes(state, activeSharedTree, currentUserId, revealNow)
   );
   const creatorWishDecorations = useAppSelector((state) =>
     selectWishDecorationsForTree(
@@ -579,7 +581,7 @@ export default function CreatorPage() {
         message: null,
         ornamentId: null,
         visibility: 'friends',
-        revealAt: DEFAULT_CHRISTMAS_REVEAL_AT,
+        revealAt: getNextChristmasRevealAt(),
         status: 'locked',
         isRevealed: false,
         createdAt: meta.createdAt,
@@ -1226,25 +1228,31 @@ export default function CreatorPage() {
 
   const handleSelectDecorCategory = useCallback(
     (categoryId) => {
-      setActiveDecorCategory(categoryId);
+      const nextCategory =
+        activeSharedTree && categoryId === 'my-decorations'
+          ? 'ornaments'
+          : categoryId;
+      setActiveDecorCategory(nextCategory);
       setIsDockCollapsed(false);
-      if (categoryId === 'gifts') {
+      if (nextCategory === 'gifts') {
         dispatch(setActiveSection('gifts'));
         if (!GIFT_ITEMS.some((g) => g.id === activeCatalogId)) {
           dispatch(setActiveCatalogId(GIFT_ITEMS[0].id));
         }
-      } else if (categoryId === 'ornaments') {
+      } else if (nextCategory === 'ornaments') {
         dispatch(setActiveSection('decorate'));
         if (!ORNAMENT_ITEMS.some((o) => o.id === activeCatalogId)) {
           dispatch(setActiveCatalogId(ORNAMENT_ITEMS[0].id));
         }
-      } else if (categoryId === 'lights') {
+      } else if (nextCategory === 'lights') {
         dispatch(setActiveSection('lights'));
-      } else if (categoryId === 'topper') {
+      } else if (nextCategory === 'topper') {
         dispatch(setActiveSection('topper'));
+      } else if (nextCategory === 'my-decorations') {
+        dispatch(setActiveSection('decorate'));
       }
     },
-    [dispatch, activeCatalogId]
+    [dispatch, activeCatalogId, activeSharedTree]
   );
 
   const handleSelectWorkflowStep = useCallback(
@@ -1475,8 +1483,13 @@ export default function CreatorPage() {
             {activeStep === 1 && <TreeStyleSidebar sharedTree={activeSharedTree} />}
             {activeStep === 3 && (
               <DecorationCategorySidebar
-                activeCategory={activeDecorCategory}
+                activeCategory={
+                  activeSharedTree && activeDecorCategory === 'my-decorations'
+                    ? 'ornaments'
+                    : activeDecorCategory
+                }
                 onSelectCategory={handleSelectDecorCategory}
+                isShared={Boolean(activeSharedTree)}
               />
             )}
           </div>

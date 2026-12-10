@@ -45,7 +45,7 @@ const PRIVACY_SECTIONS = [
     title: '4. How Shared Content Is Visible to Participants',
     paragraphs: [
       'Shared Trees are private by default (visibility: "private"). Only the tree owner and accepted members listed in the tree’s memberIds can read private tree metadata, ornaments, member records, and contributions.',
-      'Sealed Wishes & Memories: Wishes are never public—even on trees published to Public. Only accepted members (and the owner) of that specific tree can read wishes, and Firestore security rules block non-senders from reading another member’s wish until December 25 (2026-12-25T00:00:00). Before that date, only the sender can read their own wish.',
+      'Sealed Wishes & Memories: Wishes are never public—even on trees published to Public. Only accepted members (and the owner) of that specific tree can read wishes, and Firestore security rules block non-senders from reading another member’s wish until its reveal instant at 00:00 UTC on December 25. Wishes created after that year’s reveal are scheduled for the next December 25. Before the reveal instant, only the sender can read their own wish.',
     ],
   },
   {

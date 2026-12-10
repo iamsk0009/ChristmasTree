@@ -45,8 +45,9 @@ const OrnamentMesh = memo(function OrnamentMesh({
   const invW = 1 / Math.max(widthScale, 0.5);
   const contributorLabel = item.contributorLabel || item.contributorName || null;
   const isWishOrnament = Boolean(item.wishId);
-  const showWishContributorLabel = Boolean(
-    isWishOrnament && showContributorLabel && contributorLabel
+  const showActiveContributorLabel = Boolean(
+    contributorLabel &&
+      ((isWishOrnament && showContributorLabel) || (!isWishOrnament && isSelected))
   );
   const canClickWish = Boolean(isWishOrnament && onSelectWish);
 
@@ -61,7 +62,7 @@ const OrnamentMesh = memo(function OrnamentMesh({
   useFrame(({ camera }) => {
     const labelEl = labelRef.current;
     const grp = groupRef.current;
-    if (!labelEl || !grp || !showWishContributorLabel) return;
+    if (!labelEl || !grp || !showActiveContributorLabel) return;
 
     grp.getWorldPosition(_worldPos);
     const radialLen = Math.hypot(_worldPos.x, _worldPos.z);
@@ -174,7 +175,7 @@ const OrnamentMesh = memo(function OrnamentMesh({
         />
       )}
 
-      {showWishContributorLabel && (
+      {showActiveContributorLabel && (
         <Html
           position={[0, shape === 'gift' ? -0.26 : -0.78, 0]}
           center

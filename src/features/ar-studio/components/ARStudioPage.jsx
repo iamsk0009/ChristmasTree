@@ -28,7 +28,12 @@ import ChristmasScene from '../../../components/canvas/ChristmasScene';
 import { isFirebaseConfigured } from '../../../services/firebase/firebase';
 import { getSharedTreeByShareIdOrToken } from '../../../services/firebase/treeService';
 import { getTreeOrnaments } from '../../../services/firebase/ornamentService';
+import { subscribeToWishDecorations } from '../../../services/firebase/wishService';
 import { buildOpenTreeUrl } from '../../../utils/shareInvitation';
+import {
+  selectWishDecorationsForTree,
+  setCloudTreeWishDecorations,
+} from '../../wishes/wishesSlice';
 import {
   AR_DEFAULT_HEIGHT_METERS,
   AR_HEIGHT_PRESETS,
@@ -193,13 +198,59 @@ export default function ARStudioPage() {
   ]);
 
   const effectiveSharedTree = matchedSharedTree || fetchedSharedTree;
+  const effectiveSharedTreeId = effectiveSharedTree?.id || effectiveSharedTree?.sharedTreeId || null;
+  const isAuthorizedWishMember = Boolean(
+    authUser?.id &&
+      authUser?.emailVerified &&
+      !authUser?.isPreviewSession &&
+      (effectiveSharedTree?.ownerId === authUser.id ||
+        effectiveSharedTree?.memberIds?.includes(authUser.id) ||
+        effectiveSharedTree?.members?.some((member) => member.id === authUser.id))
+  );
+  const sharedWishDecorations = useAppSelector((state) =>
+    selectWishDecorationsForTree(state, effectiveSharedTreeId)
+  );
+
+  useEffect(() => {
+    if (
+      !effectiveSharedTreeId ||
+      !isFirebaseConfigured ||
+      !isAuthorizedWishMember
+    ) {
+      return undefined;
+    }
+
+    return subscribeToWishDecorations(
+      effectiveSharedTreeId,
+      (decorations) => {
+        dispatch(setCloudTreeWishDecorations({
+          treeId: effectiveSharedTreeId,
+          decorations,
+        }));
+      },
+      () => {}
+    );
+  }, [effectiveSharedTreeId, isAuthorizedWishMember, dispatch]);
 
   const { serializedConfig, configError } = useMemo(() => {
     try {
-      const mergedSavedTrees =
-        effectiveSharedTree && !matchedSharedTree
-          ? [...savedTrees, effectiveSharedTree]
-          : savedTrees;
+      const arSharedTree = effectiveSharedTree
+        ? {
+            ...effectiveSharedTree,
+            wishDecorations: isAuthorizedWishMember ? sharedWishDecorations : [],
+          }
+        : null;
+      const mergedSavedTrees = arSharedTree
+        ? [
+            ...savedTrees.filter(
+              (tree) =>
+                tree.id !== arSharedTree.id &&
+                tree.sharedTreeId !== arSharedTree.sharedTreeId &&
+                tree.shareId !== arSharedTree.shareId
+            ),
+            arSharedTree,
+          ]
+        : savedTrees;
       const cfg = serializeTreeForAR(
         {
           tree: treeState,
@@ -220,7 +271,7 @@ export default function ARStudioPage() {
         configError: normalizeARError(err),
       };
     }
-  }, [treeState, ornamentsState, topperState, environmentState, savedTrees, effectiveSharedTree, matchedSharedTree, shareId, heightMeters]);
+  }, [treeState, ornamentsState, topperState, environmentState, savedTrees, effectiveSharedTree, isAuthorizedWishMember, sharedWishDecorations, shareId, heightMeters]);
 
   useEffect(() => {
     let active = true;

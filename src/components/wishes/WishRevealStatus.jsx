@@ -1,19 +1,20 @@
 import { Lock, Sparkles, Users } from 'lucide-react';
 import {
-  DEFAULT_CHRISTMAS_REVEAL_AT,
   formatRevealCountdown,
   formatRevealDateLabel,
+  getNextChristmasRevealAt,
 } from '../../utils/christmasReveal';
 
 export default function WishRevealStatus({
   status = 'locked',
-  revealAt = DEFAULT_CHRISTMAS_REVEAL_AT,
+  revealAt = null,
   showPrivacyNote = false,
   compact = false,
 }) {
   const revealed = status === 'revealed';
-  const dateLabel = formatRevealDateLabel(revealAt);
-  const countdown = formatRevealCountdown(revealAt);
+  const effectiveRevealAt = revealAt || getNextChristmasRevealAt();
+  const dateLabel = formatRevealDateLabel(effectiveRevealAt);
+  const countdown = formatRevealCountdown(effectiveRevealAt);
 
   return (
     <div className="flex flex-col gap-1.5">

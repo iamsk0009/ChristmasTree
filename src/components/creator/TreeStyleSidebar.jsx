@@ -26,11 +26,16 @@ const STYLE_ICONS = {
 
 export default function TreeStyleSidebar({ sharedTree = null }) {
   const dispatch = useAppDispatch();
-  const { isShared, isOwner, treeConfig, commitOwnerConfig } =
+  const {
+    isSharedMode: isShared,
+    isOwner,
+    treeConfiguration,
+    updateSharedConfig,
+  } =
     useSharedTreeOwnerConfig(sharedTree);
   const reduxStyleId = useAppSelector(selectTreeStyleId);
   const activeStyleId = isShared
-    ? treeConfig.styleId || 'classic-tree'
+    ? treeConfiguration.styleId
     : reduxStyleId;
   const readOnly = isShared && !isOwner;
 
@@ -39,14 +44,16 @@ export default function TreeStyleSidebar({ sharedTree = null }) {
     if (isShared) {
       const preset = TREE_STYLE_PRESETS[presetId];
       if (!preset) return;
-      commitOwnerConfig({
-        styleId: presetId,
-        color: preset.color,
-        colorModified: preset.colorModified,
-        trunkColor: preset.trunkColor,
-        trunkColorModified: preset.trunkColorModified,
-        widthScale: preset.widthScale,
-        frostAmount: preset.frostAmount,
+      updateSharedConfig({
+        treeConfiguration: {
+          styleId: presetId,
+          color: preset.color,
+          colorModified: preset.colorModified,
+          trunkColor: preset.trunkColor,
+          trunkColorModified: preset.trunkColorModified,
+          widthScale: preset.widthScale,
+          frostAmount: preset.frostAmount,
+        },
       });
     } else {
       dispatch(applyTreeStylePreset(presetId));

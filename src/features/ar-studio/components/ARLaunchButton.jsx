@@ -1,10 +1,7 @@
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Box } from 'lucide-react';
 import { useAppSelector } from '../../../app/hooks';
-import {
-  selectActiveSharedTreeId,
-  selectSavedTrees,
-} from '../../savedTrees/savedTreesSlice';
+import { selectSavedTrees } from '../../savedTrees/savedTreesSlice';
 import { selectActivePersonalTreeId } from '../../personalTrees/personalTreesSlice';
 import { serializeTreeForAR } from '../services/arTreeSerializer';
 
@@ -19,12 +16,12 @@ export default function ARLaunchButton({
   const ornaments = useAppSelector((s) => s.ornaments);
   const topper = useAppSelector((s) => s.topper);
   const environment = useAppSelector((s) => s.environment);
-  const activeSharedTreeId = useAppSelector(selectActiveSharedTreeId);
   const savedTrees = useAppSelector(selectSavedTrees);
   const activePersonalTreeId = useAppSelector(selectActivePersonalTreeId);
 
   const handleLaunch = () => {
-    const sharedId = sharedTree?.shareId || sharedTree?.id || null;
+    const sharedId =
+      sharedTree?.shareId || sharedTree?.sharedTreeId || sharedTree?.id || null;
     const personalTreeId = !sharedId
       ? searchParams.get('treeId') || activePersonalTreeId || null
       : null;
@@ -41,12 +38,13 @@ export default function ARLaunchButton({
           ornaments,
           topper,
           environment,
-          savedTrees: { trees: savedTrees, activeSharedTreeId },
+          savedTrees: { trees: savedTrees },
         },
         { sharedTreeId: sharedId }
       );
-      const targetPath = serialized.shareId
-        ? `/ar/${serialized.shareId}`
+      const serializedSharedId = serialized.shareId || sharedId;
+      const targetPath = serialized.source === 'shared' && serializedSharedId
+        ? `/ar/${encodeURIComponent(serializedSharedId)}`
         : personalTreeId
           ? `/ar?treeId=${encodeURIComponent(personalTreeId)}`
           : '/ar';

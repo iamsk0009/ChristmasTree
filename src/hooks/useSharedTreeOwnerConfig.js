@@ -7,6 +7,11 @@ import {
 } from '../features/savedTrees/savedTreesSlice';
 import { isFirebaseConfigured } from '../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
+import {
+  canUpdateSharedTreeConfiguration,
+  mergeSharedTreeConfiguration,
+  resolveSharedTreeOwnerContext,
+} from '../utils/sharedTreeConfig';
 
 /**
  * Shared hook for owner-only shared-tree configuration updates.
@@ -17,18 +22,17 @@ export function useSharedTreeOwnerConfig(sharedTree) {
   const dispatch = useAppDispatch();
   const authUser = useAppSelector(selectCurrentUser);
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
+  const currentUserId =
+    authUser?.id || (!isFirebaseConfigured ? SIMULATED_CURRENT_USER.id : null);
 
-  const isSharedMode = Boolean(sharedTree);
+  const { isSharedMode, isOwner, treeConfiguration } =
+    resolveSharedTreeOwnerContext(sharedTree, currentUserId);
   const useCloudShared = Boolean(
     isFirebaseConfigured &&
       isAuthenticated &&
       authUser?.id &&
       !authUser?.isPreviewSession
   );
-  const currentUserId =
-    authUser?.id || (!isFirebaseConfigured ? SIMULATED_CURRENT_USER.id : null);
-  const isOwner = Boolean(!isSharedMode || (currentUserId && sharedTree?.ownerId === currentUserId));
-
   const timerRef = useRef(null);
   const pendingRef = useRef(null);
 
@@ -40,46 +44,54 @@ export function useSharedTreeOwnerConfig(sharedTree) {
 
   const updateSharedConfig = useCallback(
     (payload, { debounceMs = 0 } = {}) => {
-      if (!sharedTree || !isOwner || !currentUserId) return;
+      if (!canUpdateSharedTreeConfiguration(sharedTree, currentUserId)) return;
+
+      const pendingPayload = pendingRef.current;
+      const normalizedPayload = {
+        ...(pendingPayload || {}),
+        ...payload,
+        ...(payload?.treeConfiguration
+          ? {
+              treeConfiguration: mergeSharedTreeConfiguration(
+                sharedTree,
+                payload.treeConfiguration,
+                pendingPayload?.treeConfiguration
+              ),
+            }
+          : pendingPayload?.treeConfiguration
+            ? { treeConfiguration: pendingPayload.treeConfiguration }
+            : {}),
+      };
 
       if (!useCloudShared) {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = null;
+        pendingRef.current = null;
         dispatch(
           updateSharedTreeConfig({
             sharedTreeId: sharedTree.id,
             actorId: currentUserId,
-            ...payload,
+            ...normalizedPayload,
           })
         );
         return;
       }
 
       if (debounceMs <= 0) {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = null;
+        pendingRef.current = null;
         dispatch(
           updateCloudSharedTreeConfig({
             sharedTreeId: sharedTree.id,
             actorId: currentUserId,
-            ...payload,
+            ...normalizedPayload,
           })
         );
         return;
       }
 
-      pendingRef.current = {
-        ...(pendingRef.current || {}),
-        ...payload,
-        treeConfiguration: payload.treeConfiguration
-          ? {
-              ...(pendingRef.current?.treeConfiguration || {}),
-              ...payload.treeConfiguration,
-            }
-          : pendingRef.current?.treeConfiguration,
-        topper: payload.topper
-          ? { ...(pendingRef.current?.topper || {}), ...payload.topper }
-          : pendingRef.current?.topper,
-        lighting: payload.lighting
-          ? { ...(pendingRef.current?.lighting || {}), ...payload.lighting }
-          : pendingRef.current?.lighting,
-      };
+      pendingRef.current = normalizedPayload;
 
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
@@ -95,12 +107,13 @@ export function useSharedTreeOwnerConfig(sharedTree) {
         );
       }, debounceMs);
     },
-    [sharedTree, isOwner, currentUserId, useCloudShared, dispatch]
+    [sharedTree, currentUserId, useCloudShared, dispatch]
   );
 
   return {
     isSharedMode,
     isOwner,
+    treeConfiguration,
     currentUserId,
     useCloudShared,
     updateSharedConfig,

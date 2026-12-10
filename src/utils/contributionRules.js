@@ -46,6 +46,24 @@ export function countDecorationType(items, catalogId) {
   }, 0);
 }
 
+export function countParticipantDecorationType({
+  items = [],
+  catalogId,
+  isShared = false,
+  contributorId = null,
+}) {
+  if (!Array.isArray(items) || !catalogId) return 0;
+  if (!isShared) {
+    return countDecorationType(items, catalogId);
+  }
+  if (!contributorId) return 0;
+  return items.reduce((count, item) => {
+    if (!item || item.status === 'deleted') return count;
+    if (item.contributorId !== contributorId) return count;
+    return getDecorationCatalogId(item) === catalogId ? count + 1 : count;
+  }, 0);
+}
+
 export function isSingletonActiveOnTree(tree, catalogId) {
   if (!tree) return false;
   const activeContribs = Array.isArray(tree.contributions)

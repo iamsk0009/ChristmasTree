@@ -1,5 +1,5 @@
 import { Calendar, Gift, Lock, PencilLine, Send, Sparkles, Users } from 'lucide-react';
-import { DEFAULT_CHRISTMAS_REVEAL_AT, formatRevealDateLabel } from '../../utils/christmasReveal';
+import { formatRevealDateLabel, getNextChristmasRevealAt } from '../../utils/christmasReveal';
 
 export default function WishPreview({
   message,
@@ -12,7 +12,7 @@ export default function WishPreview({
   onSend,
 }) {
   const displaySender = isAnonymous ? 'Anonymous' : senderName.trim() || 'Friend';
-  const openDateLabel = formatRevealDateLabel(DEFAULT_CHRISTMAS_REVEAL_AT);
+  const openDateLabel = formatRevealDateLabel(getNextChristmasRevealAt());
 
   return (
     <div className="space-y-4">

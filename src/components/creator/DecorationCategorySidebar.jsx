@@ -1,6 +1,7 @@
 import {
   ChevronRight,
   Gift,
+  Layers,
   Lightbulb,
   Snowflake,
   Sparkles,
@@ -13,18 +14,24 @@ export const DECORATION_CATEGORIES = [
   { id: 'gifts', label: 'Gifts', Icon: Gift },
   { id: 'topper', label: 'Topper', Icon: Star },
   { id: 'snow', label: 'Snow', Icon: Snowflake },
+  { id: 'my-decorations', label: 'My Decorations', Icon: Layers },
 ];
 
 export default function DecorationCategorySidebar({
   activeCategory = 'ornaments',
   onSelectCategory,
+  isShared = false,
 }) {
+  const visibleCategories = isShared
+    ? DECORATION_CATEGORIES.filter((cat) => cat.id !== 'my-decorations')
+    : DECORATION_CATEGORIES;
+
   return (
     <nav
       aria-label="Decoration categories"
       className="ct-emerald-glass pointer-events-auto hidden lg:flex w-[236px] flex-col gap-1.5 rounded-2xl p-2.5"
     >
-      {DECORATION_CATEGORIES.map(({ id, label, Icon }) => {
+      {visibleCategories.map(({ id, label, Icon }) => {
         const active = activeCategory === id;
         return (
           <button

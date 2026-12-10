@@ -27,6 +27,18 @@ import {
 const PROJECT_ID = 'christmas-tree-fcdeb-test';
 const rules = fs.readFileSync('firestore.rules', 'utf8');
 
+function getUpcomingChristmasRevealTimestamp() {
+  const now = new Date();
+  const currentCampaign = new Date(Date.UTC(now.getUTCFullYear(), 11, 25));
+  return Timestamp.fromDate(
+    now.getTime() < currentCampaign.getTime()
+      ? currentCampaign
+      : new Date(Date.UTC(now.getUTCFullYear() + 1, 11, 25))
+  );
+}
+
+const TEST_REVEAL_AT = getUpcomingChristmasRevealTimestamp();
+
 let testEnv;
 
 function authedDb(uid, email, emailVerified = true) {
@@ -461,8 +473,8 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
         treeId: 'tree-1',
         senderId: 'member-b',
         message: 'Merry Christmas to everyone!',
-        revealAt: '2026-12-25T00:00:00',
-        unlockAt: '2026-12-25T00:00:00',
+        revealAt: TEST_REVEAL_AT,
+        unlockAt: TEST_REVEAL_AT,
         createdAt: serverTimestamp(),
       })
     );
@@ -475,6 +487,39 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
         revealAt: '2026-01-01T00:00:00',
       })
     );
+
+    const previousCampaign = Timestamp.fromDate(
+      new Date(Date.UTC(TEST_REVEAL_AT.toDate().getUTCFullYear() - 1, 11, 25))
+    );
+    await assertFails(
+      setDoc(doc(dbB, 'trees', 'tree-1', 'wishes', 'wish-past-campaign'), {
+        treeId: 'tree-1',
+        senderId: 'member-b',
+        message: 'This cannot be born already unlocked.',
+        revealAt: previousCampaign,
+        unlockAt: previousCampaign,
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'trees', 'tree-1', 'wishes', 'wish-legacy-2026'), {
+        treeId: 'tree-1',
+        senderId: 'member-b',
+        message: 'This existing wish keeps its original reveal date.',
+        revealAt: '2026-12-25T00:00:00',
+        unlockAt: '2026-12-25T00:00:00',
+        createdAt: Timestamp.fromDate(new Date('2026-12-01T00:00:00.000Z')),
+      });
+    });
+    await assertSucceeds(getDoc(doc(dbB, 'trees', 'tree-1', 'wishes', 'wish-legacy-2026')));
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const ownerWishRead = getDoc(doc(dbOwner, 'trees', 'tree-1', 'wishes', 'wish-legacy-2026'));
+    if (Date.now() < Date.parse('2026-12-25T00:00:00.000Z')) {
+      await assertFails(ownerWishRead);
+    } else {
+      await assertSucceeds(ownerWishRead);
+    }
   });
 
   it('17. Lights singleton allows 1 contribution and rejects a 2nd Lights contribution', async () => {
@@ -909,8 +954,8 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
         senderId: 'member-b',
         treeId: 'tree-1',
         message: 'Merry Christmas to everyone!',
-        revealAt: '2026-12-25T00:00:00',
-        unlockAt: '2026-12-25T00:00:00',
+        revealAt: TEST_REVEAL_AT,
+        unlockAt: TEST_REVEAL_AT,
         status: 'locked',
       })
     );
@@ -1043,8 +1088,8 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
         senderId: 'friend-b',
         treeId: 'tree-1',
         message: 'Merry Christmas!',
-        revealAt: '2026-12-25T00:00:00',
-        unlockAt: '2026-12-25T00:00:00',
+        revealAt: TEST_REVEAL_AT,
+        unlockAt: TEST_REVEAL_AT,
       });
       await setDoc(doc(adminDb, 'invitations', 'inv-del-1'), {
         treeId: 'tree-1',
@@ -1085,8 +1130,8 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
         senderId: 'friend-b',
         treeId: 'tree-1',
         message: 'Should fail while deleting',
-        revealAt: '2026-12-25T00:00:00',
-        unlockAt: '2026-12-25T00:00:00',
+        revealAt: TEST_REVEAL_AT,
+        unlockAt: TEST_REVEAL_AT,
       })
     );
 
@@ -1134,8 +1179,8 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
         senderId: 'friend-b',
         treeId: 'tree-1',
         message: 'My wish before removal',
-        revealAt: '2026-12-25T00:00:00',
-        unlockAt: '2026-12-25T00:00:00',
+        revealAt: TEST_REVEAL_AT,
+        unlockAt: TEST_REVEAL_AT,
       });
     });
 
@@ -1673,8 +1718,8 @@ describe('wishDecorations/{wishId} safe keepsake metadata security', () => {
         message: 'Merry Christmas from the batch test!',
         ornamentId: null,
         visibility: 'friends',
-        revealAt: '2026-12-25T00:00:00',
-        unlockAt: '2026-12-25T00:00:00',
+        revealAt: TEST_REVEAL_AT,
+        unlockAt: TEST_REVEAL_AT,
         status: 'locked',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),

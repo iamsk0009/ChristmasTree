@@ -145,7 +145,7 @@ const FAQ_CATEGORIES = [
         id: 'when-messages-available',
         question: 'When do sealed wish messages become available?',
         answer:
-          'All sealed Christmas wishes unlock on December 25 (2026-12-25T00:00:00). Before December 25, Firestore security rules prevent other group members from reading your sealed message.',
+          'All sealed Christmas wishes unlock at 00:00 UTC on December 25. A wish created after that year’s reveal is scheduled for the next December 25. Before its reveal instant, Firestore security rules prevent other group members from reading the sealed message.',
       },
     ],
   },

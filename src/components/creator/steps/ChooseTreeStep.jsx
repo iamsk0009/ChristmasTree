@@ -45,7 +45,12 @@ export default function ChooseTreeStep({
   compact = false,
 }) {
   const dispatch = useAppDispatch();
-  const { isShared, isOwner, treeConfig, commitOwnerConfig } =
+  const {
+    isSharedMode: isShared,
+    isOwner,
+    treeConfiguration,
+    updateSharedConfig,
+  } =
     useSharedTreeOwnerConfig(sharedTree);
 
   const reduxStyleId = useAppSelector(selectTreeStyleId);
@@ -56,15 +61,17 @@ export default function ChooseTreeStep({
   const reduxScale = useAppSelector(selectTreeScale);
   const reduxWidthScale = useAppSelector(selectTreeWidthScale);
 
-  const styleId = isShared ? treeConfig.styleId || 'classic-tree' : reduxStyleId;
-  const color = isShared ? treeConfig.color || '#176B38' : reduxColor;
-  const colorModified = isShared ? Boolean(treeConfig.colorModified) : reduxColorModified;
-  const trunkColor = isShared ? treeConfig.trunkColor || '#4E3524' : reduxTrunkColor;
+  const styleId = isShared ? treeConfiguration.styleId : reduxStyleId;
+  const color = isShared ? treeConfiguration.color : reduxColor;
+  const colorModified = isShared
+    ? Boolean(treeConfiguration.colorModified)
+    : reduxColorModified;
+  const trunkColor = isShared ? treeConfiguration.trunkColor : reduxTrunkColor;
   const trunkModified = isShared
-    ? Boolean(treeConfig.trunkColorModified)
+    ? Boolean(treeConfiguration.trunkColorModified)
     : reduxTrunkModified;
-  const scale = isShared ? treeConfig.scale ?? 1 : reduxScale;
-  const widthScale = isShared ? treeConfig.widthScale ?? 1 : reduxWidthScale;
+  const scale = isShared ? treeConfiguration.scale : reduxScale;
+  const widthScale = isShared ? treeConfiguration.widthScale : reduxWidthScale;
 
   const scaleSlider = useSliderHistory();
   const widthSlider = useSliderHistory();
@@ -75,14 +82,16 @@ export default function ChooseTreeStep({
     if (isShared) {
       const preset = TREE_STYLE_PRESETS[presetId];
       if (!preset) return;
-      commitOwnerConfig({
-        styleId: presetId,
-        color: preset.color,
-        colorModified: preset.colorModified,
-        trunkColor: preset.trunkColor,
-        trunkColorModified: preset.trunkColorModified,
-        widthScale: preset.widthScale,
-        frostAmount: preset.frostAmount,
+      updateSharedConfig({
+        treeConfiguration: {
+          styleId: presetId,
+          color: preset.color,
+          colorModified: preset.colorModified,
+          trunkColor: preset.trunkColor,
+          trunkColorModified: preset.trunkColorModified,
+          widthScale: preset.widthScale,
+          frostAmount: preset.frostAmount,
+        },
       });
     } else {
       dispatch(applyTreeStylePreset(presetId));
@@ -92,7 +101,7 @@ export default function ChooseTreeStep({
   const handleFoliageColor = (hex) => {
     if (readOnly) return;
     if (isShared) {
-      commitOwnerConfig({ color: hex, colorModified: true });
+      updateSharedConfig({ treeConfiguration: { color: hex, colorModified: true } });
     } else {
       dispatch(setTreeColor(hex));
     }
@@ -101,7 +110,9 @@ export default function ChooseTreeStep({
   const handleResetFoliage = () => {
     if (readOnly) return;
     if (isShared) {
-      commitOwnerConfig({ color: '#176B38', colorModified: false });
+      updateSharedConfig({
+        treeConfiguration: { color: '#176B38', colorModified: false },
+      });
     } else {
       dispatch(resetTreeColor());
     }
@@ -110,7 +121,9 @@ export default function ChooseTreeStep({
   const handleTrunkColor = (hex) => {
     if (readOnly) return;
     if (isShared) {
-      commitOwnerConfig({ trunkColor: hex, trunkColorModified: true });
+      updateSharedConfig({
+        treeConfiguration: { trunkColor: hex, trunkColorModified: true },
+      });
     } else {
       dispatch(setTrunkColor(hex));
     }
@@ -119,7 +132,9 @@ export default function ChooseTreeStep({
   const handleResetTrunk = () => {
     if (readOnly) return;
     if (isShared) {
-      commitOwnerConfig({ trunkColor: '#4E3524', trunkColorModified: false });
+      updateSharedConfig({
+        treeConfiguration: { trunkColor: '#4E3524', trunkColorModified: false },
+      });
     } else {
       dispatch(resetTrunkColor());
     }
@@ -282,7 +297,9 @@ export default function ChooseTreeStep({
             onPointerUp={isShared ? undefined : scaleSlider.onPointerUp}
             onChange={(e) => {
               const v = Number(e.target.value);
-              if (isShared) commitOwnerConfig({ scale: v });
+              if (isShared) {
+                updateSharedConfig({ treeConfiguration: { scale: v } }, { debounceMs: 180 });
+              }
               else dispatch(setTreeScale(v));
             }}
             className="ct-range w-full"
@@ -313,7 +330,12 @@ export default function ChooseTreeStep({
             onPointerUp={isShared ? undefined : widthSlider.onPointerUp}
             onChange={(e) => {
               const v = Number(e.target.value);
-              if (isShared) commitOwnerConfig({ widthScale: v });
+              if (isShared) {
+                updateSharedConfig(
+                  { treeConfiguration: { widthScale: v } },
+                  { debounceMs: 180 }
+                );
+              }
               else dispatch(setTreeWidthScale(v));
             }}
             className="ct-range w-full"

@@ -371,7 +371,7 @@ const THEME_DEFAULTS = {
     colorModified: true,
     frostAmount: 0.82,
     lighting: {
-      enabled: true,
+      enabled: false,
       style: 'cool-white',
       colors: ['#E0F2FE', '#BAE6FD'],
       color: '#BAE6FD',
@@ -384,7 +384,7 @@ const THEME_DEFAULTS = {
     colorModified: true,
     frostAmount: 0.08,
     lighting: {
-      enabled: true,
+      enabled: false,
       style: 'golden-glow',
       colors: ['#FFD166', '#F59E0B'],
       color: '#FFD166',
@@ -397,7 +397,7 @@ const THEME_DEFAULTS = {
     colorModified: true,
     frostAmount: 0.14,
     lighting: {
-      enabled: true,
+      enabled: false,
       style: 'festive-multi',
       colors: ['#F43F5E', '#38BDF8', '#FACC15'],
       color: '#F43F5E',
@@ -410,7 +410,7 @@ const THEME_DEFAULTS = {
     colorModified: true,
     frostAmount: 0.05,
     lighting: {
-      enabled: true,
+      enabled: false,
       style: 'warm-white',
       colors: ['#FFF4D6', '#FDE68A'],
       color: '#FFF4D6',

@@ -6,6 +6,7 @@ import {
   Circle,
   Gift,
   GripVertical,
+  Layers,
   Lightbulb,
   Lock,
   Ribbon,
@@ -21,8 +22,10 @@ import {
   selectActiveCatalogId,
   selectLightsConfig,
   selectOrnamentItems,
+  selectOrnament,
   selectSelectedOrnamentId,
   setActiveCatalogId,
+  setLightsConfig,
 } from '../../../features/ornaments/ornamentSlice';
 import {
   selectActiveSection,
@@ -32,7 +35,7 @@ import {
   selectFrostAmount,
   setFrostAmount,
 } from '../../../features/tree/treeSlice';
-import { selectTopperState } from '../../../features/topper/topperSlice';
+import { removeTopper, selectTopperState } from '../../../features/topper/topperSlice';
 import {
   selectCurrentUser,
   selectIsAuthenticated,
@@ -47,10 +50,12 @@ import { GIFT_ITEMS, ORNAMENT_ITEMS } from '../../../data/decorationCatalog';
 import {
   canParticipantSelectCatalogType,
   canPersonalSelectCatalogType,
+  countDecorationType,
+  countParticipantDecorationType,
   getParticipantContribution,
-  getRemainingTypeSlots,
   MAX_ORNAMENTS_PER_TYPE,
 } from '../../../utils/contributionRules';
+import { buildMyDecorationsList } from '../../../utils/myDecorationsHelper';
 import { useSharedTreeOwnerConfig } from '../../../hooks/useSharedTreeOwnerConfig';
 import { useSliderHistory } from '../../../hooks/useSliderHistory';
 import { trackEvent } from '../../../services/analytics';
@@ -64,6 +69,7 @@ const DECORATE_TABS = [
   { id: 'gifts', label: 'Gifts', Icon: Gift },
   { id: 'topper', label: 'Topper', Icon: Star },
   { id: 'snow', label: 'Snow', Icon: Snowflake },
+  { id: 'my-decorations', label: 'My Decorations', Icon: Layers },
 ];
 
 const SHAPE_ICONS = {
@@ -102,8 +108,12 @@ export default function DecorateStep({
     isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
   );
 
-  const { isShared, isOwner, treeConfig, commitOwnerConfig } =
-    useSharedTreeOwnerConfig(sharedTree);
+  const {
+    isSharedMode: isShared,
+    isOwner,
+    treeConfiguration: sharedTreeConfig,
+    updateSharedConfig,
+  } = useSharedTreeOwnerConfig(sharedTree);
   const frostSlider = useSliderHistory();
 
   const [internalTab, setInternalTab] = useState(() =>
@@ -115,7 +125,12 @@ export default function DecorateStep({
           ? 'topper'
           : 'ornaments'
   );
-  const activeTab = controlledCategory || internalTab;
+  const rawTab = controlledCategory || internalTab;
+  const activeTab =
+    isShared && rawTab === 'my-decorations' ? 'ornaments' : rawTab;
+  const visibleTabs = isShared
+    ? DECORATE_TABS.filter((tab) => tab.id !== 'my-decorations')
+    : DECORATE_TABS;
 
   const pointerStartRef = useRef(null);
   const carouselRef = useRef(null);
@@ -128,14 +143,19 @@ export default function DecorateStep({
     ? getParticipantContribution(sharedTree, currentUserId)
     : null;
   const isLocked = Boolean(isShared && participantContrib?.isCompleted);
-  const frostAmount = isShared ? treeConfig.frostAmount ?? 0 : reduxFrost;
+  const frostAmount = isShared ? sharedTreeConfig?.frostAmount ?? 0 : reduxFrost;
   const snowReadOnly = isShared && !isOwner;
 
   const itemsList = isShared ? sharedTree?.decorations || [] : personalItems;
   const selectedId = isShared ? selectedSharedDecorationId : personalSelectedId;
-  const selectedPlaced = itemsList.find(
-    (item) => (item.id || item.decorationId) === selectedId
-  );
+  const selectedPlaced = selectedId
+    ? itemsList.find(
+        (item) =>
+          (item?.decorationId || item?.id) === selectedId ||
+          item?.id === selectedId ||
+          item?.decorationId === selectedId
+      ) || null
+    : null;
 
   const canDeleteSelected = Boolean(
     selectedPlaced &&
@@ -163,11 +183,15 @@ export default function DecorateStep({
     }
   };
 
+  const [isDeletingSelected, setIsDeletingSelected] = useState(false);
+
   const handleDeleteSelected = async () => {
-    if (!selectedPlaced || !canDeleteSelected) return;
-    const decId = selectedPlaced.id || selectedPlaced.decorationId;
+    if (!selectedPlaced || !canDeleteSelected || isDeletingSelected) return;
+    const decId = selectedPlaced.decorationId || selectedPlaced.id;
     if (isShared) {
+      setMyDecorError('');
       if (useCloudShared) {
+        setIsDeletingSelected(true);
         try {
           await dispatch(
             removeCloudSharedContribution({
@@ -177,8 +201,14 @@ export default function DecorateStep({
             })
           ).unwrap();
           onSelectSharedDecoration?.(null);
-        } catch {
-          // Rule error surfaced via Redux toast
+        } catch (err) {
+          setMyDecorError(
+            typeof err === 'string'
+              ? err
+              : err?.message || 'Could not delete selected decoration.'
+          );
+        } finally {
+          setIsDeletingSelected(false);
         }
       } else {
         dispatch(
@@ -198,6 +228,56 @@ export default function DecorateStep({
           selectedPlaced.category === 'gifts' || selectedPlaced.shape === 'gift'
             ? 'gift'
             : 'ornament',
+      });
+    }
+  };
+
+  const [deletingMyId, setDeletingMyId] = useState(null);
+  const [myDecorError, setMyDecorError] = useState('');
+
+  const myDecorations = !isShared
+    ? buildMyDecorationsList({
+        isShared: false,
+        personalItems,
+        personalLights,
+        personalTopper,
+      })
+    : [];
+
+  const handleSelectMyDecoration = (entry) => {
+    if (!entry || isShared) return;
+    if (entry.isSelectableOnTree && entry.id) {
+      dispatch(selectOrnament(entry.id));
+      return;
+    }
+    if (entry.kind === 'lights') {
+      handleTabChange('lights');
+    } else if (entry.kind === 'topper') {
+      handleTabChange('topper');
+    }
+  };
+
+  const handleDeleteMyDecoration = async (entry) => {
+    if (!entry || !entry.canDelete || deletingMyId || isShared) return;
+    setMyDecorError('');
+
+    if (entry.kind === 'lights') {
+      dispatch(setLightsConfig({ enabled: false }));
+      trackEvent('decoration_removed', {
+        tree_type: 'personal',
+        decoration_type: 'lights',
+      });
+    } else if (entry.kind === 'topper') {
+      dispatch(removeTopper());
+      trackEvent('decoration_removed', {
+        tree_type: 'personal',
+        decoration_type: 'topper',
+      });
+    } else {
+      dispatch(removeOrnament(entry.id));
+      trackEvent('decoration_removed', {
+        tree_type: 'personal',
+        decoration_type: entry.kind === 'gift' ? 'gift' : 'ornament',
       });
     }
   };
@@ -260,7 +340,7 @@ export default function DecorateStep({
       {!hideCategoryTabs && (
         <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#D6AD43]/18 pb-1.5">
           <div className="ct-scroll flex flex-1 items-center gap-1.5 overflow-x-auto sm:justify-center [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {DECORATE_TABS.map(({ id, label, Icon }) => {
+            {visibleTabs.map(({ id, label, Icon }) => {
               const active = activeTab === id;
               return (
                 <button
@@ -287,12 +367,63 @@ export default function DecorateStep({
       )}
 
       {/* Tab Content */}
+      {isShared && selectedPlaced && canDeleteSelected && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#041410]/85 px-3 py-1 text-xs">
+          <span className="truncate text-[#E2ECE8]">
+            Selected:{' '}
+            <strong className="font-semibold text-[#F5D78E]">
+              {selectedPlaced.name || 'Decoration'}
+            </strong>
+          </span>
+          <button
+            type="button"
+            disabled={isDeletingSelected}
+            onClick={handleDeleteSelected}
+            aria-label={`Delete selected ${selectedPlaced.name || 'decoration'}`}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-200 transition-colors hover:bg-rose-500/35 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>{isDeletingSelected ? 'Deleting...' : 'Delete'}</span>
+          </button>
+        </div>
+      )}
+
       {(activeTab === 'ornaments' || activeTab === 'gifts') && (
         <div className="space-y-1">
           {isLocked && (
             <div className="flex items-center gap-2 rounded-xl border border-[#D6AD43]/30 bg-[#041410]/85 px-3 py-1.5 text-xs text-[#F5D78E]">
               <Lock className="h-3.5 w-3.5 shrink-0 text-[#D6AD43]" />
               <span>Your decoration is completed and locked for this shared tree.</span>
+            </div>
+          )}
+
+          {!isShared && selectedPlaced && canDeleteSelected && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#D6AD43]/35 bg-[#041410]/85 px-3 py-1 text-xs">
+              <span className="truncate text-[#E2ECE8]">
+                Selected:{' '}
+                <strong className="font-semibold text-[#F5D78E]">
+                  {selectedPlaced.name || 'Decoration'}
+                </strong>
+              </span>
+              <button
+                type="button"
+                disabled={isDeletingSelected}
+                onClick={handleDeleteSelected}
+                aria-label={`Delete selected ${selectedPlaced.name || 'decoration'}`}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-200 transition-colors hover:bg-rose-500/35 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>{isDeletingSelected ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </div>
+          )}
+
+          {isShared && myDecorError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[10.5px] font-medium text-rose-200"
+            >
+              {myDecorError}
             </div>
           )}
 
@@ -315,9 +446,22 @@ export default function DecorateStep({
               }`}
             >
             {catalogList.map((item) => {
-              const remaining = getRemainingTypeSlots(itemsList, item.id);
+              const placedCount = countDecorationType(itemsList, item.id);
+              const myPlacedCount = isShared
+                ? countParticipantDecorationType({
+                    items: itemsList,
+                    catalogId: item.id,
+                    isShared: true,
+                    contributorId: currentUserId,
+                  })
+                : placedCount;
+              const remaining = Math.max(0, MAX_ORNAMENTS_PER_TYPE - myPlacedCount);
               const selectionCheck = isShared
-                ? canParticipantSelectCatalogType(sharedTree, currentUserId, item.id)
+                ? canParticipantSelectCatalogType({
+                    tree: sharedTree,
+                    contributorId: currentUserId,
+                    catalogId: item.id,
+                  })
                 : canPersonalSelectCatalogType({
                     items: personalItems,
                     lights: personalLights,
@@ -376,25 +520,9 @@ export default function DecorateStep({
                   }`}
                 >
                   <div className="flex w-full items-center justify-between text-[9px] leading-none text-[#9EB5AC]">
-                    {isSelectedPlaced && canDeleteSelected ? (
-                      <button
-                        type="button"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteSelected();
-                        }}
-                        aria-label={`Delete selected ${item.name}`}
-                        title={`Delete selected ${item.name}`}
-                        className="flex h-4 w-4 items-center justify-center rounded-full bg-rose-500/25 text-rose-300 transition-colors hover:bg-rose-500/45 hover:text-rose-100"
-                      >
-                        <Trash2 className="h-2.5 w-2.5" />
-                      </button>
-                    ) : (
-                      <GripVertical className="h-2.5 w-2.5 opacity-60 transition-opacity group-hover:opacity-100" />
-                    )}
+                    <GripVertical className="h-2.5 w-2.5 opacity-60 transition-opacity group-hover:opacity-100" />
                     <span className="rounded-full bg-black/30 px-1.5 py-0.5 font-mono text-[8.5px] leading-none text-[#F5D78E]">
-                      {remaining}/{MAX_ORNAMENTS_PER_TYPE}
+                      {placedCount}/{MAX_ORNAMENTS_PER_TYPE}
                     </span>
                   </div>
                   <div className="flex items-center justify-center transition-transform duration-200 group-hover:scale-105">
@@ -479,12 +607,95 @@ export default function DecorateStep({
               onPointerUp={isShared ? undefined : frostSlider.onPointerUp}
               onChange={(e) => {
                 const v = Number(e.target.value);
-                if (isShared) commitOwnerConfig({ frostAmount: v });
+                if (isShared) {
+                  updateSharedConfig({
+                    treeConfiguration: {
+                      ...(sharedTreeConfig || {}),
+                      frostAmount: v,
+                    },
+                  });
+                }
                 else dispatch(setFrostAmount(v));
               }}
               className="ct-range w-full"
             />
           </label>
+        </div>
+      )}
+      {!isShared && activeTab === 'my-decorations' && (
+        <div className="space-y-1.5">
+          {myDecorations.length === 0 ? (
+            <div className="flex min-h-[68px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#04231B]/38 px-4 py-2 text-center text-xs text-[#B8CCC3]">
+              No decorations added yet. Place ornaments, gifts, lights, or a topper to see them here.
+            </div>
+          ) : (
+            <div className="ct-scroll flex items-stretch gap-2 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {myDecorations.map((entry) => {
+                const isSelectedEntry = Boolean(
+                  entry.isSelectableOnTree && selectedId && selectedId === entry.id
+                );
+                const isDeletingThis = deletingMyId === entry.id;
+                return (
+                  <div
+                    key={`${entry.kind}-${entry.id}`}
+                    className={`group flex shrink-0 items-center gap-2 rounded-xl border px-2.5 py-1.5 transition-all ${
+                      isSelectedEntry
+                        ? 'border-[#D6AD43] ring-1 ring-[#D6AD43]/60 bg-gradient-to-b from-[#D6AD43]/25 to-[#07241B]/75 shadow-[0_6px_16px_rgba(214,173,67,0.22)]'
+                        : 'border-white/[0.08] bg-white/[0.04] hover:border-[#D6AD43]/45 hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMyDecoration(entry)}
+                      className="flex items-center gap-2 text-left"
+                    >
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#041410]/70">
+                        {entry.kind === 'lights' ? (
+                          <Lightbulb
+                            className="h-4.5 w-4.5"
+                            style={{ color: entry.color || '#F5D78E' }}
+                          />
+                        ) : entry.kind === 'topper' ? (
+                          <Star
+                            className="h-4.5 w-4.5"
+                            style={{ color: entry.color || '#FACC15' }}
+                          />
+                        ) : (
+                          <DecorationThumbnail
+                            item={entry.catalogItem}
+                            className="h-8 w-8"
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0 max-w-[130px]">
+                        <p className="truncate text-[11px] font-semibold text-[#F7F3E9]">
+                          {entry.name}
+                        </p>
+                        <div className="flex items-center gap-1.5 text-[9.5px] text-[#9EB5AC]">
+                          <span className="rounded bg-[#D6AD43]/15 px-1.5 py-0.5 text-[9px] font-medium text-[#F5D78E]">
+                            {entry.category}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+
+                    {entry.canDelete && (
+                      <button
+                        type="button"
+                        disabled={isDeletingThis}
+                        onClick={() => handleDeleteMyDecoration(entry)}
+                        aria-label={`Delete ${entry.name}`}
+                        title={`Delete ${entry.name}`}
+                        className="ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/15 text-rose-300 transition-colors hover:bg-rose-500/35 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -74,7 +74,7 @@ export async function detectARCapabilities({
     ('XRHitTestSource' in globalThis ||
       typeof navigatorObj?.xr?.requestSession === 'function');
 
-  const iosQuickLookSupported = signals.isIOS && (signals.supportsRelAR || true);
+  const iosQuickLookSupported = signals.isIOS && signals.supportsRelAR;
   const androidSceneViewerSupported = signals.isAndroid;
   const desktopPreviewSupported = true;
 

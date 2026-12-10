@@ -28,6 +28,27 @@ service cloud.firestore {
       return treeData.get('deleting', false) == true;
     }
 
+    // One annual campaign boundary shared with the client: 00:00 UTC on the
+    // next upcoming December 25. At the exact boundary, the next campaign is
+    // the following year so newly created wishes are never born unlocked.
+    function nextChristmasRevealAt() {
+      return request.time < timestamp.date(request.time.year(), 12, 25)
+        ? timestamp.date(request.time.year(), 12, 25)
+        : timestamp.date(request.time.year() + 1, 12, 25);
+    }
+
+    function wishRevealHasPassed(wishData) {
+      return (
+        wishData.get('revealAt', wishData.get('unlockAt', null)) is timestamp
+        && request.time >= wishData.get('revealAt', wishData.get('unlockAt', null))
+      ) || (
+        // Existing records used this timezone-less string for the 2026 UTC
+        // instant. Keep those records readable under their original date.
+        wishData.get('revealAt', wishData.get('unlockAt', '')) == '2026-12-25T00:00:00'
+        && request.time >= timestamp.date(2026, 12, 25)
+      );
+    }
+
     function isContributionCompleted(treeId, userId) {
       return exists(/databases/$(database)/documents/trees/$(treeId)/contributions/$(userId))
         && get(/databases/$(database)/documents/trees/$(treeId)/contributions/$(userId)).data.status == 'completed';
@@ -423,13 +444,13 @@ service cloud.firestore {
       }
 
       // Wishes subcollection:
-      // Readable only by tree owner/members (never public); non-senders cannot read before Dec 25.
+      // Readable only by tree owner/members (never public); non-senders cannot read before the per-wish reveal instant.
       match /wishes/{wishId} {
         allow read: if isVerifiedUser()
           && isTreeMember(getTree(treeId))
           && (
             resource.data.senderId == uid() ||
-            request.time >= timestamp.date(2026, 12, 25)
+            wishRevealHasPassed(resource.data)
           );
 
         allow create: if isVerifiedUser()
@@ -440,8 +461,8 @@ service cloud.firestore {
           && request.resource.data.message is string
           && request.resource.data.message.size() >= 3
           && request.resource.data.message.size() <= 500
-          && request.resource.data.revealAt == '2026-12-25T00:00:00'
-          && request.resource.data.unlockAt == '2026-12-25T00:00:00';
+          && request.resource.data.revealAt == nextChristmasRevealAt()
+          && request.resource.data.unlockAt == nextChristmasRevealAt();
 
         allow update: if isVerifiedUser()
           && isTreeMember(getTree(treeId))

@@ -6,6 +6,7 @@ import {
   Crown,
   Gift,
   Heart,
+  Loader2,
   Lock,
   Moon,
   Ribbon,
@@ -92,7 +93,11 @@ export default function TopperPanel({
   const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
   const currentUserName = authUser?.name || SIMULATED_CURRENT_USER.name;
   const useCloudShared = Boolean(
-    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
+    isFirebaseConfigured &&
+      isAuthenticated &&
+      authUser?.id &&
+      authUser?.emailVerified &&
+      !authUser?.isPreviewSession
   );
 
   const isSharedMode = Boolean(sharedTree);
@@ -104,6 +109,7 @@ export default function TopperPanel({
   const isTopperTaken = isSharedMode && isSingletonActiveOnTree(sharedTree, 'topper');
   const isMyTopperContribution =
     isSharedMode &&
+    !participantState.isCompleted &&
     ((participantState.contribution?.status === 'active' &&
       participantState.contribution?.catalogId === 'topper') ||
       (sharedTopper.contributorId === currentUserId &&
@@ -131,8 +137,12 @@ export default function TopperPanel({
     : topperTypeCheck.allowed || (reduxTopper.type && reduxTopper.type !== 'none');
   const isOwner = canInteract;
 
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submittingType, setSubmittingType] = useState(null);
+  const [submitError, setSubmitError] = useState('');
+
   const [draftTopper, setDraftTopper] = useState({
-    type: sharedTopper.type && sharedTopper.type !== 'none' ? sharedTopper.type : 'golden-star',
+    type: sharedTopper.type && sharedTopper.type !== 'none' ? sharedTopper.type : 'none',
     color: sharedTopper.color || '#FACC15',
     scale: sharedTopper.scale ?? 1,
     rotationY: sharedTopper.rotationY ?? 0,
@@ -140,9 +150,7 @@ export default function TopperPanel({
   });
 
   const activeType = isSharedMode
-    ? canContributeTopper
-      ? draftTopper.type
-      : sharedTopper.type || 'none'
+    ? submittingType || sharedTopper.type || 'none'
     : reduxTopper.type;
   const defaultColor =
     TOPPER_OPTIONS.find((opt) => opt.id === activeType)?.defaultColor || '#F2C94C';
@@ -196,28 +204,59 @@ export default function TopperPanel({
     }
   };
 
-  const handleContributeTopper = () => {
-    if (!canContributeTopper) return;
+  const handleContributeTopper = async (option = null) => {
+    if (!canContributeTopper || isSubmitting) return;
+    setSubmitError('');
     const chosenType =
-      draftTopper.type && draftTopper.type !== 'none'
+      option?.id ||
+      option?.type ||
+      (draftTopper.type && draftTopper.type !== 'none'
         ? draftTopper.type
-        : 'golden-star';
-    const topperConfig = { ...draftTopper, type: chosenType };
+        : 'golden-star');
+    const chosenColor =
+      option?.defaultColor ||
+      option?.color ||
+      TOPPER_OPTIONS.find((opt) => opt.id === chosenType)?.defaultColor ||
+      draftTopper.color ||
+      '#F2C94C';
+    const topperConfig = {
+      ...draftTopper,
+      type: chosenType,
+      color: chosenColor,
+    };
     const optionName =
-      TOPPER_OPTIONS.find((opt) => opt.id === chosenType)?.name || 'Tree Topper';
+      option?.name ||
+      TOPPER_OPTIONS.find((opt) => opt.id === chosenType)?.name ||
+      'Tree Topper';
+    setDraftTopper(topperConfig);
     if (useCloudShared) {
-      dispatch(
-        submitCloudSharedContribution({
-          treeId: sharedTree.id,
-          decoration: {
-            catalogId: 'topper',
-            decorationType: 'topper',
-            name: optionName,
-            color: topperConfig.color,
-            topperConfig,
-          },
-        })
-      );
+      setIsSubmitting(true);
+      setSubmittingType(chosenType);
+      try {
+        await dispatch(
+          submitCloudSharedContribution({
+            treeId: sharedTree.id,
+            decoration: {
+              catalogId: 'topper',
+              decorationType: 'topper',
+              name: optionName,
+              color: topperConfig.color,
+              contributorId: currentUserId,
+              contributorName: currentUserName,
+              topperConfig,
+            },
+          })
+        ).unwrap();
+      } catch (err) {
+        setSubmitError(
+          typeof err === 'string'
+            ? err
+            : err?.message || 'Could not add topper to this shared tree.'
+        );
+      } finally {
+        setIsSubmitting(false);
+        setSubmittingType(null);
+      }
     } else {
       dispatch(
         addGroupContribution({
@@ -237,20 +276,32 @@ export default function TopperPanel({
     }
   };
 
-  const handleRemoveTopperContribution = () => {
-    if (!isMyTopperContribution) return;
+  const handleRemoveTopperContribution = async () => {
+    if (!isMyTopperContribution || isSubmitting) return;
+    setSubmitError('');
     const decorationId =
       sharedTopper.decorationId ||
       participantState.activeDecoration?.decorationId ||
       participantState.contribution?.ornamentId;
     if (useCloudShared) {
-      dispatch(
-        removeCloudSharedContribution({
-          treeId: sharedTree.id,
-          decorationId,
-          contributorId: currentUserId,
-        })
-      );
+      setIsSubmitting(true);
+      try {
+        await dispatch(
+          removeCloudSharedContribution({
+            treeId: sharedTree.id,
+            decorationId,
+            contributorId: currentUserId,
+          })
+        ).unwrap();
+      } catch (err) {
+        setSubmitError(
+          typeof err === 'string'
+            ? err
+            : err?.message || 'Could not remove topper from this shared tree.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
     } else {
       dispatch(
         removeOwnContribution({
@@ -269,7 +320,7 @@ export default function TopperPanel({
       : reduxTopper.type && reduxTopper.type !== 'none'
   );
   const canDeletePlaced = isSharedMode ? isMyTopperContribution : isPlacedOnTree;
-  const remainingSlot = isPlacedOnTree ? 0 : 1;
+  const placedSlot = isPlacedOnTree ? 1 : 0;
 
   return (
     <div className="space-y-1">
@@ -294,8 +345,7 @@ export default function TopperPanel({
         </div>
       )}
 
-      {!compact &&
-        !isSharedMode &&
+      {!isSharedMode &&
         !topperTypeCheck.allowed &&
         (!reduxTopper.type || reduxTopper.type === 'none') && (
           <div
@@ -306,16 +356,27 @@ export default function TopperPanel({
           </div>
         )}
 
-      {!compact && isSharedMode && !canContributeTopper && !isMyTopperContribution && (
+      {isSharedMode && !canContributeTopper && !isMyTopperContribution && (
         <div className="flex items-center gap-1.5 rounded-lg border border-[#D6AD43]/35 bg-[#D6AD43]/10 px-2.5 py-1 text-[10.5px] text-[#F5D78E]">
           <Lock className="h-3 w-3 shrink-0 text-[#D6AD43]" />
           <span className="truncate">
-            {!participantState.hasUsedSlot && !topperTypeCheck.allowed
-              ? ONE_TYPE_AT_A_TIME_MESSAGE
-              : participantState.hasUsedSlot
-                ? 'Contribution slot already used on this shared tree.'
-                : 'A topper has already been added to this shared tree (1/1).'}
+            {participantState.isCompleted
+              ? 'Your decoration is completed and locked for this shared tree.'
+              : !participantState.hasUsedSlot && !topperTypeCheck.allowed
+                ? ONE_TYPE_AT_A_TIME_MESSAGE
+                : participantState.hasUsedSlot
+                  ? 'Contribution slot already used on this shared tree.'
+                  : 'A topper has already been added to this shared tree (1/1).'}
           </span>
+        </div>
+      )}
+
+      {submitError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[10.5px] font-medium text-rose-200"
+        >
+          {submitError}
         </div>
       )}
 
@@ -339,17 +400,23 @@ export default function TopperPanel({
         >
           {topperOptions.map((opt) => {
             const active = topper.type === opt.id;
-            const showDeleteInsideCard = active && isPlacedOnTree && canDeletePlaced;
-            const disabled = !isOwner;
+            const isCardSubmitting = isSubmitting && submittingType === opt.id;
+            const showDeleteInsideCard =
+              active && isPlacedOnTree && canDeletePlaced && !isSubmitting;
+            const disabled = !isOwner || isSubmitting;
             const Icon = TOPPER_ICONS[opt.id] || Star;
 
             const selectTopper = () => {
               if (disabled) return;
               if (isSharedMode) {
-                updateSharedTopper({
-                  type: opt.id,
-                  color: opt.defaultColor || '#F2C94C',
-                });
+                if (canContributeTopper) {
+                  handleContributeTopper(opt);
+                } else if (isMyTopperContribution) {
+                  updateSharedTopper({
+                    type: opt.id,
+                    color: opt.defaultColor || '#F2C94C',
+                  });
+                }
               } else {
                 dispatch(setTopperType(opt.id));
               }
@@ -408,15 +475,21 @@ export default function TopperPanel({
                     <span className="h-4 w-4" aria-hidden="true" />
                   )}
                   <span className="rounded-full bg-black/30 px-1.5 py-0.5 font-mono text-[8.5px] leading-none text-[#F5D78E]">
-                    {remainingSlot}/1
+                    {placedSlot}/1
                   </span>
                 </div>
 
                 <div className="flex items-center justify-center transition-transform duration-200 group-hover:scale-105">
-                  <Icon
-                    className={`${compact ? 'h-7 w-7' : 'h-8 w-8 sm:h-9 sm:w-9'} drop-shadow-[0_4px_10px_rgba(0,0,0,0.45)]`}
-                    style={{ color: opt.defaultColor }}
-                  />
+                  {isCardSubmitting ? (
+                    <Loader2
+                      className={`${compact ? 'h-6 w-6' : 'h-7 w-7'} animate-spin text-[#F5D78E]`}
+                    />
+                  ) : (
+                    <Icon
+                      className={`${compact ? 'h-7 w-7' : 'h-8 w-8 sm:h-9 sm:w-9'} drop-shadow-[0_4px_10px_rgba(0,0,0,0.45)]`}
+                      style={{ color: opt.defaultColor }}
+                    />
+                  )}
                 </div>
 
                 <span
@@ -424,24 +497,12 @@ export default function TopperPanel({
                     compact ? 'text-[9.5px]' : 'text-[10.5px]'
                   }`}
                 >
-                  {opt.name}
+                  {isCardSubmitting ? 'Adding...' : opt.name}
                 </span>
               </div>
             );
           })}
 
-          {isSharedMode && canContributeTopper && (
-            <button
-              type="button"
-              onClick={handleContributeTopper}
-              className={`flex shrink-0 flex-col items-center justify-center gap-1 rounded-xl bg-gradient-to-b from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-2.5 text-center font-semibold text-[#061812] shadow-md transition-all hover:brightness-105 ${
-                compact ? 'h-[68px] w-[80px] text-[10px]' : 'w-[88px] py-2 text-[10.5px] sm:w-[98px]'
-              }`}
-            >
-              <Sparkles className="h-4 w-4" />
-              <span className="leading-tight">Add Topper</span>
-            </button>
-          )}
         </div>
 
         <button

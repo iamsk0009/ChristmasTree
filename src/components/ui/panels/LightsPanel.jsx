@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, Lightbulb, Lock, Pencil, Sparkles, Trash2 } from 'lucide-react';
+import { ChevronRight, Lightbulb, Lock, Pencil } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../../app/hooks';
 import {
   selectLightsConfig,
@@ -50,7 +50,11 @@ export default function LightsPanel({
   const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
   const currentUserName = authUser?.name || SIMULATED_CURRENT_USER.name;
   const useCloudShared = Boolean(
-    isFirebaseConfigured && isAuthenticated && authUser?.id && !authUser?.isPreviewSession
+    isFirebaseConfigured &&
+      isAuthenticated &&
+      authUser?.id &&
+      authUser?.emailVerified &&
+      !authUser?.isPreviewSession
   );
 
   const isSharedMode = Boolean(sharedTree);
@@ -62,6 +66,7 @@ export default function LightsPanel({
   const isLightsTaken = isSharedMode && isSingletonActiveOnTree(sharedTree, 'lights');
   const isMyLightsContribution =
     isSharedMode &&
+    !participantState.isCompleted &&
     ((participantState.contribution?.status === 'active' &&
       participantState.contribution?.catalogId === 'lights') ||
       (sharedLighting.contributorId === currentUserId && sharedLighting.enabled !== false));
@@ -90,8 +95,11 @@ export default function LightsPanel({
     : canEditLights;
   const isOwner = canInteract;
 
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+
   const [draftLights, setDraftLights] = useState({
-    enabled: true,
+    enabled: false,
     style: sharedLighting.style || 'warm-white',
     useCustomColor: Boolean(sharedLighting.useCustomColor),
     customColor: sharedLighting.customColor || sharedLighting.color || '#FFF0B8',
@@ -102,7 +110,7 @@ export default function LightsPanel({
 
   const lights = isSharedMode
     ? canContributeLights
-      ? draftLights
+      ? { ...draftLights, enabled: Boolean(sharedLighting.enabled) }
       : {
           enabled: sharedLighting.enabled ?? false,
           style: sharedLighting.style || 'warm-white',
@@ -151,21 +159,35 @@ export default function LightsPanel({
     dispatch(setLightsConfig(patch));
   };
 
-  const handleContributeLights = () => {
-    if (!canContributeLights) return;
+  const handleContributeLights = async () => {
+    if (!canContributeLights || isSubmitting) return;
+    setSubmitError('');
     const lightingConfig = { ...draftLights, enabled: true };
     if (useCloudShared) {
-      dispatch(
-        submitCloudSharedContribution({
-          treeId: sharedTree.id,
-          decoration: {
-            catalogId: 'lights',
-            decorationType: 'lights',
-            name: 'Fairy Lights',
-            lightingConfig,
-          },
-        })
-      );
+      setIsSubmitting(true);
+      try {
+        await dispatch(
+          submitCloudSharedContribution({
+            treeId: sharedTree.id,
+            decoration: {
+              catalogId: 'lights',
+              decorationType: 'lights',
+              name: 'Fairy Lights',
+              contributorId: currentUserId,
+              contributorName: currentUserName,
+              lightingConfig,
+            },
+          })
+        ).unwrap();
+      } catch (err) {
+        setSubmitError(
+          typeof err === 'string'
+            ? err
+            : err?.message || 'Could not add lights to this shared tree.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
     } else {
       dispatch(
         addGroupContribution({
@@ -184,20 +206,32 @@ export default function LightsPanel({
     }
   };
 
-  const handleRemoveLightsContribution = () => {
-    if (!isMyLightsContribution) return;
+  const handleRemoveLightsContribution = async () => {
+    if (!isMyLightsContribution || isSubmitting) return;
+    setSubmitError('');
     const decorationId =
       sharedLighting.decorationId ||
       participantState.activeDecoration?.decorationId ||
       participantState.contribution?.ornamentId;
     if (useCloudShared) {
-      dispatch(
-        removeCloudSharedContribution({
-          treeId: sharedTree.id,
-          decorationId,
-          contributorId: currentUserId,
-        })
-      );
+      setIsSubmitting(true);
+      try {
+        await dispatch(
+          removeCloudSharedContribution({
+            treeId: sharedTree.id,
+            decorationId,
+            contributorId: currentUserId,
+          })
+        ).unwrap();
+      } catch (err) {
+        setSubmitError(
+          typeof err === 'string'
+            ? err
+            : err?.message || 'Could not remove lights from this shared tree.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
     } else {
       dispatch(
         removeOwnContribution({
@@ -245,23 +279,44 @@ export default function LightsPanel({
         <div className="flex items-center gap-1.5 rounded-lg border border-[#D6AD43]/35 bg-[#D6AD43]/10 px-2.5 py-1 text-[10.5px] text-[#F5D78E]">
           <Lock className="h-3 w-3 shrink-0 text-[#D6AD43]" />
           <span className="truncate">
-            {!participantState.hasUsedSlot && !lightsTypeCheck.allowed
-              ? ONE_TYPE_AT_A_TIME_MESSAGE
-              : participantState.hasUsedSlot
-                ? 'Contribution slot already used on this shared tree.'
-                : 'Tree-wide Lights already added (1/1).'}
+            {participantState.isCompleted
+              ? 'Your decoration is completed and locked for this shared tree.'
+              : !participantState.hasUsedSlot && !lightsTypeCheck.allowed
+                ? ONE_TYPE_AT_A_TIME_MESSAGE
+                : participantState.hasUsedSlot
+                  ? 'Contribution slot already used on this shared tree.'
+                  : 'Tree-wide Lights already added (1/1).'}
           </span>
         </div>
       )}
 
-      {/* Horizontal Light Style Cards + On/Off + Custom Color + Shared Action */}
+      {submitError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[10.5px] font-medium text-rose-200"
+        >
+          {submitError}
+        </div>
+      )}
+
+      {/* Horizontal Light Style Cards + On/Off + Custom Color */}
       <div className="ct-scroll flex items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <button
           type="button"
-          disabled={!isOwner}
-          onClick={() => updateLights({ enabled: !lights.enabled })}
+          disabled={!isOwner || isSubmitting}
+          onClick={() => {
+            if (!isSharedMode) {
+              updateLights({ enabled: !lights.enabled });
+              return;
+            }
+            if (isMyLightsContribution) {
+              handleRemoveLightsContribution();
+            } else if (canContributeLights) {
+              handleContributeLights();
+            }
+          }}
           aria-pressed={lights.enabled}
-          className={`flex h-[42px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[10.5px] font-semibold transition-all disabled:opacity-50 ${
+          className={`flex h-[42px] shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[10.5px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
             lights.enabled
               ? 'border-[#D6AD43]/60 bg-[#D6AD43]/18 text-[#F5D78E]'
               : 'border-[#F7F3E9]/14 bg-[#041410]/85 text-[#9EB5AC] hover:border-[#D6AD43]/40'
@@ -272,7 +327,15 @@ export default function LightsPanel({
               lights.enabled ? 'text-[#D6AD43]' : 'text-[#8BA399]'
             }`}
           />
-          <span>{lights.enabled ? 'On' : 'Off'}</span>
+          <span>
+            {isSubmitting
+              ? lights.enabled
+                ? 'Saving...'
+                : 'Adding...'
+              : lights.enabled
+                ? 'On'
+                : 'Off'}
+          </span>
         </button>
 
         {LIGHT_STYLES.map((style) => {
@@ -340,28 +403,6 @@ export default function LightsPanel({
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
           />
         </label>
-
-        {isSharedMode && canContributeLights && (
-          <button
-            type="button"
-            onClick={handleContributeLights}
-            className="flex h-[42px] shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-3 text-[10.5px] font-semibold text-[#061812] shadow-md transition-all hover:brightness-105"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Add Lights (1/1)</span>
-          </button>
-        )}
-
-        {isSharedMode && isMyLightsContribution && (
-          <button
-            type="button"
-            onClick={handleRemoveLightsContribution}
-            className="flex h-[42px] shrink-0 items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/15 px-2.5 text-[10.5px] font-medium text-rose-300 hover:bg-rose-500/25"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>Remove</span>
-          </button>
-        )}
       </div>
 
       {/* Compact Brightness, Glow & Density Sliders */}

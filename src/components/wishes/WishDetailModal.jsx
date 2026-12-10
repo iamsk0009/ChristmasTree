@@ -3,11 +3,13 @@ import { createPortal } from 'react-dom';
 import { ArrowLeft, Calendar, Lock, Sparkles, X } from 'lucide-react';
 import {
   DEFAULT_CHRISTMAS_REVEAL_AT,
+  CHRISTMAS_REVEAL_TIME_ZONE,
   formatRevealDateLabel,
   getRevealTimestamp,
   isWishRevealed,
 } from '../../utils/christmasReveal';
 import { ORNAMENT_ITEMS } from '../../data/decorationCatalog';
+import { getWishById } from '../../services/firebase/wishService';
 import OrnamentVisual from './OrnamentVisual';
 
 function formatShortRevealDate(revealAt = DEFAULT_CHRISTMAS_REVEAL_AT) {
@@ -15,6 +17,7 @@ function formatShortRevealDate(revealAt = DEFAULT_CHRISTMAS_REVEAL_AT) {
   return new Date(ts).toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
+    timeZone: CHRISTMAS_REVEAL_TIME_ZONE,
   });
 }
 
@@ -42,14 +45,31 @@ export default function WishDetailModal({
   presentation = 'default',
 }) {
   const [now, setNow] = useState(() => new Date());
+  const [loadedMessage, setLoadedMessage] = useState(null);
+  const revealHasPassed = Boolean(wish && isWishRevealed(wish, now));
+  const displayMessage = wish?.message || loadedMessage;
 
-  const revealed = Boolean(
-    wish && wish.isRevealed && isWishRevealed(wish, now) && wish.message
-  );
+  const revealed = Boolean(wish && revealHasPassed && displayMessage);
 
   useEffect(() => {
     setNow(new Date());
+    setLoadedMessage(null);
   }, [wish?.id]);
+
+  useEffect(() => {
+    if (!wish?.id || !wish?.treeId || !revealHasPassed || wish.message) return undefined;
+    let active = true;
+    getWishById(wish.treeId, wish.id)
+      .then((latestWish) => {
+        if (active) setLoadedMessage(latestWish?.message || null);
+      })
+      .catch(() => {
+        // Firestore remains the access authority; failed refreshes keep text hidden.
+      });
+    return () => {
+      active = false;
+    };
+  }, [wish?.id, wish?.treeId, wish?.message, revealHasPassed]);
 
   useEffect(() => {
     if (!wish || revealed) return undefined;
@@ -123,7 +143,7 @@ export default function WishDetailModal({
                   <Sparkles className="h-3.5 w-3.5" />Unlocked for Christmas
                 </div>
                 <div className="ct-wishes-glass-card rounded-2xl border-[#D6AD43]/25 px-4 py-4 text-left sm:px-5">
-                  <p className="whitespace-pre-wrap break-words font-editorial text-base leading-7 text-[#F7F3E9]">{wish.message}</p>
+                  <p className="whitespace-pre-wrap break-words font-editorial text-base leading-7 text-[#F7F3E9]">{displayMessage}</p>
                   <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/10 pt-3 text-[11px] text-[#B8C9C1]">
                     <span className="truncate font-semibold text-[#F5D78E]">{senderLabel}</span>
                     <span className="inline-flex shrink-0 items-center gap-1.5"><Calendar className="h-3 w-3 text-[#D6AD43]" />{openDateFull}</span>
@@ -239,7 +259,7 @@ export default function WishDetailModal({
               className="rounded-2xl border border-[#D6AD43]/40 bg-[#FBF6EC] px-5 py-4 text-[#1A2421] shadow-lg"
             >
               <p className="whitespace-pre-wrap break-words font-editorial text-base leading-[32px]">
-                “{wish.message}”
+                “{displayMessage}”
               </p>
               <div className="mt-3 flex items-center justify-between border-t border-[#1A2421]/10 pt-2.5 text-[11px] text-[#5B5347]">
                 <span className="font-semibold text-[#14532D]">

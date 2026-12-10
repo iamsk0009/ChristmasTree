@@ -37,10 +37,10 @@ function disposeObject3DResources(root) {
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     mats.forEach((m) => {
       if (!m || disposedMats.has(m)) return;
-      ['map', 'emissiveMap', 'roughnessMap', 'metalnessMap'].forEach((k) => {
-        if (m[k] && !disposedTex.has(m[k])) {
-          m[k].dispose?.();
-          disposedTex.add(m[k]);
+      Object.values(m).forEach((value) => {
+        if (value?.isTexture && !disposedTex.has(value)) {
+          value.dispose?.();
+          disposedTex.add(value);
         }
       });
       m.dispose?.();
@@ -55,9 +55,9 @@ function buildOrnamentSubMesh(item, shared, metersPerUnit, widthScale) {
   const invW = 1 / Math.max(widthScale, 0.5);
 
   group.position.set(
-    item.position[0] * metersPerUnit,
+    item.position[0] * metersPerUnit * widthScale,
     item.position[1] * metersPerUnit,
-    item.position[2] * metersPerUnit
+    item.position[2] * metersPerUnit * widthScale
   );
   group.rotation.set(item.rotation[0], item.rotation[1], item.rotation[2]);
   group.scale.set(s * invW, s, s * invW);
@@ -129,6 +129,11 @@ function buildOrnamentSubMesh(item, shared, metersPerUnit, widthScale) {
       const cap = new THREE.Mesh(shared.baubleCapGeo, shared.goldMat);
       cap.position.set(0, 0.49, 0);
       group.add(cap);
+      if (item.isWishKeepsake) {
+        const ring = new THREE.Mesh(shared.wishKeepsakeRingGeo, shared.goldMat);
+        ring.rotation.x = Math.PI / 2;
+        group.add(ring);
+      }
       break;
     }
   }
@@ -287,6 +292,7 @@ export function buildExportableARTreeGroup(baseGroup, serializedConfig) {
     const shared = {
       baubleGeo: new THREE.SphereGeometry(0.48, 16, 16),
       baubleCapGeo: new THREE.CylinderGeometry(0.11, 0.135, 0.12, 10),
+      wishKeepsakeRingGeo: new THREE.TorusGeometry(0.43, 0.035, 6, 20),
       bellGeo: createBellGeometry(),
       bellClapperGeo: new THREE.SphereGeometry(0.115, 10, 10),
       starGeo: createStarGeometry(5, 0.52, 0.23, 0.18),
