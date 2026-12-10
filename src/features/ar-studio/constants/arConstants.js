@@ -10,6 +10,8 @@ export const AR_PREVIEW_IMAGE_PATH = '/models/christmas-tree/christmas-tree-ar-p
 export const CREATOR_NORMALIZED_HEIGHT = 4.4;
 export const AR_BASE_MODEL_HEIGHT_METERS = 1.8;
 export const AR_DEFAULT_HEIGHT_METERS = 1.8;
+// Reduce the whole Quick Look hierarchy while leaving shared AR/WebXR sizing unchanged.
+export const IOS_AR_SCALE_FACTOR = 0.78;
 export const AR_MIN_HEIGHT_METERS = 0.35;
 export const AR_MAX_HEIGHT_METERS = 2.6;
 

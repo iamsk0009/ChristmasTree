@@ -1,15 +1,20 @@
 ﻿import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { serializeTreeForAR } from '../src/features/ar-studio/services/arTreeSerializer.js';
 import {
   buildExportableARTreeGroup,
   disposeObject3DResources,
   exportCustomizedTreeToGLB,
   exportCustomizedTreeToUSDZ,
+  validateExportedGroup,
 } from '../src/features/ar-studio/services/arExportService.js';
 import { cloneTreeGroupSafely } from '../src/features/ar-studio/services/arAssetService.js';
 import { detectARCapabilities } from '../src/features/ar-studio/services/arCapabilityDetection.js';
+import { IOS_AR_SCALE_FACTOR } from '../src/features/ar-studio/constants/arConstants.js';
+import { launchIOSQuickLook } from '../src/features/ar-studio/services/IOSQuickLook.js';
 
 const personalState = {
   tree: {
@@ -22,6 +27,51 @@ const personalState = {
   environment: { preset: 'winter-blue' },
   savedTrees: { activeSharedTreeId: 'shared-a', trees: [{ id: 'shared-a', shareId: 'share-a', decorations: [] }] },
 };
+
+function readStoredUSDZEntries(bytes) {
+  const entries = new Map();
+  let offset = 0;
+  while (offset + 30 <= bytes.length && bytes.readUInt32LE(offset) === 0x04034b50) {
+    const compressionMethod = bytes.readUInt16LE(offset + 8);
+    const compressedSize = bytes.readUInt32LE(offset + 18);
+    const fileNameLength = bytes.readUInt16LE(offset + 26);
+    const extraLength = bytes.readUInt16LE(offset + 28);
+    const fileNameStart = offset + 30;
+    const dataStart = fileNameStart + fileNameLength + extraLength;
+    const name = bytes.toString('utf8', fileNameStart, fileNameStart + fileNameLength);
+    if (compressionMethod !== 0) {
+      throw new Error(`USDZ entry ${name} is compressed; expected stored data.`);
+    }
+    entries.set(name, bytes.toString('utf8', dataStart, dataStart + compressedSize));
+    offset = dataStart + compressedSize;
+  }
+  return entries;
+}
+
+function measureUSDAEntries(entries) {
+  const bounds = {
+    min: [Infinity, Infinity, Infinity],
+    max: [-Infinity, -Infinity, -Infinity],
+  };
+  let pointCount = 0;
+  for (const [name, source] of entries) {
+    if (!name.startsWith('geometries/') || !name.endsWith('.usda')) continue;
+    const pointArrays = source.matchAll(/point3f\[\] points = \[([\s\S]*?)\]/g);
+    for (const pointArray of pointArrays) {
+      const values = pointArray[1].match(/-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g) || [];
+      assert.equal(values.length % 3, 0, `Invalid point array in ${name}`);
+      for (let i = 0; i < values.length; i += 3) {
+        for (let axis = 0; axis < 3; axis += 1) {
+          const value = Number(values[i + axis]);
+          bounds.min[axis] = Math.min(bounds.min[axis], value);
+          bounds.max[axis] = Math.max(bounds.max[axis], value);
+        }
+        pointCount += 1;
+      }
+    }
+  }
+  return { bounds, pointCount };
+}
 
 test('personal AR uses personal Redux state even when a shared tree is active', () => {
   const result = serializeTreeForAR(personalState);
@@ -110,6 +160,72 @@ test('export scene contains width-scaled decorations, keepsake ring, emissive bu
   }
 });
 
+test('iOS USDZ scaling covers default, Personal, and Shared exports without changing Android groups', async () => {
+  const defaultPersonalState = {
+    ...personalState,
+    ornaments: { items: [], lights: { enabled: false } },
+    topper: { type: 'none' },
+    tree: {
+      ...personalState.tree,
+      color: '#176B38',
+      colorModified: false,
+      trunkColor: '#4e3524',
+      trunkColorModified: false,
+      frostAmount: 0,
+      scale: 1,
+      widthScale: 1,
+    },
+  };
+  const defaultPersonal = serializeTreeForAR(defaultPersonalState);
+  const personal = serializeTreeForAR({
+    ...personalState,
+    savedTrees: { trees: [] },
+  });
+  assert.equal(defaultPersonal.hasCustomizations, false);
+  const shared = serializeTreeForAR(
+    {
+      ...personalState,
+      savedTrees: {
+        trees: [{
+          id: 'shared-ios',
+          shareId: 'shared-ios-link',
+          treeConfiguration: { type: 'classic', styleId: 'classic-tree', color: '#176B38', scale: 1, widthScale: 1, frostAmount: 0, showTrunk: true },
+          decorations: [{ id: 'shared-gift', catalogId: 'gift', shape: 'gift', position: [0.2, 0.4, 0] }],
+          lighting: { enabled: true, density: 0.3, colors: ['#fff2cc'] },
+          topper: { type: 'star' },
+          wishDecorations: [{ id: 'wish-ios', wishId: 'wish-ios' }],
+        }],
+      },
+    },
+    { sharedTreeId: 'shared-ios-link' }
+  );
+
+  for (const config of [defaultPersonal, personal, shared]) {
+    const group = buildExportableARTreeGroup(makeBaseTree(), config);
+    try {
+      const androidGroupScale = group.scale.toArray();
+      const previousSize = validateExportedGroup(group);
+      const groupNames = new Set();
+      group.traverse((node) => {
+        if (node.name) groupNames.add(node.name);
+      });
+      if (config.ornaments.length > 0) assert.ok(groupNames.has('Ornaments_AR'));
+      if (config.lights.enabled) assert.ok(groupNames.has('FairyLights_AR'));
+      if (config.topper.type !== 'none') assert.ok(groupNames.has('Topper_AR'));
+      const previousUSDZ = await exportCustomizedTreeToUSDZ(group);
+      const exported = await exportCustomizedTreeToUSDZ(group, {
+        rootScale: IOS_AR_SCALE_FACTOR,
+      });
+      assert.ok(Math.abs(previousUSDZ.stats.heightMeters - previousSize.heightMeters) < 0.001);
+      assert.ok(Math.abs(exported.stats.heightMeters / previousSize.heightMeters - IOS_AR_SCALE_FACTOR) < 0.005);
+      assert.ok(Math.abs(exported.stats.minY) < 0.001);
+      assert.deepEqual(group.scale.toArray(), androidGroupScale);
+    } finally {
+      disposeObject3DResources(group);
+    }
+  }
+});
+
 test('AR clone owns independent geometry, material and texture resources', () => {
   const source = new THREE.Group();
   const texture = new THREE.Texture();
@@ -149,6 +265,82 @@ test('iOS Quick Look requires the browser to advertise rel=ar support', async ()
   assert.equal(supported.recommendedMode, 'quick_look');
 });
 
+test('iOS Chrome is not force-classified as Quick Look capable when rel=ar is unsupported', async () => {
+  const iosChrome = {
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 CriOS/128.0 Mobile/15E148 Safari/604.1',
+    platform: 'iPhone',
+    maxTouchPoints: 1,
+  };
+  const documentObj = {
+    createElement: () => ({ relList: { supports: () => false } }),
+  };
+  const capabilities = await detectARCapabilities({ navigatorObj: iosChrome, documentObj });
+  assert.equal(capabilities.platform, 'ios');
+  assert.equal(capabilities.iosQuickLookSupported, false);
+  assert.equal(capabilities.recommendedMode, 'unsupported');
+});
+
+test('Quick Look handoff creates the required rel=ar anchor with a USDZ URL and preview image', () => {
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  const attributes = {};
+  const children = [];
+  const anchor = {
+    style: {},
+    setAttribute: (name, value) => { attributes[name] = value; },
+    appendChild: (child) => children.push(child),
+    click: () => {},
+    remove: () => {},
+  };
+  globalThis.document = {
+    createElement: (tag) => tag === 'a' ? anchor : { tagName: tag },
+    body: { appendChild: () => {} },
+  };
+  globalThis.window = { setTimeout: () => 1 };
+  try {
+    const result = launchIOSQuickLook({
+      usdzUrl: 'blob:https://example.test/tree',
+      previewImageUrl: '/models/christmas-tree/christmas-tree-ar-preview.webp',
+      capabilities: { isIOS: true },
+    });
+    assert.equal(attributes.rel, 'ar');
+    assert.equal(attributes.href, 'blob:https://example.test/tree');
+    assert.equal(attributes.download, 'christmas-tree.usdz');
+    assert.equal(children.length, 1);
+    assert.equal(children[0].tagName, 'img');
+    assert.equal(result.usdzUrl, attributes.href);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test('base GLB and USDZ encode a 1.8m model before the iOS-specific scale', async () => {
+  const glbBytes = await readFile('public/models/christmas-tree/christmas-tree-ar.glb');
+  const glbBuffer = glbBytes.buffer.slice(
+    glbBytes.byteOffset,
+    glbBytes.byteOffset + glbBytes.byteLength
+  );
+  const gltf = await new Promise((resolve, reject) =>
+    new GLTFLoader().parse(glbBuffer, '', resolve, reject)
+  );
+  gltf.scene.updateMatrixWorld(true);
+  const glbBounds = new THREE.Box3().setFromObject(gltf.scene);
+  const glbSize = new THREE.Vector3();
+  glbBounds.getSize(glbSize);
+  assert.ok(Math.abs(glbSize.y - 1.8) < 0.01);
+
+  const usdzBytes = await readFile('public/models/christmas-tree/christmas-tree-ar.usdz');
+  assert.equal(String.fromCharCode(usdzBytes[0], usdzBytes[1]), 'PK');
+  const entries = readStoredUSDZEntries(usdzBytes);
+  assert.match(entries.get('model.usda'), /metersPerUnit = 1/);
+  const { bounds, pointCount } = measureUSDAEntries(entries);
+  assert.ok(pointCount > 0);
+  assert.ok(Math.abs(bounds.max[1] - bounds.min[1] - 1.8) < 0.01);
+});
+
 test('GLB and USDZ exporters produce valid artifacts in this runtime where supported', async (t) => {
   const gltfFileReader = globalThis.FileReader;
   if (!globalThis.FileReader) {
@@ -163,10 +355,20 @@ test('GLB and USDZ exporters produce valid artifacts in this runtime where suppo
     assert.equal(glb.format, 'glb');
     assert.equal(String.fromCharCode(...new Uint8Array(glb.buffer, 0, 4)), 'glTF');
     assert.ok(glb.stats.meshCount > 20);
-    const usdz = await exportCustomizedTreeToUSDZ(group);
+    const previousGroupScale = group.scale.toArray();
+    const usdz = await exportCustomizedTreeToUSDZ(group, {
+      rootScale: IOS_AR_SCALE_FACTOR,
+    });
     assert.equal(usdz.format, 'usdz');
     assert.equal(String.fromCharCode(usdz.bytes[0], usdz.bytes[1]), 'PK');
     assert.ok(usdz.stats.meshCount > 20);
+    assert.ok(
+      Math.abs(usdz.stats.heightMeters / glb.stats.heightMeters - IOS_AR_SCALE_FACTOR) < 0.005
+    );
+    assert.ok(Math.abs(usdz.stats.minY) < 0.001);
+    assert.deepEqual(group.scale.toArray(), previousGroupScale);
+    const exportedUSDZEntries = readStoredUSDZEntries(Buffer.from(usdz.bytes));
+    assert.match(exportedUSDZEntries.get('model.usda'), /0\.78/);
   } finally {
     disposeObject3DResources(group);
     if (gltfFileReader === undefined) delete globalThis.FileReader;

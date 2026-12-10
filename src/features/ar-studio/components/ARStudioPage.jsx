@@ -37,6 +37,7 @@ import {
 import {
   AR_DEFAULT_HEIGHT_METERS,
   AR_HEIGHT_PRESETS,
+  IOS_AR_SCALE_FACTOR,
 } from '../constants/arConstants';
 import { detectARCapabilities } from '../services/arCapabilityDetection';
 import { serializeTreeForAR } from '../services/arTreeSerializer';
@@ -375,19 +376,16 @@ export default function ARStudioPage() {
     let customGroup = null;
     try {
       const baseAssets = resolveBaseARAssets();
-      let usdzUrl = baseAssets.usdzUrl;
-
-      if (serializedConfig.hasCustomizations) {
-        const baseScene = await loadBaseARScene({ url: baseAssets.glbUrl });
-        customGroup = buildExportableARTreeGroup(baseScene, serializedConfig);
-        const exported = await exportCustomizedTreeToUSDZ(customGroup);
-        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-        blobUrlRef.current = URL.createObjectURL(exported.blob);
-        usdzUrl = blobUrlRef.current;
-      }
+      const baseScene = await loadBaseARScene({ url: baseAssets.glbUrl });
+      customGroup = buildExportableARTreeGroup(baseScene, serializedConfig);
+      const exported = await exportCustomizedTreeToUSDZ(customGroup, {
+        rootScale: IOS_AR_SCALE_FACTOR,
+      });
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = URL.createObjectURL(exported.blob);
 
       const res = launchIOSQuickLook({
-        usdzUrl,
+        usdzUrl: blobUrlRef.current,
         previewImageUrl: baseAssets.previewUrl,
         title: serializedConfig.groupName,
         capabilities,

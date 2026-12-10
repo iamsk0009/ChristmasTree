@@ -449,12 +449,32 @@ export async function exportCustomizedTreeToGLB(exportGroup) {
 
 /**
  * Exports a customized AR group to Apple USDZ (Uint8Array + Blob) and validates ZIP header.
+ * rootScale adds one uniform wrapper transform without mutating the source group.
  */
-export async function exportCustomizedTreeToUSDZ(exportGroup) {
-  const stats = validateExportedGroup(exportGroup);
+export async function exportCustomizedTreeToUSDZ(
+  exportGroup,
+  { rootScale = 1 } = {}
+) {
+  if (!Number.isFinite(rootScale) || rootScale <= 0) {
+    throw createARError(
+      AR_ERROR_CODES.INVALID_CONFIG,
+      'USDZ root scale must be a positive finite number.'
+    );
+  }
+
+  let exportScene = exportGroup;
+  if (rootScale !== 1) {
+    const scaledRoot = new THREE.Group();
+    scaledRoot.name = 'USDZ_Scaled_Root';
+    scaledRoot.scale.setScalar(rootScale);
+    scaledRoot.add(exportGroup.clone(true));
+    exportScene = scaledRoot;
+  }
+
+  const stats = validateExportedGroup(exportScene);
   try {
     const exporter = new USDZExporter();
-    const uint8 = await exporter.parseAsync(exportGroup);
+    const uint8 = await exporter.parseAsync(exportScene);
 
     if (!(uint8 instanceof Uint8Array) || uint8.byteLength < 32) {
       throw createARError(AR_ERROR_CODES.EXPORT_FAILED, 'USDZExporter produced invalid output.');
