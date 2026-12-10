@@ -1,10 +1,11 @@
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Box } from 'lucide-react';
 import { useAppSelector } from '../../../app/hooks';
 import {
   selectActiveSharedTreeId,
   selectSavedTrees,
 } from '../../savedTrees/savedTreesSlice';
+import { selectActivePersonalTreeId } from '../../personalTrees/personalTreesSlice';
 import { serializeTreeForAR } from '../services/arTreeSerializer';
 
 export default function ARLaunchButton({
@@ -13,15 +14,25 @@ export default function ARLaunchButton({
   label = 'View in My Room',
 }) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const tree = useAppSelector((s) => s.tree);
   const ornaments = useAppSelector((s) => s.ornaments);
   const topper = useAppSelector((s) => s.topper);
   const environment = useAppSelector((s) => s.environment);
   const activeSharedTreeId = useAppSelector(selectActiveSharedTreeId);
   const savedTrees = useAppSelector(selectSavedTrees);
+  const activePersonalTreeId = useAppSelector(selectActivePersonalTreeId);
 
   const handleLaunch = () => {
     const sharedId = sharedTree?.shareId || sharedTree?.id || null;
+    const personalTreeId = !sharedId
+      ? searchParams.get('treeId') || activePersonalTreeId || null
+      : null;
+    const fallbackPath = sharedId
+      ? `/ar/${sharedId}`
+      : personalTreeId
+        ? `/ar?treeId=${encodeURIComponent(personalTreeId)}`
+        : '/ar';
     try {
       // Validate & serialize current Redux tree state without modifying or resetting creator state
       const serialized = serializeTreeForAR(
@@ -34,10 +45,14 @@ export default function ARLaunchButton({
         },
         { sharedTreeId: sharedId }
       );
-      const targetPath = serialized.shareId ? `/ar/${serialized.shareId}` : '/ar';
+      const targetPath = serialized.shareId
+        ? `/ar/${serialized.shareId}`
+        : personalTreeId
+          ? `/ar?treeId=${encodeURIComponent(personalTreeId)}`
+          : '/ar';
       navigate(targetPath);
     } catch {
-      navigate(sharedId ? `/ar/${sharedId}` : '/ar');
+      navigate(fallbackPath);
     }
   };
 

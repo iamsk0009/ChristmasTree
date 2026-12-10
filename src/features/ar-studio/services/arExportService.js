@@ -145,7 +145,7 @@ function buildExportableFairyLights(lightsConfig, heightMeters, widthScale) {
     12,
     Math.min(72, Math.round(72 * (lightsConfig.density ?? 0.75)))
   );
-  const bulbGeo = new THREE.SphereGeometry(0.014, 6, 6);
+  const bulbGeo = new THREE.SphereGeometry(0.02, 8, 8);
   const palette =
     Array.isArray(lightsConfig.colors) && lightsConfig.colors.length > 0
       ? lightsConfig.colors
@@ -154,13 +154,13 @@ function buildExportableFairyLights(lightsConfig, heightMeters, widthScale) {
   const matByColor = new Map();
   const minY = heightMeters * 0.18;
   const maxY = heightMeters * 0.92;
-  const maxR = heightMeters * 0.3 * widthScale;
+  const maxR = heightMeters * 0.355 * widthScale;
 
   for (let i = 0; i < bulbCount; i += 1) {
     const t = i / Math.max(1, bulbCount - 1);
     const y = THREE.MathUtils.lerp(maxY, minY, Math.sqrt(t));
     const angle = t * Math.PI * 2 * 7.5;
-    const r = Math.max(0.05, Math.pow(1 - (y - minY) / (maxY - minY), 0.9) * maxR);
+    const r = Math.max(0.06, Math.pow(1 - (y - minY) / (maxY - minY), 0.9) * maxR);
     const hex = palette[i % palette.length];
 
     if (!matByColor.has(hex)) {

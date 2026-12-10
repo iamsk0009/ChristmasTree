@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -14,8 +14,15 @@ import {
   Sparkles,
   TreePine,
 } from 'lucide-react';
-import { useAppSelector } from '../../../app/hooks';
+import { useAppDispatch, useAppSelector } from '../../../app/hooks';
 import { selectSavedTrees } from '../../savedTrees/savedTreesSlice';
+import { selectCurrentUser } from '../../auth/authSlice';
+import { loadCloudPersonalTree } from '../../personalTrees/personalTreesSlice';
+import { hydrateTree } from '../../tree/treeSlice';
+import { hydrateOrnaments } from '../../ornaments/ornamentSlice';
+import { hydrateTopper } from '../../topper/topperSlice';
+import { hydrateEnvironment } from '../../environment/environmentSlice';
+import { loadPersonalWorkspaceSnapshot } from '../../../utils/personalWorkspaceStorage';
 import TopNav from '../../../components/ui/TopNav';
 import ChristmasScene from '../../../components/canvas/ChristmasScene';
 import { isFirebaseConfigured } from '../../../services/firebase/firebase';
@@ -60,12 +67,17 @@ const DEVICE_LABELS = {
 
 export default function ARStudioPage() {
   const { shareId } = useParams();
+  const [searchParams] = useSearchParams();
+  const urlPersonalTreeId = searchParams.get('treeId');
   const navigate = useNavigate();
+  const dispatch = useAppDispatch();
+  const authUser = useAppSelector(selectCurrentUser);
   const treeState = useAppSelector((s) => s.tree);
   const ornamentsState = useAppSelector((s) => s.ornaments);
   const topperState = useAppSelector((s) => s.topper);
   const environmentState = useAppSelector((s) => s.environment);
   const savedTrees = useAppSelector(selectSavedTrees);
+  const loadedPersonalIdRef = useRef(null);
 
   const [heightMeters, setHeightMeters] = useState(AR_DEFAULT_HEIGHT_METERS);
   const [capabilities, setCapabilities] = useState(null);
@@ -136,6 +148,49 @@ export default function ARStudioPage() {
       active = false;
     };
   }, [shareId, matchedSharedTree]);
+
+  useEffect(() => {
+    if (shareId || !urlPersonalTreeId) return;
+    if (loadedPersonalIdRef.current === urlPersonalTreeId) return;
+    loadedPersonalIdRef.current = urlPersonalTreeId;
+
+    const canUseCloudPersonal = Boolean(
+      isFirebaseConfigured &&
+        authUser?.id &&
+        authUser?.emailVerified &&
+        !authUser?.isPreviewSession
+    );
+
+    if (!canUseCloudPersonal) {
+      const localSnap = loadPersonalWorkspaceSnapshot(urlPersonalTreeId);
+      if (localSnap) {
+        dispatch(hydrateTree(localSnap.tree || {}));
+        dispatch(hydrateOrnaments(localSnap.ornaments || { items: [], lights: {} }));
+        dispatch(hydrateTopper(localSnap.topper || {}));
+        dispatch(hydrateEnvironment(localSnap.environment || { preset: 'classic-red' }));
+      }
+      return;
+    }
+
+    dispatch(loadCloudPersonalTree(urlPersonalTreeId))
+      .unwrap()
+      .catch(() => {
+        const localSnap = loadPersonalWorkspaceSnapshot(urlPersonalTreeId);
+        if (localSnap) {
+          dispatch(hydrateTree(localSnap.tree || {}));
+          dispatch(hydrateOrnaments(localSnap.ornaments || { items: [], lights: {} }));
+          dispatch(hydrateTopper(localSnap.topper || {}));
+          dispatch(hydrateEnvironment(localSnap.environment || { preset: 'classic-red' }));
+        }
+      });
+  }, [
+    shareId,
+    urlPersonalTreeId,
+    authUser?.id,
+    authUser?.emailVerified,
+    authUser?.isPreviewSession,
+    dispatch,
+  ]);
 
   const effectiveSharedTree = matchedSharedTree || fetchedSharedTree;
 
@@ -210,9 +265,13 @@ export default function ARStudioPage() {
 
   const arShareUrl = useMemo(() => {
     if (typeof window === 'undefined') return '';
-    const path = shareId ? `/ar/${shareId}` : '/ar';
+    const path = shareId
+      ? `/ar/${shareId}`
+      : urlPersonalTreeId
+        ? `/ar?treeId=${encodeURIComponent(urlPersonalTreeId)}`
+        : '/ar';
     return `${window.location.origin}${path}`;
-  }, [shareId]);
+  }, [shareId, urlPersonalTreeId]);
 
   const assetMode = useMemo(() => {
     if (!serializedConfig || !capabilities) return null;
@@ -402,7 +461,9 @@ export default function ARStudioPage() {
   const mode = capabilities?.recommendedMode || 'desktop_qr';
   const backToCreatorPath = effectiveSharedTree
     ? `/create?sharedTreeId=${effectiveSharedTree.sharedTreeId || effectiveSharedTree.id}`
-    : '/create';
+    : urlPersonalTreeId
+      ? `/create?treeId=${encodeURIComponent(urlPersonalTreeId)}`
+      : '/create';
 
   const styleLabel = (serializedConfig?.tree?.styleId || 'classic-tree').replace(
     /-tree$/,
