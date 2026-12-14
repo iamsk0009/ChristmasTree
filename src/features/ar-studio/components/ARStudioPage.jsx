@@ -57,6 +57,7 @@ import {
   toPublicHttpsUrl,
 } from '../services/AndroidSceneViewer';
 import { launchIOSQuickLook } from '../services/IOSQuickLook';
+import { uploadHostedUsdzBlob } from '../services/arHostedUsdzService';
 import { createARError, normalizeARError } from '../utils/arErrors';
 import { AR_ERROR_CODES } from '../constants/arConstants';
 
@@ -98,6 +99,7 @@ export default function ARStudioPage() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [fetchedSharedTree, setFetchedSharedTree] = useState(null);
   const [isLoadingSharedTree, setIsLoadingSharedTree] = useState(false);
+  const [hostedUsdzUrl, setHostedUsdzUrl] = useState(null);
   const blobUrlRef = useRef(null);
   const xrOverlayRef = useRef(null);
   const isMountedRef = useRef(true);
@@ -307,6 +309,10 @@ export default function ARStudioPage() {
   }, []);
 
   useEffect(() => {
+    setHostedUsdzUrl(null);
+  }, [serializedConfig, heightMeters]);
+
+  useEffect(() => {
     return () => {
       if (blobUrlRef.current) {
         URL.revokeObjectURL(blobUrlRef.current);
@@ -381,6 +387,17 @@ export default function ARStudioPage() {
       const exported = await exportCustomizedTreeToUSDZ(customGroup, {
         rootScale: IOS_AR_SCALE_FACTOR,
       });
+
+      if (capabilities?.requiresHostedUsdz) {
+        const uploaded = await uploadHostedUsdzBlob(exported.blob);
+        if (!isMountedRef.current) return;
+        setHostedUsdzUrl(uploaded.url);
+        setActionNotice(
+          'Your customized AR tree is ready. Tap "Open in AR Quick Look" below to launch AR.'
+        );
+        return;
+      }
+
       if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
       blobUrlRef.current = URL.createObjectURL(exported.blob);
 
@@ -752,24 +769,45 @@ export default function ARStudioPage() {
             )}
 
             {mode === 'quick_look' && (
-              <button
-                type="button"
-                disabled={isLaunchingAR || assetStatus === 'error'}
-                onClick={handleLaunchIOS}
-                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-5 py-3 text-sm font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105 disabled:opacity-50"
-              >
-                {isLaunchingAR ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Preparing Apple AR Quick Look...
-                  </>
+              <div className="space-y-2.5">
+                {capabilities?.requiresHostedUsdz && hostedUsdzUrl ? (
+                  <a
+                    rel="ar"
+                    href={hostedUsdzUrl}
+                    className="flex min-h-[56px] w-full items-center justify-center gap-3 rounded-2xl border border-[#D6AD43]/60 bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-5 py-2.5 text-sm font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105"
+                  >
+                    <img
+                      src={resolveBaseARAssets().previewUrl}
+                      alt={serializedConfig?.groupName || 'Christmas Tree AR'}
+                      className="h-9 w-9 rounded-lg object-contain"
+                    />
+                    <span>Open in AR Quick Look</span>
+                  </a>
                 ) : (
-                  <>
-                    <Box className="h-4 w-4" />
-                    View in AR
-                  </>
+                  <button
+                    type="button"
+                    disabled={isLaunchingAR || assetStatus === 'error'}
+                    onClick={handleLaunchIOS}
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#E6C35C] via-[#D6AD43] to-[#C2982E] px-5 py-3 text-sm font-semibold text-[#061812] shadow-lg transition-all hover:brightness-105 disabled:opacity-50"
+                  >
+                    {isLaunchingAR ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        {capabilities?.requiresHostedUsdz
+                          ? 'Preparing Hosted AR Model...'
+                          : 'Preparing Apple AR Quick Look...'}
+                      </>
+                    ) : (
+                      <>
+                        <Box className="h-4 w-4" />
+                        {capabilities?.requiresHostedUsdz
+                          ? 'Prepare AR View'
+                          : 'View in AR'}
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
+              </div>
             )}
 
             {mode === 'desktop_qr' && (

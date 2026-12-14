@@ -10,6 +10,9 @@ function detectPlatformSignals(envNavigator, envDocument) {
     /iPad/i.test(ua) || (platformStr === 'MacIntel' && maxTouchPoints > 1);
   const isIPhoneOrIPod = /iPhone|iPod/i.test(ua);
   const isIOS = isIPadOS || isIPhoneOrIPod;
+  const isNonSafariIOS =
+    isIOS && /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i.test(ua);
+  const isSafariIOS = isIOS && !isNonSafariIOS;
   const isAndroid = /Android/i.test(ua);
 
   const hasCoarsePointer =
@@ -32,6 +35,8 @@ function detectPlatformSignals(envNavigator, envDocument) {
   return {
     isIOS,
     isIPadOS,
+    isSafariIOS,
+    isNonSafariIOS,
     isAndroid,
     isDesktop: !isMobile,
     supportsRelAR,
@@ -74,7 +79,9 @@ export async function detectARCapabilities({
     ('XRHitTestSource' in globalThis ||
       typeof navigatorObj?.xr?.requestSession === 'function');
 
-  const iosQuickLookSupported = signals.isIOS && signals.supportsRelAR;
+  const iosQuickLookSupported =
+    signals.isIOS && (signals.supportsRelAR || signals.isNonSafariIOS);
+  const requiresHostedUsdz = Boolean(signals.isNonSafariIOS);
   const androidSceneViewerSupported = signals.isAndroid;
   const desktopPreviewSupported = true;
 
@@ -95,6 +102,9 @@ export async function detectARCapabilities({
     platform,
     isIOS: signals.isIOS,
     isIPadOS: signals.isIPadOS,
+    isSafariIOS: signals.isSafariIOS,
+    isNonSafariIOS: signals.isNonSafariIOS,
+    requiresHostedUsdz,
     isAndroid: signals.isAndroid,
     isDesktop: signals.isDesktop,
     isSecureContext: signals.isSecureContext,

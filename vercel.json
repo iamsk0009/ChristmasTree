@@ -28,9 +28,15 @@
       ]
     }
   ],
+  "crons": [
+    {
+      "path": "/api/ar-usdz-cleanup",
+      "schedule": "0 4 * * *"
+    }
+  ],
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]

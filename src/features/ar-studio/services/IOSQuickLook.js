@@ -13,6 +13,7 @@ export function launchIOSQuickLook({
   previewImageUrl = AR_PREVIEW_IMAGE_PATH,
   title = 'Christmas Tree',
   fileName = 'christmas-tree.usdz',
+  includeDownloadAttribute = true,
   capabilities = null,
 } = {}) {
   if (typeof document === 'undefined') {
@@ -39,7 +40,9 @@ export function launchIOSQuickLook({
   const anchor = document.createElement('a');
   anchor.setAttribute('rel', 'ar');
   anchor.setAttribute('href', usdzUrl);
-  anchor.setAttribute('download', fileName);
+  if (includeDownloadAttribute) {
+    anchor.setAttribute('download', fileName);
+  }
   anchor.style.position = 'fixed';
   anchor.style.left = '-9999px';
   anchor.style.opacity = '0';
