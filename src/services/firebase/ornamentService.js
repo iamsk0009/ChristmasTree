@@ -15,7 +15,11 @@ import {
 } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
 import { trackEvent } from '../analytics';
-import { TREES_COLLECTION } from './treeService';
+import { PUBLIC_LEADERBOARD_COLLECTION, TREES_COLLECTION } from './treeService';
+import {
+  buildPublicLeaderboardPayload,
+  sanitizePublicOrnamentDoc,
+} from '../../utils/leaderboardHelpers';
 import { DECORATION_ITEMS } from '../../data/decorationCatalog';
 import {
   getCatalogItemLimit,
@@ -89,6 +93,27 @@ export async function getTreeOrnaments(treeId, { limitCount = 500, startAfterDoc
   );
   const snap = await getDocs(q);
   return snap.docs.map((d) => serializeOrnamentDoc(d.id, d.data()));
+}
+
+/**
+ * Reads the strictly whitelisted public ornament projection for 3D previews.
+ * Never reads raw trees/{treeId}/ornaments or exposes contributor identity.
+ */
+export async function getPublicLeaderboardOrnaments(treeId, { limitCount = 500 } = {}) {
+  assertDbReady();
+  if (!treeId || typeof treeId !== 'string') {
+    throw new Error('Tree ID is required.');
+  }
+  const colRef = collection(
+    firestoreDb,
+    PUBLIC_LEADERBOARD_COLLECTION,
+    treeId,
+    ORNAMENTS_SUBCOLLECTION
+  );
+  const snap = await getDocs(query(colRef, limit(limitCount)));
+  return snap.docs
+    .map((d) => sanitizePublicOrnamentDoc(d.id, d.data()))
+    .filter(Boolean);
 }
 
 /**
@@ -423,6 +448,11 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         );
       }
 
+      const prevActiveCount = contribSnap.exists()
+        ? Math.max(0, Number(contribSnap.data()?.activeDecorationCount || 0))
+        : 0;
+      const nextActiveCount = prevActiveCount + 1;
+
       const contributionDoc = {
         contributionId: uid,
         treeId,
@@ -433,6 +463,7 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         ornamentType: config.decorationType,
         catalogId: config.catalogId,
         decorationConfiguration: config,
+        activeDecorationCount: nextActiveCount,
         status: 'editing',
         createdAt: contribSnap.exists()
           ? contribSnap.data()?.createdAt || serverTimestamp()
@@ -463,12 +494,21 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         updatedAt: serverTimestamp(),
       };
 
+      const pubRef = doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId);
+      const pubSnap =
+        treeData.visibility === 'public' &&
+        treeData.leaderboardOptIn === true &&
+        treeData.countersReconciled === true
+          ? await tx.get(pubRef)
+          : null;
+
       if (contribSnap.exists()) {
         tx.update(contributionRef, {
           ornamentId: ornamentRef.id,
           ornamentType: config.decorationType,
           catalogId: config.catalogId,
           decorationConfiguration: config,
+          activeDecorationCount: nextActiveCount,
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -497,10 +537,19 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
         ? existingContribs
         : [...existingContribs, uid];
 
+      const nextActiveContributorCount =
+        prevActiveCount === 0
+          ? Math.max(0, Number(treeData.activeContributorCount || 0)) + 1
+          : Math.max(0, Number(treeData.activeContributorCount || 0));
+
       const treeUpdatePayload = {
         usedContributionUserIds: nextUsed,
         contributorIds: nextContribs,
         ornamentCount: Number(treeData.ornamentCount || 0) + 1,
+        activeContributorCount: nextActiveContributorCount,
+        lastMutationOp: 'add',
+        lastMutationOrnamentId: ornamentRef.id,
+        lastMutationUid: uid,
         updatedAt: serverTimestamp(),
       };
       if (config.catalogId === 'lights' && config.lightingConfig) {
@@ -521,6 +570,25 @@ export async function addSharedTreeContribution({ treeId, decoration }) {
       }
 
       tx.update(treeRef, treeUpdatePayload);
+
+      if (
+        pubSnap?.exists() &&
+        treeData.visibility === 'public' &&
+        treeData.leaderboardOptIn === true &&
+        treeData.countersReconciled === true
+      ) {
+        const pubOrnRef = doc(pubRef, ORNAMENTS_SUBCOLLECTION, ornamentRef.id);
+        tx.set(pubOrnRef, sanitizePublicOrnamentDoc(ornamentRef.id, ornamentDoc));
+        tx.update(
+          pubRef,
+          buildPublicLeaderboardPayload(
+            treeId,
+            { ...treeData, ...treeUpdatePayload },
+            serverTimestamp(),
+            { projectionReady: pubSnap.data()?.projectionReady !== false }
+          )
+        );
+      }
 
       const nowIso = new Date().toISOString();
       return {
@@ -664,7 +732,23 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
       const typeCountRef = catalogId
         ? doc(treeRef, TYPE_COUNTS_SUBCOLLECTION, catalogId)
         : null;
-      const typeCountSnap = typeCountRef ? await tx.get(typeCountRef) : null;
+      const targetContribRef = ornContributorId
+        ? doc(treeRef, CONTRIBUTIONS_SUBCOLLECTION, ornContributorId)
+        : null;
+      const pubRef = doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId);
+      const [typeCountSnap, targetContribSnap, pubSnap] = await Promise.all([
+        typeCountRef ? tx.get(typeCountRef) : Promise.resolve(null),
+        targetContribRef
+          ? ornContributorId === uid
+            ? Promise.resolve(contribSnap)
+            : tx.get(targetContribRef)
+          : Promise.resolve(null),
+        treeData.visibility === 'public' &&
+        treeData.leaderboardOptIn === true &&
+        treeData.countersReconciled === true
+          ? tx.get(pubRef)
+          : Promise.resolve(null),
+      ]);
 
       tx.delete(ornamentRef);
 
@@ -676,8 +760,29 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
         });
       }
 
+      const prevActiveCount = targetContribSnap?.exists()
+        ? Math.max(0, Number(targetContribSnap.data()?.activeDecorationCount || 0))
+        : 0;
+      const nextActiveCount = Math.max(0, prevActiveCount - 1);
+      if (targetContribRef && targetContribSnap?.exists() && prevActiveCount > 0) {
+        tx.update(targetContribRef, {
+          activeDecorationCount: nextActiveCount,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const currentActiveContributors = Math.max(0, Number(treeData.activeContributorCount || 0));
+      const nextActiveContributorCount =
+        ornContributorId && prevActiveCount === 1
+          ? Math.max(0, currentActiveContributors - 1)
+          : currentActiveContributors;
+
       const treeUpdateOnDelete = {
         ornamentCount: Math.max(0, Number(treeData.ornamentCount || 0) - 1),
+        activeContributorCount: nextActiveContributorCount,
+        lastMutationOp: 'delete',
+        lastMutationOrnamentId: targetDecorationId,
+        lastMutationUid: ornContributorId || null,
         updatedAt: serverTimestamp(),
       };
       if (catalogId === 'lights') {
@@ -707,6 +812,25 @@ export async function removeSharedTreeContribution({ treeId, decorationId = null
       }
 
       tx.update(treeRef, treeUpdateOnDelete);
+
+      if (
+        pubSnap?.exists() &&
+        treeData.visibility === 'public' &&
+        treeData.leaderboardOptIn === true &&
+        treeData.countersReconciled === true
+      ) {
+        const pubOrnRef = doc(pubRef, ORNAMENTS_SUBCOLLECTION, targetDecorationId);
+        tx.delete(pubOrnRef);
+        tx.update(
+          pubRef,
+          buildPublicLeaderboardPayload(
+            treeId,
+            { ...treeData, ...treeUpdateOnDelete },
+            serverTimestamp(),
+            { projectionReady: pubSnap.data()?.projectionReady !== false }
+          )
+        );
+      }
     });
 
     trackEvent('decoration_removed', {
@@ -812,13 +936,30 @@ export async function updateSharedTreeContribution({ treeId, decorationId = null
 
       tx.update(ornamentRef, safeUpdates);
 
+      const isPublicProjection =
+        treeData.visibility === 'public' &&
+        treeData.leaderboardOptIn === true &&
+        treeData.countersReconciled === true;
+
+      if (isPublicProjection) {
+        const pubRef = doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId);
+        const pubOrnRef = doc(pubRef, ORNAMENTS_SUBCOLLECTION, targetOrnamentId);
+        tx.set(
+          pubOrnRef,
+          sanitizePublicOrnamentDoc(targetOrnamentId, {
+            ...ornamentData,
+            ...safeUpdates,
+          })
+        );
+      }
+
       // catalogId is already resolved above from ornamentData.
       if (catalogId === 'lights' && updates?.lightingConfig) {
         const nextLighting = sanitizeLightingConfig({
           ...(treeSnap.data()?.lighting || {}),
           ...updates.lightingConfig,
         });
-        tx.update(treeRef, {
+        const lightingPatch = {
           lighting: {
             ...nextLighting,
             contributorId: uid,
@@ -826,13 +967,24 @@ export async function updateSharedTreeContribution({ treeId, decorationId = null
             decorationId: targetOrnamentId,
           },
           updatedAt: serverTimestamp(),
-        });
+        };
+        tx.update(treeRef, lightingPatch);
+        if (isPublicProjection) {
+          tx.set(
+            doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId),
+            buildPublicLeaderboardPayload(
+              treeId,
+              { ...treeData, ...lightingPatch },
+              serverTimestamp()
+            )
+          );
+        }
       } else if (catalogId === 'topper' && updates?.topperConfig) {
         const nextTopper = sanitizeTopperConfig({
           ...(treeSnap.data()?.topper || {}),
           ...updates.topperConfig,
         });
-        tx.update(treeRef, {
+        const topperPatch = {
           topper: {
             ...nextTopper,
             contributorId: uid,
@@ -840,7 +992,18 @@ export async function updateSharedTreeContribution({ treeId, decorationId = null
             decorationId: targetOrnamentId,
           },
           updatedAt: serverTimestamp(),
-        });
+        };
+        tx.update(treeRef, topperPatch);
+        if (isPublicProjection) {
+          tx.set(
+            doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId),
+            buildPublicLeaderboardPayload(
+              treeId,
+              { ...treeData, ...topperPatch },
+              serverTimestamp()
+            )
+          );
+        }
       }
     });
 
@@ -887,6 +1050,14 @@ export async function finishSharedTreeContribution({ treeId }) {
         throw new Error('Your decoration is already complete and locked.');
       }
 
+      const pubRef = doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId);
+      const pubSnap =
+        treeData.visibility === 'public' &&
+        treeData.leaderboardOptIn === true &&
+        treeData.countersReconciled === true
+          ? await tx.get(pubRef)
+          : null;
+
       if (contribSnap.exists()) {
         tx.update(contributionRef, {
           status: 'completed',
@@ -900,6 +1071,7 @@ export async function finishSharedTreeContribution({ treeId }) {
           participantId: uid,
           participantName: actorName,
           participantPhotoUrl: actorPhoto,
+          activeDecorationCount: 0,
           status: 'completed',
           completedAt: serverTimestamp(),
           createdAt: serverTimestamp(),

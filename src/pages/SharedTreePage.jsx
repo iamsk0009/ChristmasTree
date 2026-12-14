@@ -36,6 +36,7 @@ import {
   subscribeToTreeMembers,
 } from '../services/firebase/treeService';
 import {
+  getPublicLeaderboardOrnaments,
   subscribeToTreeContributions,
   subscribeToTreeOrnaments,
 } from '../services/firebase/ornamentService';
@@ -230,6 +231,21 @@ export default function SharedTreePage() {
     if (!isFirebaseConfigured || !tree?.id) return undefined;
     const treeId = tree.id;
 
+    if (!isMember) {
+      if (!tree.isPublicProjection) return undefined;
+      let active = true;
+      getPublicLeaderboardOrnaments(treeId)
+        .then((ornaments) => {
+          if (active && Array.isArray(ornaments)) {
+            dispatch(setCloudTreeOrnaments({ treeId, ornaments }));
+          }
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
+
     const unsubTree = subscribeToTree(
       treeId,
       (docTree) => {
@@ -278,7 +294,7 @@ export default function SharedTreePage() {
       unsubOrnaments();
       unsubContributions();
     };
-  }, [tree?.id, dispatch]);
+  }, [tree?.id, tree?.isPublicProjection, isMember, dispatch]);
 
   const useCloudWishes = Boolean(
     isFirebaseConfigured &&

@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -22,10 +23,18 @@ import {
   sanitizeTreeConfiguration,
 } from '../../utils/firestoreSanitizer';
 import { commitChunkedBatchOperations } from '../../utils/firestoreBatch';
+import {
+  buildPublicLeaderboardPayload,
+  isEligiblePublicLeaderboardTree,
+  rankLeaderboardTrees,
+  sanitizePublicOrnamentDoc,
+  serializePublicLeaderboardTree,
+} from '../../utils/leaderboardHelpers';
 
 export const TREES_COLLECTION = 'trees';
 export const MEMBERS_SUBCOLLECTION = 'members';
 export const SHARE_LINKS_COLLECTION = 'shareLinks';
+export const PUBLIC_LEADERBOARD_COLLECTION = 'publicLeaderboard';
 
 export function generateShareToken(length = 16) {
   const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -71,6 +80,15 @@ export function serializeTreeDoc(id, data) {
   return {
     ...data,
     id,
+    countersReconciled: data.countersReconciled === true,
+    activeContributorCount:
+      typeof data.activeContributorCount === 'number' && Number.isFinite(data.activeContributorCount)
+        ? data.activeContributorCount
+        : null,
+    leaderboardOptIn:
+      data.visibility === 'public' &&
+      data.leaderboardOptIn === true &&
+      data.countersReconciled === true,
     previewVersion:
       typeof data.previewVersion === 'number' ? data.previewVersion : 0,
     createdAt: toIso(data.createdAt),
@@ -108,6 +126,7 @@ export async function createTreeDocument(ownerUid, treeInput) {
     isShared,
     visibility,
     published: visibility === 'public',
+    leaderboardOptIn: false,
     themeId: treeInput?.themeId || treeInput?.environment?.preset || 'classic-red',
     themeLabel: treeInput?.themeLabel || 'Classic Red & Gold',
     environment: treeInput?.environment || {
@@ -137,6 +156,8 @@ export async function createTreeDocument(ownerUid, treeInput) {
     memberIds: [ownerUid],
     contributorIds: [],
     usedContributionUserIds: [],
+    activeContributorCount: 0,
+    countersReconciled: true,
     ornamentCount:
       typeof treeInput?.ornamentCount === 'number' && Number.isFinite(treeInput.ornamentCount)
         ? Math.max(0, Math.floor(treeInput.ornamentCount))
@@ -262,6 +283,9 @@ export async function updateTreeDocument(treeId, updates) {
   if (updates?.visibility === 'public' || updates?.visibility === 'private') {
     allowed.visibility = updates.visibility;
     allowed.published = updates.visibility === 'public';
+    if (updates.visibility === 'private') {
+      allowed.leaderboardOptIn = false;
+    }
   }
   if (typeof updates?.themeId === 'string') allowed.themeId = updates.themeId;
   if (typeof updates?.themeLabel === 'string') allowed.themeLabel = updates.themeLabel;
@@ -472,6 +496,15 @@ export function serializeSharedTreeForRedux(docId, data = {}, ornaments = null, 
     isShared: true,
     visibility: data.visibility === 'public' ? 'public' : 'private',
     published: data.visibility === 'public',
+    countersReconciled: data.countersReconciled === true,
+    activeContributorCount:
+      typeof data.activeContributorCount === 'number' && Number.isFinite(data.activeContributorCount)
+        ? data.activeContributorCount
+        : null,
+    leaderboardOptIn:
+      data.visibility === 'public' &&
+      data.leaderboardOptIn === true &&
+      data.countersReconciled === true,
     linkedFromPersonal: Boolean(data.linkedFromPersonal),
     sourcePersonalTreeId: data.sourcePersonalTreeId || null,
     memberIds: Array.isArray(data.memberIds) ? data.memberIds : [base.ownerId].filter(Boolean),
@@ -632,6 +665,7 @@ export async function createSharedTree({
     isShared: true,
     visibility: resolvedVisibility,
     published: resolvedVisibility === 'public',
+    leaderboardOptIn: false,
     linkedFromPersonal: Boolean(linkedFromPersonal),
     sourcePersonalTreeId:
       typeof sourcePersonalTreeId === 'string' && sourcePersonalTreeId.trim()
@@ -670,6 +704,8 @@ export async function createSharedTree({
     topper: resolvedTopper,
     lighting: resolvedLighting,
     ornamentCount: initialOrnamentDocs.length,
+    activeContributorCount: 0,
+    countersReconciled: true,
     memberIds: [ownerId],
     members: [initialMember],
     contributorIds: [],
@@ -810,8 +846,8 @@ export async function getSharedTreeByShareIdOrToken(shareIdOrToken) {
         }
         const treeSnap = await getDoc(
           doc(firestoreDb, TREES_COLLECTION, linkData.treeId)
-        );
-        if (treeSnap.exists() && treeSnap.data()?.isShared === true) {
+        ).catch(() => null);
+        if (treeSnap?.exists() && treeSnap.data()?.isShared === true) {
           const treeData = treeSnap.data();
           if (
             treeData.shareLinkEnabled === false ||
@@ -820,6 +856,29 @@ export async function getSharedTreeByShareIdOrToken(shareIdOrToken) {
             return null;
           }
           return serializeSharedTreeForRedux(treeSnap.id, treeData);
+        }
+        // Non-member public fallback via strictly whitelisted projection or minimal shareLink metadata
+        const pubSnap = await getDoc(
+          doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, linkData.treeId)
+        ).catch(() => null);
+        if (pubSnap?.exists()) {
+          return serializePublicLeaderboardTree(pubSnap.id, pubSnap.data());
+        }
+        if (linkData.visibility === 'public') {
+          return {
+            id: linkData.treeId,
+            sharedTreeId: linkData.treeId,
+            shareId: linkData.shareId || shareIdOrToken,
+            groupName: linkData.groupName || 'Shared Christmas Tree',
+            treeName: linkData.groupName || 'Shared Christmas Tree',
+            ownerName: linkData.ownerName || 'Host',
+            themeId: linkData.themeId || 'classic-red',
+            themeLabel: linkData.themeLabel || 'Classic Red & Gold',
+            visibility: 'public',
+            isShared: true,
+            isPublicProjection: true,
+            decorations: [],
+          };
         }
         return null;
       }
@@ -864,6 +923,25 @@ export async function getSharedTreeByShareIdOrToken(shareIdOrToken) {
   }
 
   if (sawPermissionDenied) {
+    // Non-members on /tree/:shareId may inspect opted-in public trees via publicLeaderboard
+    const pubByShare = await getDocs(
+      query(
+        collection(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION),
+        where('shareId', '==', shareIdOrToken),
+        limit(1)
+      )
+    ).catch(() => null);
+    if (pubByShare && !pubByShare.empty) {
+      const pubDoc = pubByShare.docs[0];
+      return serializePublicLeaderboardTree(pubDoc.id, pubDoc.data());
+    }
+    const pubById = await getDoc(
+      doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, shareIdOrToken)
+    ).catch(() => null);
+    if (pubById?.exists()) {
+      return serializePublicLeaderboardTree(pubById.id, pubById.data());
+    }
+
     const deniedErr = new Error('Missing or insufficient permissions.');
     deniedErr.code = 'permission-denied';
     throw deniedErr;
@@ -923,9 +1001,17 @@ export async function updateSharedTreeMetadata(treeId, actorId, updates = {}) {
   const treeRef = doc(firestoreDb, TREES_COLLECTION, treeId);
   const snap = await getDoc(treeRef);
   if (!snap.exists()) throw new Error('Shared tree not found.');
-  if (snap.data()?.ownerId !== actorId) {
+  const currentData = snap.data() || {};
+  if (currentData.ownerId !== actorId) {
     throw new Error('Only the tree owner can update this shared tree.');
   }
+
+  const nextVisibility =
+    updates.visibility === 'private' || updates.visibility === 'public'
+      ? updates.visibility
+      : currentData.visibility === 'public'
+        ? 'public'
+        : 'private';
 
   const allowed = {};
   if (typeof updates.groupName === 'string' && updates.groupName.trim()) {
@@ -936,6 +1022,18 @@ export async function updateSharedTreeMetadata(treeId, actorId, updates = {}) {
   if (updates.visibility === 'private' || updates.visibility === 'public') {
     allowed.visibility = updates.visibility;
     allowed.published = updates.visibility === 'public';
+    if (updates.visibility === 'private') {
+      allowed.leaderboardOptIn = false;
+    }
+  }
+  if (typeof updates.leaderboardOptIn === 'boolean') {
+    if (updates.leaderboardOptIn === true && nextVisibility !== 'public') {
+      throw new Error('Public leaderboard participation requires the tree visibility to be public.');
+    }
+    if (updates.leaderboardOptIn === true && currentData.countersReconciled !== true) {
+      throw new Error('This shared tree must have verified counters before joining the public leaderboard.');
+    }
+    allowed.leaderboardOptIn = updates.leaderboardOptIn;
   }
   if (updates.treeConfiguration && typeof updates.treeConfiguration === 'object') {
     const cleanedConfig = sanitizeTreeConfiguration(updates.treeConfiguration, {
@@ -960,7 +1058,128 @@ export async function updateSharedTreeMetadata(treeId, actorId, updates = {}) {
   }
 
   sanitizedAllowed.updatedAt = serverTimestamp();
-  await updateDoc(treeRef, sanitizedAllowed);
+
+  const wasOptedIn =
+    currentData.visibility === 'public' &&
+    currentData.leaderboardOptIn === true &&
+    currentData.countersReconciled === true;
+  const nextOptIn =
+    typeof sanitizedAllowed.leaderboardOptIn === 'boolean'
+      ? sanitizedAllowed.leaderboardOptIn
+      : currentData.leaderboardOptIn === true;
+  const shouldHaveProjection =
+    nextVisibility === 'public' &&
+    nextOptIn === true &&
+    currentData.countersReconciled === true;
+
+  const mergedTreeData = {
+    ...currentData,
+    ...sanitizedAllowed,
+    visibility: nextVisibility,
+  };
+
+  const batch = writeBatch(firestoreDb);
+  batch.update(treeRef, sanitizedAllowed);
+
+  if (
+    (updates.visibility === 'private' || updates.visibility === 'public') &&
+    currentData.shareId
+  ) {
+    const shareLinkRef = doc(firestoreDb, SHARE_LINKS_COLLECTION, currentData.shareId);
+    const shareLinkSnap = await getDoc(shareLinkRef).catch(() => null);
+    if (shareLinkSnap?.exists()) {
+      batch.update(shareLinkRef, {
+        visibility: updates.visibility,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const pubRef = doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId);
+  let remainingOrnOps = [];
+
+  if (shouldHaveProjection) {
+    if (!wasOptedIn) {
+      const rawOrnsSnap = await getDocs(
+        collection(firestoreDb, TREES_COLLECTION, treeId, 'ornaments')
+      );
+      const validOrns = [];
+      rawOrnsSnap.forEach((d) => {
+        const cleanOrn = sanitizePublicOrnamentDoc(d.id, d.data());
+        if (cleanOrn) {
+          validOrns.push({
+            type: 'set',
+            ref: doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId, 'ornaments', d.id),
+            data: cleanOrn,
+          });
+        }
+      });
+      const firstChunk = validOrns.slice(0, 450);
+      remainingOrnOps = validOrns.slice(450);
+      batch.set(
+        pubRef,
+        buildPublicLeaderboardPayload(treeId, mergedTreeData, serverTimestamp(), {
+          projectionReady: remainingOrnOps.length === 0,
+        })
+      );
+      firstChunk.forEach((op) => batch.set(op.ref, op.data));
+    } else {
+      batch.set(
+        pubRef,
+        buildPublicLeaderboardPayload(treeId, mergedTreeData, serverTimestamp(), {
+          projectionReady: true,
+        })
+      );
+    }
+  } else if (wasOptedIn) {
+    batch.delete(pubRef);
+  }
+
+  await batch.commit();
+
+  if (remainingOrnOps.length > 0) {
+    await commitChunkedBatchOperations(
+      firestoreDb,
+      (db) => writeBatch(db),
+      remainingOrnOps
+    );
+    // Final transactional readiness check: abort if owner opted out or switched to private mid-sync,
+    // and refresh counters from live trees/{treeId} if concurrent mutations occurred.
+    await runTransaction(firestoreDb, async (tx) => {
+      const freshTreeSnap = await tx.get(treeRef);
+      if (!freshTreeSnap.exists()) return;
+      const freshData = freshTreeSnap.data() || {};
+      if (
+        freshData.deleting === true ||
+        freshData.visibility !== 'public' ||
+        freshData.leaderboardOptIn !== true ||
+        freshData.countersReconciled !== true
+      ) {
+        return;
+      }
+      tx.set(
+        pubRef,
+        buildPublicLeaderboardPayload(treeId, freshData, serverTimestamp(), {
+          projectionReady: true,
+        })
+      );
+    });
+  }
+
+  if (!shouldHaveProjection && wasOptedIn) {
+    const orphanedSnap = await getDocs(
+      collection(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId, 'ornaments')
+    ).catch(() => null);
+    if (orphanedSnap && !orphanedSnap.empty) {
+      const delOps = orphanedSnap.docs.map((d) => ({ type: 'delete', ref: d.ref }));
+      await commitChunkedBatchOperations(
+        firestoreDb,
+        (db) => writeBatch(db),
+        delOps
+      ).catch(() => {});
+    }
+  }
+
   return true;
 }
 
@@ -994,6 +1213,8 @@ export async function deleteSharedTreeDocument(treeId, actorId) {
     invSnap,
     shareLinkSnap,
     previewSnap,
+    pubSnap,
+    pubOrnSnap,
   ] = await Promise.all([
     getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, 'ornaments')),
     getDocs(collection(firestoreDb, TREES_COLLECTION, treeId, MEMBERS_SUBCOLLECTION)),
@@ -1005,6 +1226,8 @@ export async function deleteSharedTreeDocument(treeId, actorId) {
       ? getDoc(doc(firestoreDb, SHARE_LINKS_COLLECTION, data.shareId)).catch(() => null)
       : Promise.resolve(null),
     getDoc(doc(firestoreDb, 'treePreviews', treeId)).catch(() => null),
+    getDoc(doc(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId)).catch(() => null),
+    getDocs(collection(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION, treeId, 'ornaments')).catch(() => null),
   ]);
 
   const deleteOps = [];
@@ -1023,6 +1246,12 @@ export async function deleteSharedTreeDocument(treeId, actorId) {
   }
   if (previewSnap && previewSnap.exists()) {
     deleteOps.push({ type: 'delete', ref: previewSnap.ref });
+  }
+  if (pubOrnSnap && !pubOrnSnap.empty) {
+    pubOrnSnap.forEach((d) => deleteOps.push({ type: 'delete', ref: d.ref }));
+  }
+  if (pubSnap && pubSnap.exists()) {
+    deleteOps.push({ type: 'delete', ref: pubSnap.ref });
   }
 
   if (deleteOps.length > 0) {
@@ -1131,4 +1360,42 @@ export async function leaveSharedTree(treeId, memberUid = null) {
   });
 
   return true;
+}
+
+
+export {
+  isEligiblePublicLeaderboardTree,
+  rankLeaderboardTrees,
+  serializePublicLeaderboardTree,
+};
+
+/**
+ * Fetches eligible public leaderboard trees using bounded one-shot Firestore queries.
+ */
+export async function getPublicLeaderboardTrees({ limitCount = 12, startAfterDoc = null } = {}) {
+  if (!isFirebaseConfigured || !firestoreDb) {
+    return { trees: [], lastDoc: null, hasMore: false };
+  }
+
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limitCount) || 12)));
+  const constraints = [
+    where('projectionReady', '==', true),
+    orderBy('activeContributorCount', 'desc'),
+    orderBy('ornamentCount', 'desc'),
+    orderBy('updatedAt', 'desc'),
+    ...(startAfterDoc ? [startAfter(startAfterDoc)] : []),
+    limit(safeLimit),
+  ];
+
+  const snap = await getDocs(
+    query(collection(firestoreDb, PUBLIC_LEADERBOARD_COLLECTION), ...constraints)
+  );
+  const trees = rankLeaderboardTrees(
+    snap.docs
+      .map((d) => serializePublicLeaderboardTree(d.id, d.data()))
+      .filter(Boolean)
+  );
+  const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+  const hasMore = snap.docs.length === safeLimit;
+  return { trees, lastDoc, hasMore };
 }

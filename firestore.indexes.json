@@ -17,6 +17,16 @@
       ]
     },
     {
+      "collectionGroup": "publicLeaderboard",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "projectionReady", "order": "ASCENDING" },
+        { "fieldPath": "activeContributorCount", "order": "DESCENDING" },
+        { "fieldPath": "ornamentCount", "order": "DESCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "invitations",
       "queryScope": "COLLECTION",
       "fields": [

@@ -70,53 +70,238 @@ class PreviewErrorBoundary extends Component {
   }
 }
 
-function SharedPreviewLights({ treeHeight, maxRadius, lighting, bulbCount = 108 }) {
+function deterministicUnit(seed) {
+  const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function sampleFoliageSpiralLightPoints({
+  foliageMeshes,
+  normalizeScale,
+  offset,
+  crownY,
+  bucketCount = 128,
+}) {
+  const minLightY = 0.72;
+  const maxLightY = Math.max(minLightY + 1, crownY - 0.24);
+  const sampledVerts = [];
+  const vTmp = new THREE.Vector3();
+
+  for (const fMesh of foliageMeshes) {
+    const posAttr = fMesh.geometry?.attributes?.position;
+    if (!posAttr) continue;
+    const count = posAttr.count;
+    const stride = Math.max(1, Math.floor(count / 2400));
+    for (let i = 0; i < count; i += stride) {
+      vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(fMesh.matrixWorld);
+      const nx = vTmp.x * normalizeScale + offset[0];
+      const ny = vTmp.y * normalizeScale + offset[1];
+      const nz = vTmp.z * normalizeScale + offset[2];
+      const r = Math.hypot(nx, nz);
+      if (ny >= minLightY && ny <= maxLightY && r > 0.08) {
+        sampledVerts.push({
+          x: nx,
+          y: ny,
+          z: nz,
+          r,
+          angle: Math.atan2(nz, nx),
+        });
+      }
+    }
+  }
+
+  if (sampledVerts.length === 0) return [];
+
+  const ENV_BINS = 24;
+  const envRadiusByBin = new Float32Array(ENV_BINS).fill(0.25);
+  for (let j = 0; j < sampledVerts.length; j += 1) {
+    const sv = sampledVerts[j];
+    const bin = Math.min(
+      ENV_BINS - 1,
+      Math.max(0, Math.floor(((sv.y - minLightY) / (maxLightY - minLightY)) * ENV_BINS))
+    );
+    if (sv.r > envRadiusByBin[bin]) envRadiusByBin[bin] = sv.r;
+  }
+
+  const points = [];
+  const MIN_BULB_SPACING = 0.14;
+  const isFarEnough = (cx, cy, cz, minDist) => {
+    const minSq = minDist * minDist;
+    for (let p = 0; p < points.length; p += 1) {
+      const b = points[p];
+      const dx = cx - b[0];
+      const dy = cy - b[1];
+      const dz = cz - b[2];
+      if (dx * dx + dy * dy + dz * dz < minSq) return false;
+    }
+    return true;
+  };
+
+  let runningAngle = 0;
+  for (let i = 0; i < bucketCount; i += 1) {
+    const frac = i / Math.max(1, bucketCount - 1);
+    const tTopToBottom = Math.sqrt(frac);
+    const targetY = THREE.MathUtils.lerp(maxLightY, minLightY, tTopToBottom);
+    const bin = Math.min(
+      ENV_BINS - 1,
+      Math.max(0, Math.floor(((targetY - minLightY) / (maxLightY - minLightY)) * ENV_BINS))
+    );
+    const localEnvR = envRadiusByBin[bin] * 0.85;
+    if (i > 0) {
+      runningAngle += 0.34 / Math.max(0.24, localEnvR);
+    }
+    const wrapped = runningAngle % (Math.PI * 2);
+    const targetAngle = wrapped > Math.PI ? wrapped - Math.PI * 2 : wrapped;
+
+    const findBestFoliagePoint = (maxDa, minSpacing) => {
+      let best = null;
+      let bestScore = Infinity;
+      const yWindow = 0.28;
+
+      for (let j = 0; j < sampledVerts.length; j += 1) {
+        const sv = sampledVerts[j];
+        const dy = Math.abs(sv.y - targetY);
+        if (dy > yWindow) continue;
+        let da = Math.abs(sv.angle - targetAngle);
+        if (da > Math.PI) da = Math.PI * 2 - da;
+        if (da > maxDa) continue;
+
+        const len = Math.max(0.001, sv.r);
+        const cx = sv.x + (sv.x / len) * 0.022;
+        const cz = sv.z + (sv.z / len) * 0.022;
+        if (!isFarEnough(cx, sv.y, cz, minSpacing)) continue;
+
+        const score = dy * 2.4 + da * 1.8 - sv.r * 0.35;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { x: cx, y: sv.y, z: cz };
+        }
+      }
+      return best;
+    };
+
+    const chosen =
+      findBestFoliagePoint(0.45, MIN_BULB_SPACING) ||
+      findBestFoliagePoint(0.95, MIN_BULB_SPACING * 0.8) ||
+      findBestFoliagePoint(1.5, MIN_BULB_SPACING * 0.72);
+
+    if (chosen) {
+      points.push([chosen.x, chosen.y, chosen.z]);
+    }
+  }
+
+  return points;
+}
+
+function SharedPreviewLights({
+  treeHeight,
+  maxRadius,
+  lighting,
+  lightPoints = null,
+  widthScale = 1,
+  bulbCount = 108,
+}) {
   const meshRef = useRef(null);
-  const bulbGeo = useMemo(() => new THREE.SphereGeometry(0.044, 6, 6), []);
+  const haloRef = useRef(null);
+  const bulbGeo = useMemo(() => new THREE.SphereGeometry(0.042, 8, 8), []);
 
   useEffect(() => () => bulbGeo.dispose(), [bulbGeo]);
 
+  const activeCount =
+    Array.isArray(lightPoints) && lightPoints.length > 0
+      ? Math.min(bulbCount, lightPoints.length)
+      : bulbCount;
+
   useEffect(() => {
     const mesh = meshRef.current;
+    const halo = haloRef.current;
     if (!mesh || !lighting?.enabled) return;
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
+    const haloColor = new THREE.Color();
     const palette =
       lighting.colors?.length > 0
         ? lighting.colors
-        : [lighting.color || '#FFF3D6'];
-    const minY = 0.68;
+        : [lighting.color || '#FFD36A'];
+    const minY = 0.72;
     const maxY = Math.max(minY + 1, treeHeight - 0.24);
+    const invW = 1 / Math.max(widthScale, 0.5);
+    const brightnessFactor = THREE.MathUtils.clamp(
+      lighting.brightness ?? 1.08,
+      0.75,
+      1.25
+    );
 
-    for (let i = 0; i < bulbCount; i += 1) {
-      const t = i / Math.max(1, bulbCount - 1);
-      const y = THREE.MathUtils.lerp(minY, maxY, Math.pow(t, 0.92));
-      const angle = i * 2.3999632;
-      const r = Math.max(0.14, Math.pow(1 - t, 0.82) * maxRadius * 0.95);
+    for (let i = 0; i < activeCount; i += 1) {
+      const bulbScale = 0.88 + deterministicUnit(i + 307) * 0.26;
+      if (Array.isArray(lightPoints) && lightPoints[i]) {
+        const [px, py, pz] = lightPoints[i];
+        dummy.position.set(px, py, pz);
+      } else {
+        const t = i / Math.max(1, activeCount - 1);
+        const y = THREE.MathUtils.lerp(maxY, minY, Math.sqrt(t));
+        const angle = t * Math.PI * 2 * 9.5 + (deterministicUnit(i + 101) - 0.5) * 0.2;
+        const r = Math.max(0.14, Math.pow(1 - t, 0.85) * maxRadius * 0.92);
+        dummy.position.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
+      }
 
-      dummy.position.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
-      dummy.scale.setScalar(1);
+      dummy.scale.set(bulbScale * invW, bulbScale, bulbScale * invW);
       dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
 
-      color.set(palette[i % palette.length]);
+      if (halo) {
+        dummy.scale.set(
+          bulbScale * 1.85 * invW,
+          bulbScale * 1.85,
+          bulbScale * 1.85 * invW
+        );
+        dummy.updateMatrix();
+        halo.setMatrixAt(i, dummy.matrix);
+      }
+
+      const hex = palette[i % palette.length];
+      color.set(hex).multiplyScalar(brightnessFactor);
       mesh.setColorAt(i, color);
+
+      if (halo) {
+        haloColor.set(hex);
+        halo.setColorAt(i, haloColor);
+      }
     }
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }, [treeHeight, maxRadius, lighting, bulbCount]);
+    if (halo) {
+      halo.instanceMatrix.needsUpdate = true;
+      if (halo.instanceColor) halo.instanceColor.needsUpdate = true;
+    }
+  }, [treeHeight, maxRadius, lighting, lightPoints, widthScale, activeCount]);
 
   if (!lighting?.enabled) return null;
 
   return (
-    <instancedMesh ref={meshRef} args={[bulbGeo, undefined, bulbCount]}>
-      <meshStandardMaterial
-        color="#ffffff"
-        emissive="#ffffff"
-        emissiveIntensity={lighting.brightness ?? 1.5}
-        toneMapped={false}
-      />
-    </instancedMesh>
+    <group name="shared-preview-lights">
+      <instancedMesh
+        key={`bulbs-${activeCount}`}
+        ref={meshRef}
+        args={[bulbGeo, undefined, activeCount]}
+      >
+        <meshBasicMaterial color="#ffffff" toneMapped={false} />
+      </instancedMesh>
+      <instancedMesh
+        key={`halos-${activeCount}`}
+        ref={haloRef}
+        args={[bulbGeo, undefined, activeCount]}
+      >
+        <meshBasicMaterial
+          color="#ffffff"
+          transparent
+          opacity={0.22}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </instancedMesh>
+    </group>
   );
 }
 
@@ -348,6 +533,7 @@ function SharedTreeScene({
     const trunkMaterials = [];
     const materialCloneCache = new Map();
     const trunkMeshes = [];
+    const foliageMeshes = [];
 
     cloned.traverse((obj) => {
       if (!obj.isMesh) return;
@@ -382,6 +568,8 @@ function SharedTreeScene({
         nextMats.some((m) => m?.name === 'Trunk_AR' || m?.name === 'Material')
       ) {
         trunkMeshes.push(obj);
+      } else {
+        foliageMeshes.push(obj);
       }
     });
 
@@ -415,6 +603,13 @@ function SharedTreeScene({
       Math.max(size.x, size.z) * 0.5 * normalizeScale * 0.54,
       1.38
     );
+    const fairyLightPoints = sampleFoliageSpiralLightPoints({
+      foliageMeshes,
+      normalizeScale,
+      offset,
+      crownY,
+      bucketCount: 128,
+    });
 
     return {
       cloned,
@@ -426,6 +621,7 @@ function SharedTreeScene({
       offset,
       crownY,
       maxRadius,
+      fairyLightPoints,
     };
   }, [scene]);
 
@@ -503,6 +699,8 @@ function SharedTreeScene({
         treeHeight={prepared.crownY}
         maxRadius={prepared.maxRadius}
         lighting={lighting}
+        lightPoints={prepared.fairyLightPoints}
+        widthScale={w}
         bulbCount={bulbCount}
       />
       <SharedPreviewDecorations decorations={decorations} />
@@ -638,13 +836,22 @@ export default function SharedTreeCardPreview({
           )}
 
           {lighting?.enabled && (
-            <pointLight
-              position={[0, 2.1, 1.8]}
-              intensity={0.55}
-              color={lighting.pointColor || lighting.color || '#ffd280'}
-              distance={6}
-              decay={2}
-            />
+            <>
+              <pointLight
+                position={[0, 2.05, 1.85]}
+                intensity={0.55}
+                color={lighting.pointColor || lighting.color || '#FFD36A'}
+                distance={6}
+                decay={2}
+              />
+              <pointLight
+                position={[-1.2, 2.75, -1.1]}
+                intensity={0.3}
+                color={lighting.pointColor || lighting.color || '#FFD36A'}
+                distance={5.5}
+                decay={2}
+              />
+            </>
           )}
         </Canvas>
       )}

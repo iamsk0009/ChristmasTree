@@ -58,6 +58,18 @@ export const toggleCloudTreeVisibility = createAsyncThunk(
   }
 );
 
+export const toggleCloudLeaderboardOptIn = createAsyncThunk(
+  'savedTrees/toggleCloudLeaderboardOptIn',
+  async ({ id, actorId, nextOptIn }, { rejectWithValue }) => {
+    try {
+      await updateSharedTreeMetadata(id, actorId, { leaderboardOptIn: Boolean(nextOptIn) });
+      return { id, leaderboardOptIn: Boolean(nextOptIn) };
+    } catch (err) {
+      return rejectWithValue(err.message || 'Could not update leaderboard participation.');
+    }
+  }
+);
+
 export const renameCloudSharedTree = createAsyncThunk(
   'savedTrees/renameCloudSharedTree',
   async ({ id, groupName, actorId }, { rejectWithValue }) => {
@@ -1166,6 +1178,16 @@ const savedTreesSlice = createSlice({
         if (tree) {
           tree.visibility = visibility;
           tree.published = visibility === 'public';
+          if (visibility === 'private') {
+            tree.leaderboardOptIn = false;
+          }
+        }
+      })
+      .addCase(toggleCloudLeaderboardOptIn.fulfilled, (state, action) => {
+        const { id, leaderboardOptIn } = action.payload || {};
+        const tree = state.trees.find((t) => t.id === id);
+        if (tree) {
+          tree.leaderboardOptIn = Boolean(leaderboardOptIn);
         }
       })
       .addCase(renameCloudSharedTree.fulfilled, (state, action) => {

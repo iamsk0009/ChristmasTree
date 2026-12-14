@@ -33,6 +33,7 @@ import {
   getSharedPreviewKey,
 } from '../../services/sharePreviewService';
 import TreePreviewImage from './TreePreviewImage';
+import LeaderboardOptInToggle from './LeaderboardOptInToggle';
 import {
   buildInvitationMailtoUrl,
   buildInvitationUrl,
@@ -520,6 +521,13 @@ export default function ShareTreePanel({
                     )}
                   </div>
                 </div>
+
+                {/* Owner Public Leaderboard Opt-In */}
+                <LeaderboardOptInToggle
+                  tree={sharedTree}
+                  currentUserId={currentUserId}
+                  useCloudShared={useCloudShared}
+                />
 
                 {/* Group Members */}
                 <div className="rounded-2xl border border-[#F7F3E9]/10 bg-[#061812]/80 p-4">

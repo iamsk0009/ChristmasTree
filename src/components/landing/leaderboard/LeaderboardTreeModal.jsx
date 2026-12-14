@@ -1,12 +1,21 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Sparkles, Users, X } from 'lucide-react';
+import { ArrowRight, Loader2, Sparkles, Users, X } from 'lucide-react';
+import {
+  getCachedPublicOrnaments,
+  loadPublicOrnamentsCached,
+  sanitizePublicDecorations,
+} from './publicOrnamentCache';
 
 const SharedTreeCardPreview = lazy(() =>
   import('../../shared/SharedTreeCardPreview')
 );
 
 export default function LeaderboardTreeModal({ group, rank, onClose }) {
+  const [decorations, setDecorations] = useState([]);
+  const [isLoadingOrnaments, setIsLoadingOrnaments] = useState(false);
+  const [ornamentError, setOrnamentError] = useState(null);
+
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -22,9 +31,62 @@ export default function LeaderboardTreeModal({ group, rank, onClose }) {
     };
   }, [onClose]);
 
+  useEffect(() => {
+    if (!group) return undefined;
+    const treeId = group.id || group.sharedTreeId;
+    const presetDecorations = sanitizePublicDecorations(group.decorations);
+
+    if (presetDecorations.length > 0) {
+      setDecorations(presetDecorations);
+      setIsLoadingOrnaments(false);
+      setOrnamentError(null);
+      return undefined;
+    }
+
+    if (group.isDemo || !treeId || group.ornamentCount === 0) {
+      setDecorations([]);
+      setIsLoadingOrnaments(false);
+      setOrnamentError(null);
+      return undefined;
+    }
+
+    const cached = getCachedPublicOrnaments(treeId);
+    if (cached) {
+      setDecorations(cached);
+      setIsLoadingOrnaments(false);
+      setOrnamentError(null);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setIsLoadingOrnaments(true);
+    setOrnamentError(null);
+
+    loadPublicOrnamentsCached(treeId, { limitCount: 500 })
+      .then((safeItems) => {
+        if (cancelled) return;
+        setDecorations(safeItems);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setOrnamentError('Some decorations could not be loaded.');
+        setDecorations([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingOrnaments(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [group]);
+
   if (!group) return null;
 
   const targetShareId = group.shareId || group.id;
+  const activeContributors =
+    group.activeContributorCount ?? group.uniqueContributorCount ?? 0;
+  const totalDecorations = group.ornamentCount ?? group.contributionCount ?? 0;
 
   return (
     <div
@@ -45,21 +107,28 @@ export default function LeaderboardTreeModal({ group, rank, onClose }) {
               {rank}
             </span>
             <div>
-              <h3
-                id="tree-modal-title"
-                className="font-editorial text-2xl font-semibold text-[#F7F3E9]"
-              >
-                {group.groupName}
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3
+                  id="tree-modal-title"
+                  className="font-editorial text-2xl font-semibold text-[#F7F3E9]"
+                >
+                  {group.groupName}
+                </h3>
+                {group.isDemo && (
+                  <span className="rounded-full border border-[#D6AD43]/45 bg-[#D6AD43]/15 px-2.5 py-0.5 text-[10px] font-semibold tracking-[0.14em] uppercase text-[#F5D78E]">
+                    Demo · Example — Not a Real Ranking
+                  </span>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[#8BA399]">
                 <span className="flex items-center gap-1 text-[#F7F3E9]/85">
                   <Users className="h-3 w-3 text-[#D6AD43]" />
-                  {group.uniqueContributorCount} Friends Contributed
+                  {activeContributors} Friends Contributed
                 </span>
                 <span>·</span>
                 <span className="flex items-center gap-1">
                   <Sparkles className="h-3 w-3 text-[#D6AD43]/75" />
-                  {group.contributionCount} Decorations Added
+                  {totalDecorations} Decorations Added
                 </span>
               </div>
             </div>
@@ -79,19 +148,34 @@ export default function LeaderboardTreeModal({ group, rank, onClose }) {
         <div className="relative w-full">
           <Suspense
             fallback={
-              <div className="h-[380px] w-full bg-[#031012] sm:h-[440px]" />
+              <div className="flex h-[380px] w-full items-center justify-center bg-[#031012] sm:h-[440px]">
+                <Loader2 className="h-6 w-6 animate-spin text-[#D6AD43]" />
+              </div>
             }
           >
             <SharedTreeCardPreview
               treeConfiguration={group.treeConfiguration}
-              decorations={group.decorations}
-              wishDecorations={group.wishDecorations}
+              decorations={decorations}
+              wishDecorations={[]}
               topper={group.topper}
               lighting={group.lighting}
               heightClassName="h-[380px] sm:h-[440px]"
               enableOrbitControls
             />
           </Suspense>
+
+          {isLoadingOrnaments && (
+            <div className="pointer-events-none absolute right-3 top-3 inline-flex items-center gap-1.5 rounded-full border border-[#D6AD43]/35 bg-[#041815]/85 px-3 py-1 text-[10.5px] text-[#F5D78E] backdrop-blur-md">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              Loading decorations...
+            </div>
+          )}
+
+          {ornamentError && (
+            <div className="pointer-events-none absolute left-3 top-3 rounded-full border border-rose-400/35 bg-rose-950/80 px-3 py-1 text-[10.5px] text-rose-200 backdrop-blur-md">
+              {ornamentError}
+            </div>
+          )}
 
           <span className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-white/10 bg-black/45 px-3 py-1 text-[10px] tracking-widest uppercase text-white/55 backdrop-blur-sm">
             Drag to rotate · Scroll to zoom
@@ -102,15 +186,26 @@ export default function LeaderboardTreeModal({ group, rank, onClose }) {
           <span className="text-[11px] text-[#8BA399]">
             Theme: <strong className="text-[#F5D78E]">{group.themeLabel || 'Classic'}</strong>
           </span>
-          {targetShareId && (
+          {group.isDemo ? (
             <Link
-              to={`/tree/${targetShareId}`}
+              to="/create"
               onClick={onClose}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#D6AD43] px-4 py-1.5 text-xs font-semibold text-[#061812] hover:brightness-105"
             >
-              <span>Open Group Tree</span>
+              <span>Create Your Own Group</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
+          ) : (
+            targetShareId && (
+              <Link
+                to={`/tree/${targetShareId}`}
+                onClick={onClose}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#D6AD43] px-4 py-1.5 text-xs font-semibold text-[#061812] hover:brightness-105"
+              >
+                <span>Open Group Tree</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            )
           )}
         </div>
       </div>

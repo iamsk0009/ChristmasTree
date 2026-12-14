@@ -99,8 +99,85 @@ service cloud.firestore {
 
     // Trees collection
     match /trees/{treeId} {
-      allow read: if resource.data.visibility == 'public'
-        || isTreeMember(resource.data);
+      function isValidTreeLightingOrTopperUpdate(resData, prevData) {
+        let changed = resData.diff(prevData).affectedKeys();
+        return (
+          !changed.hasAny(['lighting']) || (
+            existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/lights)
+            && (
+              !(prevData.get('lighting', null) is map && prevData.get('lighting', {}).get('enabled', false) == true)
+              || prevData.get('lighting', {}).get('contributorId', '') == uid()
+              || isTreeOwner(prevData)
+            )
+          )
+        ) && (
+          !changed.hasAny(['topper']) || (
+            existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/topper)
+            && (
+              !(prevData.get('topper', null) is map
+                && prevData.get('topper', {}).get('type', '') is string
+                && prevData.get('topper', {}).get('type', '') != 'none'
+                && prevData.get('topper', {}).get('type', '') != '')
+              || prevData.get('topper', {}).get('contributorId', '') == uid()
+              || isTreeOwner(prevData)
+            )
+          )
+        );
+      }
+
+      function isValidTreeContributionAdd(resData, prevData) {
+        let ornPath = /databases/$(database)/documents/trees/$(treeId)/ornaments/$(resData.lastMutationOrnamentId);
+        let contribPath = /databases/$(database)/documents/trees/$(treeId)/contributions/$(uid());
+        let prevActive = exists(contribPath) ? get(contribPath).data.get('activeDecorationCount', 0) : 0;
+        let prevContribs = prevData.get('activeContributorCount', 0);
+        return resData.lastMutationOp == 'add'
+          && resData.lastMutationUid == uid()
+          && !exists(ornPath)
+          && existsAfter(ornPath)
+          && getAfter(ornPath).data.contributorId == uid()
+          && resData.ornamentCount == prevData.get('ornamentCount', 0) + 1
+          && getAfter(contribPath).data.activeDecorationCount == prevActive + 1
+          && (
+            (prevActive == 0 && resData.activeContributorCount == prevContribs + 1)
+            || (prevActive >= 1 && resData.activeContributorCount == prevContribs)
+          );
+      }
+
+      function isValidTreeContributionDelete(resData, prevData) {
+        let ornPath = /databases/$(database)/documents/trees/$(treeId)/ornaments/$(resData.lastMutationOrnamentId);
+        let ornContributor = get(ornPath).data.get('contributorId', null);
+        let targetUid = resData.lastMutationUid;
+        let contribPath = /databases/$(database)/documents/trees/$(treeId)/contributions/$(targetUid);
+        let prevActive = get(contribPath).data.get('activeDecorationCount', 0);
+        let prevContribs = prevData.get('activeContributorCount', 0);
+        return resData.lastMutationOp == 'delete'
+          && exists(ornPath)
+          && !existsAfter(ornPath)
+          && resData.ornamentCount >= 0
+          && resData.ornamentCount == prevData.get('ornamentCount', 0) - 1
+          && (
+            (
+              ornContributor is string && ornContributor != ''
+              && targetUid == ornContributor
+              && (targetUid == uid() || isTreeOwner(prevData))
+              && exists(contribPath)
+              && prevActive >= 1
+              && getAfter(contribPath).data.activeDecorationCount == prevActive - 1
+              && (
+                (prevActive == 1 && resData.activeContributorCount == (prevContribs > 0 ? prevContribs - 1 : 0))
+                || (prevActive > 1 && resData.activeContributorCount == prevContribs)
+              )
+            )
+            || (
+              !(ornContributor is string && ornContributor != '')
+              && isTreeOwner(prevData)
+              && targetUid == null
+              && resData.activeContributorCount == prevContribs
+            )
+          );
+      }
+
+      allow read: if isTreeMember(resource.data);
 
       allow create: if isVerifiedUser()
         && request.resource.data.ownerId == uid()
@@ -111,15 +188,17 @@ service cloud.firestore {
         && request.resource.data.contributorIds is list
         && request.resource.data.contributorIds.size() == 0
         && request.resource.data.usedContributionUserIds is list
-        && request.resource.data.usedContributionUserIds.size() == 0;
+        && request.resource.data.usedContributionUserIds.size() == 0
+        && request.resource.data.get('activeContributorCount', 0) is int
+        && request.resource.data.get('activeContributorCount', 0) == 0
+        && request.resource.data.get('countersReconciled', false) is bool
+        && request.resource.data.get('leaderboardOptIn', false) is bool
+        && request.resource.data.get('leaderboardOptIn', false) == false;
 
-      // Owner can update metadata or remove non-owner members.
-      // Non-owner members can leave (remove only their own UID).
-      // Verified invitees/share-link holders can join (add only their own UID with valid proof).
-      // Verified members can update contribution counters only when paired with contributions/{uid}.
       allow update: if isVerifiedUser()
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.isShared == resource.data.isShared
+        && request.resource.data.get('countersReconciled', false) == resource.data.get('countersReconciled', false)
         && request.resource.data.visibility in ['private', 'public']
         && (
           (
@@ -134,84 +213,93 @@ service cloud.firestore {
             && (
               (
                 isTreeOwner(resource.data)
-            && request.resource.data.contributorIds == resource.data.contributorIds
-            && request.resource.data.usedContributionUserIds == resource.data.usedContributionUserIds
-            && resource.data.ownerId in request.resource.data.memberIds
-            && resource.data.memberIds.hasAll(request.resource.data.memberIds)
-            && (
-              resource.data.isShared != true
-              || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lighting', 'topper'])
-            )
-          )
-          || (
-            resource.data.isShared == true
-            && uid() != resource.data.ownerId
-            && uid() in resource.data.memberIds
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'members', 'updatedAt'])
-            && resource.data.memberIds.hasAll(request.resource.data.memberIds)
-            && resource.data.memberIds.size() == request.resource.data.memberIds.size() + 1
-            && !(uid() in request.resource.data.memberIds)
-            && !existsAfter(/databases/$(database)/documents/trees/$(treeId)/members/$(uid()))
-          )
-          || (
-            resource.data.isShared == true
-            && !(uid() in resource.data.memberIds)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'lastJoinProof', 'updatedAt'])
-            && request.resource.data.memberIds.hasAll(resource.data.memberIds)
-            && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
-            && uid() in request.resource.data.memberIds
-            && existsAfter(/databases/$(database)/documents/trees/$(treeId)/members/$(uid()))
-            && (
-              isValidInviteJoin(treeId, request.resource.data.lastJoinProof)
-              || isValidShareLinkJoin(treeId, request.resource.data.lastJoinProof)
-            )
-          )
-          || (
-            resource.data.isShared == true
-            && isTreeMember(resource.data)
-            && !isContributionCompleted(treeId, uid())
-            && request.resource.data.memberIds == resource.data.memberIds
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'usedContributionUserIds',
-              'contributorIds',
-              'ornamentCount',
-              'lighting',
-              'topper',
-              'updatedAt'
-            ])
-            && request.resource.data.get('ornamentCount', 0) >= 0
-            && (
-              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lighting'])
-              || (
-                existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/lights)
+                && request.resource.data.contributorIds == resource.data.contributorIds
+                && request.resource.data.usedContributionUserIds == resource.data.usedContributionUserIds
+                && request.resource.data.get('ornamentCount', 0) == resource.data.get('ornamentCount', 0)
+                && request.resource.data.get('activeContributorCount', 0) == resource.data.get('activeContributorCount', 0)
+                && request.resource.data.get('leaderboardOptIn', false) is bool
                 && (
-                  !(
-                    resource.data.get('lighting', null) is map
-                    && resource.data.get('lighting', {}).get('enabled', false) == true
+                  request.resource.data.get('leaderboardOptIn', false) == false
+                  || (
+                    request.resource.data.visibility == 'public'
+                    && resource.data.get('countersReconciled', false) == true
                   )
-                  || resource.data.get('lighting', {}).get('contributorId', '') == uid()
+                )
+                && resource.data.ownerId in request.resource.data.memberIds
+                && resource.data.memberIds.hasAll(request.resource.data.memberIds)
+                && (
+                  resource.data.isShared != true
+                  || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lighting', 'topper'])
                 )
               )
-            )
-            && (
-              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['topper'])
               || (
-                existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/topper)
-                && (
-                  !(
-                    resource.data.get('topper', null) is map
-                    && resource.data.get('topper', {}).get('type', '') is string
-                    && resource.data.get('topper', {}).get('type', '') != 'none'
-                    && resource.data.get('topper', {}).get('type', '') != ''
-                  )
-                  || resource.data.get('topper', {}).get('contributorId', '') == uid()
-                )
+                resource.data.isShared == true
+                && isValidSharedTreeMemberOrJoinUpdate(request.resource.data, resource.data)
               )
-            )
-          )
             )
           )
         );
+
+      function isValidSharedTreeMemberOrJoinUpdate(resData, prevData) {
+        let changed = resData.diff(prevData).affectedKeys();
+        return (
+          uid() != prevData.ownerId
+          && uid() in prevData.memberIds
+          && changed.hasOnly(['memberIds', 'members', 'updatedAt'])
+          && prevData.memberIds.hasAll(resData.memberIds)
+          && prevData.memberIds.size() == resData.memberIds.size() + 1
+          && !(uid() in resData.memberIds)
+          && !existsAfter(/databases/$(database)/documents/trees/$(treeId)/members/$(uid()))
+        ) || (
+          !(uid() in prevData.memberIds)
+          && changed.hasOnly(['memberIds', 'lastJoinProof', 'updatedAt'])
+          && resData.memberIds.hasAll(prevData.memberIds)
+          && resData.memberIds.size() == prevData.memberIds.size() + 1
+          && uid() in resData.memberIds
+          && 'lastJoinProof' in resData
+          && existsAfter(/databases/$(database)/documents/trees/$(treeId)/members/$(uid()))
+          && (
+            isValidInviteJoin(treeId, resData.lastJoinProof)
+            || isValidShareLinkJoin(treeId, resData.lastJoinProof)
+          )
+        ) || (
+          isTreeMember(prevData)
+          && !isContributionCompleted(treeId, uid())
+          && resData.memberIds == prevData.memberIds
+          && (
+            (
+              changed.hasOnly(['lighting', 'topper', 'updatedAt'])
+              && changed.hasAny(['lighting', 'topper'])
+              && resData.get('ornamentCount', 0) == prevData.get('ornamentCount', 0)
+              && resData.get('activeContributorCount', 0) == prevData.get('activeContributorCount', 0)
+            )
+            || (
+              changed.hasOnly([
+                'usedContributionUserIds',
+                'contributorIds',
+                'ornamentCount',
+                'activeContributorCount',
+                'lastMutationOp',
+                'lastMutationOrnamentId',
+                'lastMutationUid',
+                'lighting',
+                'topper',
+                'updatedAt'
+              ])
+              && resData.lastMutationOrnamentId is string
+              && resData.lastMutationOrnamentId.size() > 0
+              && (
+                (resData.lastMutationOp == 'add' && isValidTreeContributionAdd(resData, prevData))
+                || (resData.lastMutationOp == 'delete' && isValidTreeContributionDelete(resData, prevData))
+              )
+            )
+          )
+          && (
+            !changed.hasAny(['lighting', 'topper'])
+            || isValidTreeLightingOrTopperUpdate(resData, prevData)
+          )
+        );
+      }
 
       allow delete: if isVerifiedUser() && isTreeOwner(resource.data);
 
@@ -254,8 +342,7 @@ service cloud.firestore {
       // Contributions subcollection (Spark authoritative completion & lock):
       // Deterministic ID = uid; status is 'editing' until explicit one-way 'completed' lock.
       match /contributions/{participantId} {
-        allow read: if getTree(treeId).visibility == 'public'
-          || isTreeMember(getTree(treeId));
+        allow read: if isTreeMember(getTree(treeId));
 
         allow create: if isVerifiedUser()
           && !isTreeDeleting(getTree(treeId))
@@ -267,6 +354,18 @@ service cloud.firestore {
           && request.resource.data.treeId == treeId
           && request.resource.data.status in ['editing', 'completed']
           && request.resource.data.createdAt == request.time
+          && request.resource.data.get('activeDecorationCount', 0) is int
+          && (
+            (
+              request.resource.data.get('activeDecorationCount', 0) == 0
+              && request.resource.data.status == 'completed'
+            )
+            || (
+              request.resource.data.activeDecorationCount == 1
+              && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationOp == 'add'
+              && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationUid == participantId
+            )
+          )
           && (
             request.resource.data.status != 'completed'
             || request.resource.data.completedAt == request.time
@@ -274,17 +373,45 @@ service cloud.firestore {
 
         allow update: if isVerifiedUser()
           && isTreeMember(getTree(treeId))
-          && participantId == uid()
-          && resource.data.participantId == uid()
-          && resource.data.status != 'completed'
-          && request.resource.data.participantId == resource.data.participantId
-          && request.resource.data.contributionId == resource.data.contributionId
-          && request.resource.data.treeId == resource.data.treeId
-          && request.resource.data.createdAt == resource.data.createdAt
-          && request.resource.data.status in ['editing', 'completed']
           && (
-            request.resource.data.status != 'completed'
-            || request.resource.data.completedAt == request.time
+            (
+              participantId == uid()
+              && resource.data.participantId == uid()
+              && resource.data.status != 'completed'
+              && request.resource.data.participantId == resource.data.participantId
+              && request.resource.data.contributionId == resource.data.contributionId
+              && request.resource.data.treeId == resource.data.treeId
+              && request.resource.data.createdAt == resource.data.createdAt
+              && request.resource.data.status in ['editing', 'completed']
+              && request.resource.data.get('activeDecorationCount', 0) is int
+              && request.resource.data.get('activeDecorationCount', 0) >= 0
+              && (
+                request.resource.data.get('activeDecorationCount', 0) == resource.data.get('activeDecorationCount', 0)
+                || (
+                  request.resource.data.get('activeDecorationCount', 0) == resource.data.get('activeDecorationCount', 0) + 1
+                  && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationOp == 'add'
+                  && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationUid == participantId
+                )
+                || (
+                  request.resource.data.get('activeDecorationCount', 0) == resource.data.get('activeDecorationCount', 0) - 1
+                  && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationOp == 'delete'
+                  && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationUid == participantId
+                )
+              )
+              && (
+                request.resource.data.status != 'completed'
+                || request.resource.data.completedAt == request.time
+              )
+            )
+            || (
+              isTreeOwner(getTree(treeId))
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeDecorationCount', 'updatedAt'])
+              && request.resource.data.activeDecorationCount is int
+              && request.resource.data.activeDecorationCount >= 0
+              && request.resource.data.activeDecorationCount == resource.data.get('activeDecorationCount', 0) - 1
+              && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationOp == 'delete'
+              && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationUid == participantId
+            )
           );
 
         allow delete: if isVerifiedUser()
@@ -294,8 +421,7 @@ service cloud.firestore {
 
       // TypeCounts subcollection: enforces max 5 active ornaments per catalog type (1 for lights/topper).
       match /typeCounts/{catalogId} {
-        allow read: if getTree(treeId).visibility == 'public'
-          || isTreeMember(getTree(treeId));
+        allow read: if isTreeMember(getTree(treeId));
 
         allow create: if isVerifiedUser() && (
           (
@@ -340,8 +466,7 @@ service cloud.firestore {
       // Personal trees allow owner CRUD; shared trees allow editable CRUD within
       // owner catalog limits until contributions/{uid}.status == 'completed'.
       match /ornaments/{ornamentId} {
-        allow read: if getTree(treeId).visibility == 'public'
-          || isTreeMember(getTree(treeId));
+        allow read: if isTreeMember(getTree(treeId));
 
         allow create: if isVerifiedUser() && (
           (
@@ -361,6 +486,9 @@ service cloud.firestore {
             && getTree(treeId).isShared == true
             && request.resource.data.contributorId == uid()
             && request.resource.data.contributionId == uid()
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationOp == 'add'
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationOrnamentId == ornamentId
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationUid == uid()
             && existsAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId))
             && getAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId)).data.catalogId == request.resource.data.catalogId
             && getAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(request.resource.data.catalogId)).data.count <= maxTypeLimit(request.resource.data.catalogId)
@@ -416,7 +544,13 @@ service cloud.firestore {
             getTree(treeId).isShared == true
             && isTreeMember(getTree(treeId))
             && !isContributionCompleted(treeId, uid())
-            && resource.data.get('contributorId', '') == uid()
+            && (
+              resource.data.get('contributorId', '') == uid()
+              || isTreeOwner(getTree(treeId))
+            )
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationOp == 'delete'
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationOrnamentId == ornamentId
+            && getAfter(/databases/$(database)/documents/trees/$(treeId)).data.lastMutationUid == resource.data.get('contributorId', null)
             && exists(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(resource.data.catalogId))
             && getAfter(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(resource.data.catalogId)).data.count == get(/databases/$(database)/documents/trees/$(treeId)/typeCounts/$(resource.data.catalogId)).data.count - 1
           )
@@ -552,9 +686,10 @@ service cloud.firestore {
     }
 
     // ShareLinks collection:
-    // Non-listable lookup documents for /join/:shareId minimal previews.
+    // Non-listable lookup documents for /join/:shareId and public /tree/:shareId minimal previews.
     match /shareLinks/{shareId} {
-      allow get: if isVerifiedUser();
+      allow get: if isVerifiedUser()
+        || resource.data.get('visibility', 'private') == 'public';
       allow list: if false;
       allow create: if isVerifiedUser()
         && request.resource.data.ownerId == uid()
@@ -719,6 +854,206 @@ service cloud.firestore {
         )
         || resource.data.ownerId == uid()
       );
+    }
+
+    // Public Leaderboard Projection:
+    // Strictly whitelisted public discovery & 3D preview projection.
+    // Raw trees/{treeId} and raw ornaments remain member-only.
+    match /publicLeaderboard/{treeId} {
+      function isValidPublicTreeConfigMap(cfg) {
+        return cfg is map
+          && cfg.keys().hasOnly([
+            'type',
+            'styleId',
+            'color',
+            'colorModified',
+            'trunkColor',
+            'trunkColorModified',
+            'scale',
+            'widthScale',
+            'frostAmount',
+            'branchDensity',
+            'showTrunk',
+            'rotationY'
+          ]);
+      }
+
+      function isValidPublicLightingMap(l) {
+        return l == null || (
+          l is map
+          && l.keys().hasOnly([
+            'enabled',
+            'style',
+            'colors',
+            'color',
+            'customColor',
+            'useCustomColor',
+            'brightness',
+            'glowIntensity',
+            'density',
+            'pointColor'
+          ])
+        );
+      }
+
+      function isValidPublicTopperMap(t) {
+        return t == null || (
+          t is map
+          && t.keys().hasOnly([
+            'type',
+            'color',
+            'colorModified',
+            'scale',
+            'rotationY',
+            'glowIntensity'
+          ])
+        );
+      }
+
+      function isValidPublicLeaderboardProjection() {
+        let afterTree = getAfter(/databases/$(database)/documents/trees/$(treeId)).data;
+        let data = request.resource.data;
+        return existsAfter(/databases/$(database)/documents/trees/$(treeId))
+          && afterTree.isShared == true
+          && afterTree.visibility == 'public'
+          && afterTree.leaderboardOptIn == true
+          && afterTree.countersReconciled == true
+          && afterTree.get('deleting', false) == false
+          && data.keys().hasOnly([
+            'treeId',
+            'shareId',
+            'groupName',
+            'treeName',
+            'ownerName',
+            'themeId',
+            'themeLabel',
+            'treeType',
+            'treeConfiguration',
+            'lighting',
+            'topper',
+            'previewVersion',
+            'activeContributorCount',
+            'ornamentCount',
+            'projectionReady',
+            'updatedAt'
+          ])
+          && data.treeId == treeId
+          && data.shareId == afterTree.get('shareId', treeId)
+          && data.groupName == afterTree.get('groupName', 'Shared Christmas Tree')
+          && data.treeName == afterTree.get('treeName', 'Shared Christmas Tree')
+          && data.ownerName == afterTree.get('ownerName', 'Host')
+          && data.ownerName is string
+          && data.ownerName.size() <= 60
+          && !data.ownerName.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+          && data.themeId == afterTree.get('themeId', 'classic-red')
+          && data.themeLabel == afterTree.get('themeLabel', 'Classic Red & Gold')
+          && data.previewVersion == afterTree.get('previewVersion', 0)
+          && data.activeContributorCount == afterTree.get('activeContributorCount', 0)
+          && data.ornamentCount == afterTree.get('ornamentCount', 0)
+          && data.projectionReady is bool
+          && data.updatedAt is timestamp
+          && isValidPublicTreeConfigMap(data.treeConfiguration)
+          && isValidPublicLightingMap(data.get('lighting', null))
+          && isValidPublicTopperMap(data.get('topper', null));
+      }
+
+      function isParticipantCounterOrStyleUpdateOnly() {
+        let data = request.resource.data;
+        let prev = resource.data;
+        return data.treeId == prev.treeId
+          && data.shareId == prev.shareId
+          && data.groupName == prev.groupName
+          && data.treeName == prev.treeName
+          && data.ownerName == prev.ownerName
+          && data.themeId == prev.themeId
+          && data.themeLabel == prev.themeLabel
+          && data.treeType == prev.treeType
+          && data.treeConfiguration == prev.treeConfiguration
+          && data.previewVersion == prev.previewVersion
+          && data.projectionReady == prev.projectionReady;
+      }
+
+      allow read: if true;
+
+      allow create: if isVerifiedUser()
+        && isTreeOwner(getTree(treeId))
+        && isValidPublicLeaderboardProjection();
+
+      allow update: if isVerifiedUser()
+        && isValidPublicLeaderboardProjection()
+        && (
+          isTreeOwner(getTree(treeId))
+          || (
+            isTreeMember(getTree(treeId))
+            && isParticipantCounterOrStyleUpdateOnly()
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isTreeOwner(getTree(treeId))
+        && (
+          !existsAfter(/databases/$(database)/documents/trees/$(treeId))
+          || getAfter(/databases/$(database)/documents/trees/$(treeId)).data.leaderboardOptIn == false
+          || getAfter(/databases/$(database)/documents/trees/$(treeId)).data.visibility == 'private'
+          || getAfter(/databases/$(database)/documents/trees/$(treeId)).data.get('deleting', false) == true
+        );
+
+      match /ornaments/{ornamentId} {
+        function matchesRawOrnamentVisuals(data, rawOrn) {
+          return data.catalogId == rawOrn.get('catalogId', rawOrn.get('shape', rawOrn.get('decorationType', 'classic-bauble')))
+            && data.shape == rawOrn.get('shape', rawOrn.get('decorationType', data.catalogId))
+            && data.decorationType == rawOrn.get('decorationType', rawOrn.get('shape', 'bauble'))
+            && data.name == rawOrn.get('name', 'Ornament')
+            && data.color == rawOrn.get('color', '#D6AD43')
+            && data.position == rawOrn.get('position', [0, 1.5, 0.8])
+            && data.rotation == rawOrn.get('rotation', [0, 0, 0])
+            && data.scale == rawOrn.get('scale', 1)
+            && data.metalness == rawOrn.get('metalness', 0.3)
+            && data.roughness == rawOrn.get('roughness', 0.4);
+        }
+
+        allow read: if exists(/databases/$(database)/documents/publicLeaderboard/$(treeId));
+
+        allow create, update: if isVerifiedUser()
+          && isTreeMember(getTree(treeId))
+          && existsAfter(/databases/$(database)/documents/publicLeaderboard/$(treeId))
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'catalogId',
+            'shape',
+            'decorationType',
+            'name',
+            'color',
+            'position',
+            'rotation',
+            'scale',
+            'metalness',
+            'roughness',
+            'status'
+          ])
+          && request.resource.data.id == ornamentId
+          && request.resource.data.status == 'active'
+          && existsAfter(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(ornamentId))
+          && getAfter(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(ornamentId)).data.get('status', 'active') != 'deleted'
+          && matchesRawOrnamentVisuals(
+            request.resource.data,
+            getAfter(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(ornamentId)).data
+          );
+
+        allow delete: if isVerifiedUser()
+          && (
+            isTreeOwner(getTree(treeId))
+            || (
+              exists(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(ornamentId))
+              && get(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(ornamentId)).data.get('contributorId', '') == uid()
+            )
+          )
+          && (
+            !existsAfter(/databases/$(database)/documents/trees/$(treeId)/ornaments/$(ornamentId))
+            || !existsAfter(/databases/$(database)/documents/publicLeaderboard/$(treeId))
+            || getAfter(/databases/$(database)/documents/trees/$(treeId)).data.get('deleting', false) == true
+          );
+      }
     }
   }
 }

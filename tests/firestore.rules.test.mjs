@@ -127,11 +127,14 @@ async function performSparkContribution(
     ]);
     const treeData = treeSnap.data();
     const nextCount = typeSnap.exists() ? typeSnap.data().count + 1 : 1;
+    const prevActive = contribSnap.exists() ? contribSnap.data().activeDecorationCount || 0 : 0;
+    const nextActive = prevActive + 1;
 
     if (contribSnap.exists()) {
       tx.update(contribRef, {
         ornamentId: ornamentRef.id,
         catalogId,
+        activeDecorationCount: nextActive,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -141,6 +144,7 @@ async function performSparkContribution(
         participantId: uid,
         ornamentId: ornamentRef.id,
         catalogId,
+        activeDecorationCount: nextActive,
         status: 'editing',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -164,9 +168,17 @@ async function performSparkContribution(
     const nextContribs = existingContribs.includes(uid)
       ? existingContribs
       : [...existingContribs, uid];
+    const nextActiveContributors =
+      prevActive === 0
+        ? (treeData.activeContributorCount || 0) + 1
+        : treeData.activeContributorCount || 0;
     const treePatch = {
       contributorIds: nextContribs,
       ornamentCount: (treeData.ornamentCount || 0) + 1,
+      activeContributorCount: nextActiveContributors,
+      lastMutationOp: 'add',
+      lastMutationOrnamentId: ornamentRef.id,
+      lastMutationUid: uid,
       updatedAt: serverTimestamp(),
     };
     if (catalogId === 'lights') {
@@ -175,6 +187,54 @@ async function performSparkContribution(
       treePatch.topper = { type: 'golden-star', contributorId: uid, color: '#FACC15' };
     }
     tx.update(treeRef, treePatch);
+  });
+}
+
+async function performSparkDelete(db, treeId, ornamentId) {
+  const treeRef = doc(db, 'trees', treeId);
+  const ornRef = doc(treeRef, 'ornaments', ornamentId);
+
+  return runTransaction(db, async (tx) => {
+    const [treeSnap, ornSnap] = await Promise.all([tx.get(treeRef), tx.get(ornRef)]);
+    if (!ornSnap.exists()) throw new Error('Ornament not found');
+    const treeData = treeSnap.data();
+    const ornData = ornSnap.data();
+    const targetUid = ornData.contributorId || null;
+    const typeRef = doc(treeRef, 'typeCounts', ornData.catalogId);
+    const contribRef = targetUid ? doc(treeRef, 'contributions', targetUid) : null;
+    const [typeSnap, contribSnap] = await Promise.all([
+      tx.get(typeRef),
+      contribRef ? tx.get(contribRef) : Promise.resolve(null),
+    ]);
+
+    tx.delete(ornRef);
+    if (typeSnap.exists()) {
+      tx.update(typeRef, {
+        count: Math.max(0, (typeSnap.data().count || 1) - 1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const prevActive = contribSnap?.exists() ? contribSnap.data().activeDecorationCount || 0 : 0;
+    const nextActive = Math.max(0, prevActive - 1);
+    if (contribRef && contribSnap?.exists() && prevActive > 0) {
+      tx.update(contribRef, {
+        activeDecorationCount: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const nextActiveContributors =
+      targetUid && prevActive === 1
+        ? Math.max(0, (treeData.activeContributorCount || 0) - 1)
+        : treeData.activeContributorCount || 0;
+
+    tx.update(treeRef, {
+      ornamentCount: Math.max(0, (treeData.ornamentCount || 1) - 1),
+      activeContributorCount: nextActiveContributors,
+      lastMutationOp: 'delete',
+      lastMutationOrnamentId: ornamentId,
+      lastMutationUid: targetUid,
+      updatedAt: serverTimestamp(),
+    });
   });
 }
 
@@ -239,19 +299,7 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
     const dbA = authedDb('owner-a', 'a@example.com');
     await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'classic-bauble', 'orn-a1'));
 
-    await assertSucceeds(
-      runTransaction(dbA, async (tx) => {
-        const treeRef = doc(dbA, 'trees', 'tree-1');
-        const ornRef = doc(treeRef, 'ornaments', 'orn-a1');
-        const typeRef = doc(treeRef, 'typeCounts', 'classic-bauble');
-        const [treeSnap, typeSnap] = await Promise.all([tx.get(treeRef), tx.get(typeRef)]);
-        tx.delete(ornRef);
-        tx.update(typeRef, { count: typeSnap.data().count - 1 });
-        tx.update(treeRef, {
-          ornamentCount: Math.max(0, (treeSnap.data().ornamentCount || 1) - 1),
-        });
-      })
-    );
+    await assertSucceeds(performSparkDelete(dbA, 'tree-1', 'orn-a1'));
 
     // Restored catalog slot allows adding the same type again while still editing
     await assertSucceeds(performSparkContribution(dbA, 'tree-1', 'owner-a', 'classic-bauble', 'orn-a2'));
@@ -938,6 +986,10 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
       usedContributionUserIds: ['member-b', 'owner-a'],
       contributorIds: ['member-b', 'owner-a'],
       ornamentCount: 1,
+      activeContributorCount: 2,
+      lastMutationOp: 'delete',
+      lastMutationOrnamentId: 'legacy-unowned',
+      lastMutationUid: null,
       updatedAt: serverTimestamp(),
     });
     await assertSucceeds(cleanupBatch.commit());
@@ -1361,19 +1413,7 @@ describe('Phase 6.3 Spark Security Rules (16 Scenarios)', () => {
     );
 
     // 3. Friend deletes Frosty Snowman and replaces it while editing
-    await assertSucceeds(
-      runTransaction(dbFriend, async (tx) => {
-        const treeRef = doc(dbFriend, 'trees', 'tree-1');
-        const ornRef = doc(treeRef, 'ornaments', 'orn-f-snow');
-        const typeRef = doc(treeRef, 'typeCounts', 'frosty-snowman');
-        const [treeSnap, typeSnap] = await Promise.all([tx.get(treeRef), tx.get(typeRef)]);
-        tx.delete(ornRef);
-        tx.update(typeRef, { count: typeSnap.data().count - 1 });
-        tx.update(treeRef, {
-          ornamentCount: Math.max(0, (treeSnap.data().ornamentCount || 1) - 1),
-        });
-      })
-    );
+    await assertSucceeds(performSparkDelete(dbFriend, 'tree-1', 'orn-f-snow'));
     await assertSucceeds(
       performSparkContribution(dbFriend, 'tree-1', 'friend-b', 'frosty-snowman', 'orn-f-snow-2')
     );
@@ -1744,5 +1784,960 @@ describe('wishDecorations/{wishId} safe keepsake metadata security', () => {
     // Before Dec 25, owner sees member's keepsake metadata, but cannot read member's locked wish message
     await assertSucceeds(getDoc(doc(dbOwner, 'trees', 'w-tree-batch', 'wishDecorations', 'w-member-anon')));
     await assertFails(getDoc(doc(dbOwner, 'trees', 'w-tree-batch', 'wishes', 'w-member-anon')));
+  });
+});
+
+describe('Leaderboard opt-in rules', () => {
+  async function seedReconciledTree(treeId, ownerUid = 'owner-a') {
+    await seedPrivateSharedTree(treeId, ownerUid);
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'trees', treeId), {
+        countersReconciled: true,
+        activeContributorCount: 0,
+        leaderboardOptIn: false,
+      });
+    });
+  }
+
+  it('1-2. allows owner to enable leaderboardOptIn on public tree and disable it', async () => {
+    await seedReconciledTree('lb-tree-1', 'owner-a');
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const treeRef = doc(dbOwner, 'trees', 'lb-tree-1');
+
+    // Make public and enable leaderboardOptIn
+    await assertSucceeds(
+      updateDoc(treeRef, {
+        visibility: 'public',
+        published: true,
+        leaderboardOptIn: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Disable leaderboardOptIn while remaining public
+    await assertSucceeds(
+      updateDoc(treeRef, {
+        leaderboardOptIn: false,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Re-enable, then verify switching to private without disabling leaderboardOptIn fails
+    await assertSucceeds(
+      updateDoc(treeRef, {
+        leaderboardOptIn: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(treeRef, {
+        visibility: 'private',
+        published: false,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Switching to private together with leaderboardOptIn: false succeeds
+    await assertSucceeds(
+      updateDoc(treeRef, {
+        visibility: 'private',
+        published: false,
+        leaderboardOptIn: false,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('3. rejects enabling leaderboardOptIn on private tree, non-boolean values, and counter tampering in metadata', async () => {
+    await seedReconciledTree('lb-tree-2', 'owner-a');
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const treeRef = doc(dbOwner, 'trees', 'lb-tree-2');
+
+    // Cannot enable leaderboardOptIn on a private tree
+    await assertFails(
+      updateDoc(treeRef, {
+        leaderboardOptIn: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Make public first, then reject non-boolean leaderboardOptIn and ornamentCount tampering
+    await assertSucceeds(
+      updateDoc(treeRef, {
+        visibility: 'public',
+        published: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(treeRef, {
+        leaderboardOptIn: 'yes',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(treeRef, {
+        leaderboardOptIn: true,
+        ornamentCount: 99,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('4-5. rejects non-owner member and non-member changing leaderboardOptIn', async () => {
+    await seedReconciledTree('lb-tree-3', 'owner-a');
+    await addMemberWithRulesDisabled('lb-tree-3', 'member-b', 'Member B');
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbMember = authedDb('member-b', 'member@example.com', true);
+    const dbStranger = authedDb('stranger', 'stranger@example.com', true);
+
+    await assertSucceeds(
+      updateDoc(doc(dbOwner, 'trees', 'lb-tree-3'), {
+        visibility: 'public',
+        published: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      updateDoc(doc(dbMember, 'trees', 'lb-tree-3'), {
+        leaderboardOptIn: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbStranger, 'trees', 'lb-tree-3'), {
+        leaderboardOptIn: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('6-8. preserves owner metadata updates, public/private tree reads, and private wishes/members', async () => {
+    await seedReconciledTree('lb-tree-4', 'owner-a');
+    await addMemberWithRulesDisabled('lb-tree-4', 'member-b', 'Member B');
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'trees', 'lb-tree-4', 'wishes', 'wish-1'), {
+        wishId: 'wish-1',
+        treeId: 'lb-tree-4',
+        senderId: 'member-b',
+        senderName: 'Member B',
+        isAnonymous: false,
+        message: 'Private holiday wish',
+        visibility: 'friends',
+        revealAt: TEST_REVEAL_AT,
+        unlockAt: TEST_REVEAL_AT,
+        status: 'locked',
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+    });
+
+    const dbOwner = authedDb('owner-a', 'owner@example.com', true);
+    const dbUnauthed = unauthedDb();
+    const dbStranger = authedDb('stranger', 'stranger@example.com', true);
+
+    // Private tree cannot be read by unauthenticated or non-member
+    await assertFails(getDoc(doc(dbUnauthed, 'trees', 'lb-tree-4')));
+    await assertFails(getDoc(doc(dbStranger, 'trees', 'lb-tree-4')));
+
+    // Owner can still update permitted metadata and opt in once public
+    await assertSucceeds(
+      updateDoc(doc(dbOwner, 'trees', 'lb-tree-4'), {
+        groupName: 'Updated Evergreen Circle',
+        visibility: 'public',
+        published: true,
+        leaderboardOptIn: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Raw public trees remain strictly private to members even when visibility == 'public'
+    await assertFails(getDoc(doc(dbUnauthed, 'trees', 'lb-tree-4')));
+    await assertFails(getDoc(doc(dbStranger, 'trees', 'lb-tree-4')));
+    await assertSucceeds(getDoc(doc(dbOwner, 'trees', 'lb-tree-4')));
+
+    // Member records and wishes remain strictly private even when public + opted in
+    await assertFails(getDoc(doc(dbUnauthed, 'trees', 'lb-tree-4', 'members', 'owner-a')));
+    await assertFails(getDoc(doc(dbStranger, 'trees', 'lb-tree-4', 'members', 'member-b')));
+    await assertFails(getDoc(doc(dbUnauthed, 'trees', 'lb-tree-4', 'wishes', 'wish-1')));
+    await assertFails(getDoc(doc(dbStranger, 'trees', 'lb-tree-4', 'wishes', 'wish-1')));
+  });
+});
+
+describe('Phase 03B Active Contributor Tracking & Security', () => {
+  it('1-4. tracks activeDecorationCount and activeContributorCount across first add, additional add, partial delete, and final delete', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'Member B');
+    const dbB = authedDb('member-b', 'b@example.com');
+
+    // 1. First decoration: 0 -> 1, activeContributorCount +1
+    await assertSucceeds(performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'b-orn-1'));
+    let treeSnap = await getDoc(doc(dbB, 'trees', 'tree-1'));
+    let contribSnap = await getDoc(doc(dbB, 'trees', 'tree-1', 'contributions', 'member-b'));
+    assert.equal(treeSnap.data().activeContributorCount, 1);
+    assert.equal(treeSnap.data().ornamentCount, 1);
+    assert.equal(contribSnap.data().activeDecorationCount, 1);
+
+    // 2. Additional decoration: 1 -> 2, activeContributorCount unchanged
+    await assertSucceeds(performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'b-orn-2'));
+    treeSnap = await getDoc(doc(dbB, 'trees', 'tree-1'));
+    contribSnap = await getDoc(doc(dbB, 'trees', 'tree-1', 'contributions', 'member-b'));
+    assert.equal(treeSnap.data().activeContributorCount, 1);
+    assert.equal(treeSnap.data().ornamentCount, 2);
+    assert.equal(contribSnap.data().activeDecorationCount, 2);
+
+    // 3. Delete one of several decorations: 2 -> 1, activeContributorCount unchanged
+    await assertSucceeds(performSparkDelete(dbB, 'tree-1', 'b-orn-1'));
+    treeSnap = await getDoc(doc(dbB, 'trees', 'tree-1'));
+    contribSnap = await getDoc(doc(dbB, 'trees', 'tree-1', 'contributions', 'member-b'));
+    assert.equal(treeSnap.data().activeContributorCount, 1);
+    assert.equal(treeSnap.data().ornamentCount, 1);
+    assert.equal(contribSnap.data().activeDecorationCount, 1);
+
+    // 4. Delete final decoration: 1 -> 0, activeContributorCount -1
+    await assertSucceeds(performSparkDelete(dbB, 'tree-1', 'b-orn-2'));
+    treeSnap = await getDoc(doc(dbB, 'trees', 'tree-1'));
+    contribSnap = await getDoc(doc(dbB, 'trees', 'tree-1', 'contributions', 'member-b'));
+    assert.equal(treeSnap.data().activeContributorCount, 0);
+    assert.equal(treeSnap.data().ornamentCount, 0);
+    assert.equal(contribSnap.data().activeDecorationCount, 0);
+  });
+
+  it('5. owner deletes participant decoration and updates participant counts accurately', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'Member B');
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbB = authedDb('member-b', 'b@example.com');
+
+    await assertSucceeds(performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'b-orn-1'));
+    await assertSucceeds(performSparkDelete(dbOwner, 'tree-1', 'b-orn-1'));
+
+    const treeSnap = await getDoc(doc(dbOwner, 'trees', 'tree-1'));
+    const contribSnap = await getDoc(doc(dbOwner, 'trees', 'tree-1', 'contributions', 'member-b'));
+    assert.equal(treeSnap.data().activeContributorCount, 0);
+    assert.equal(treeSnap.data().ornamentCount, 0);
+    assert.equal(contribSnap.data().activeDecorationCount, 0);
+  });
+
+  it('6. position/style updates leave activeContributorCount and ornamentCount unchanged', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'Member B');
+    const dbB = authedDb('member-b', 'b@example.com');
+
+    await assertSucceeds(performSparkContribution(dbB, 'tree-1', 'member-b', 'lights', 'b-lights'));
+    await assertSucceeds(
+      runTransaction(dbB, async (tx) => {
+        const treeRef = doc(dbB, 'trees', 'tree-1');
+        const ornRef = doc(treeRef, 'ornaments', 'b-lights');
+        const treeSnap = await tx.get(treeRef);
+        tx.update(ornRef, { color: '#FFEEAA', updatedAt: serverTimestamp() });
+        tx.update(treeRef, {
+          lighting: { enabled: true, contributorId: 'member-b', style: 'warm-white', brightness: 1.5 },
+          ornamentCount: treeSnap.data().ornamentCount,
+          activeContributorCount: treeSnap.data().activeContributorCount,
+          updatedAt: serverTimestamp(),
+        });
+      })
+    );
+
+    const treeSnap = await getDoc(doc(dbB, 'trees', 'tree-1'));
+    assert.equal(treeSnap.data().activeContributorCount, 1);
+    assert.equal(treeSnap.data().ornamentCount, 1);
+  });
+
+  it('7-10. rejects direct standalone ornamentCount, activeContributorCount, and activeDecorationCount modifications', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'Member B');
+    const dbB = authedDb('member-b', 'b@example.com');
+
+    await assertSucceeds(performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'b-orn-1'));
+
+    // 7. Direct ornamentCount increment
+    await assertFails(updateDoc(doc(dbB, 'trees', 'tree-1'), { ornamentCount: 10, updatedAt: serverTimestamp() }));
+    // 8. Direct ornamentCount decrement
+    await assertFails(updateDoc(doc(dbB, 'trees', 'tree-1'), { ornamentCount: 0, updatedAt: serverTimestamp() }));
+    // 9. Direct activeContributorCount modification
+    await assertFails(updateDoc(doc(dbB, 'trees', 'tree-1'), { activeContributorCount: 5, updatedAt: serverTimestamp() }));
+    // 10. Direct activeDecorationCount modification
+    await assertFails(
+      updateDoc(doc(dbB, 'trees', 'tree-1', 'contributions', 'member-b'), {
+        activeDecorationCount: 5,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('11-16. rejects phantom ornaments, fake mutation IDs, fake UIDs, unauthorized deletes, and unpaired mutations', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'Member B');
+    await addMemberWithRulesDisabled('tree-1', 'member-c', 'Member C');
+    const dbB = authedDb('member-b', 'b@example.com');
+    const dbC = authedDb('member-c', 'c@example.com');
+
+    await assertSucceeds(performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'b-orn-1'));
+
+    // 11. Phantom ornament creation without updating tree counters
+    await assertFails(
+      setDoc(doc(dbB, 'trees', 'tree-1', 'ornaments', 'phantom-1'), {
+        id: 'phantom-1',
+        treeId: 'tree-1',
+        contributorId: 'member-b',
+        contributionId: 'member-b',
+        catalogId: 'classic-bauble',
+        status: 'active',
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // 12. Fake mutation ID on tree update (no ornament created)
+    await assertFails(
+      updateDoc(doc(dbB, 'trees', 'tree-1'), {
+        ornamentCount: 2,
+        activeContributorCount: 1,
+        lastMutationOp: 'add',
+        lastMutationOrnamentId: 'does-not-exist',
+        lastMutationUid: 'member-b',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 13. Fake contributor UID on add (member-c tries to attribute to member-b)
+    await assertFails(
+      runTransaction(dbC, async (tx) => {
+        const treeRef = doc(dbC, 'trees', 'tree-1');
+        const ornRef = doc(treeRef, 'ornaments', 'fake-uid-orn');
+        const typeRef = doc(treeRef, 'typeCounts', 'classic-bauble');
+        const contribRef = doc(treeRef, 'contributions', 'member-b');
+        const [treeSnap, typeSnap, contribSnap] = await Promise.all([
+          tx.get(treeRef),
+          tx.get(typeRef),
+          tx.get(contribRef),
+        ]);
+        tx.set(ornRef, {
+          id: 'fake-uid-orn',
+          treeId: 'tree-1',
+          contributorId: 'member-c',
+          contributionId: 'member-c',
+          catalogId: 'classic-bauble',
+        });
+        tx.update(typeRef, { count: typeSnap.data().count + 1 });
+        tx.update(contribRef, { activeDecorationCount: contribSnap.data().activeDecorationCount + 1 });
+        tx.update(treeRef, {
+          ornamentCount: treeSnap.data().ornamentCount + 1,
+          activeContributorCount: treeSnap.data().activeContributorCount,
+          lastMutationOp: 'add',
+          lastMutationOrnamentId: 'fake-uid-orn',
+          lastMutationUid: 'member-b',
+        });
+      })
+    );
+
+    // 14. Deleting another contributor's decoration without owner permission
+    await assertFails(performSparkDelete(dbC, 'tree-1', 'b-orn-1'));
+
+    // 15. Counter changes without ornament mutation (reusing existing b-orn-1 ID)
+    await assertFails(
+      runTransaction(dbB, async (tx) => {
+        const treeRef = doc(dbB, 'trees', 'tree-1');
+        const contribRef = doc(treeRef, 'contributions', 'member-b');
+        const [treeSnap, contribSnap] = await Promise.all([tx.get(treeRef), tx.get(contribRef)]);
+        tx.update(contribRef, { activeDecorationCount: contribSnap.data().activeDecorationCount + 1 });
+        tx.update(treeRef, {
+          ornamentCount: treeSnap.data().ornamentCount + 1,
+          activeContributorCount: treeSnap.data().activeContributorCount,
+          lastMutationOp: 'add',
+          lastMutationOrnamentId: 'b-orn-1',
+          lastMutationUid: 'member-b',
+        });
+      })
+    );
+
+    // 16. Ornament deletion without matching counter update
+    await assertFails(deleteDoc(doc(dbB, 'trees', 'tree-1', 'ornaments', 'b-orn-1')));
+  });
+
+  it('17-20. maintains consistent counters under concurrent adds, mixed add/delete, owner moderation, and repeated concurrency', async () => {
+    await addMemberWithRulesDisabled('tree-1', 'member-b', 'Member B');
+    await addMemberWithRulesDisabled('tree-1', 'member-c', 'Member C');
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbB = authedDb('member-b', 'b@example.com');
+    const dbC = authedDb('member-c', 'c@example.com');
+
+    // Helper: inspect every individual concurrent result; fail on any unexpected error,
+    // verify at least one transaction succeeded immediately, and retry contended ones cleanly.
+    const runConcurrentAndVerify = async (tasks) => {
+      const results = await Promise.allSettled(tasks.map((t) => t.run()));
+      let immediateSuccesses = 0;
+      const contended = [];
+      for (let i = 0; i < results.length; i += 1) {
+        const res = results[i];
+        if (res.status === 'fulfilled') {
+          immediateSuccesses += 1;
+        } else {
+          const code = res.reason?.code || '';
+          assert.equal(
+            code === 'permission-denied' || code === 'aborted' || code === 'failed-precondition',
+            true,
+            `Unexpected error in concurrent task ${tasks[i].label}: ${res.reason?.message || res.reason}`
+          );
+          contended.push(tasks[i]);
+        }
+      }
+      assert.equal(immediateSuccesses >= 1, true, 'At least one concurrent transaction must succeed immediately');
+      for (const task of contended) {
+        await assertSucceeds(task.run());
+      }
+    };
+
+    // Helper: read actual ornaments & contributions via rules-disabled snapshot to verify exact consistency.
+    const assertExactTreeConsistency = async (expectedTotalOrnaments, expectedActiveContributors, expectedPerUser) => {
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        const treeSnap = await getDoc(doc(db, 'trees', 'tree-1'));
+        const ornSnap = await getDocs(collection(db, 'trees', 'tree-1', 'ornaments'));
+        const contribSnap = await getDocs(collection(db, 'trees', 'tree-1', 'contributions'));
+
+        const actualOrnaments = ornSnap.docs.filter((d) => d.data()?.status !== 'deleted');
+        const actualCountsByUid = new Map();
+        for (const d of actualOrnaments) {
+          const cUid = d.data()?.contributorId;
+          if (cUid) actualCountsByUid.set(cUid, (actualCountsByUid.get(cUid) || 0) + 1);
+        }
+
+        assert.equal(actualOrnaments.length, expectedTotalOrnaments);
+        assert.equal(treeSnap.data().ornamentCount, expectedTotalOrnaments);
+        assert.equal(actualCountsByUid.size, expectedActiveContributors);
+        assert.equal(treeSnap.data().activeContributorCount, expectedActiveContributors);
+
+        for (const cDoc of contribSnap.docs) {
+          const cUid = cDoc.id;
+          const expectedCount = expectedPerUser[cUid] ?? 0;
+          assert.equal(cDoc.data().activeDecorationCount, expectedCount);
+          assert.equal(actualCountsByUid.get(cUid) || 0, expectedCount);
+        }
+      });
+    };
+
+    // 17. Two participants add decorations concurrently
+    await runConcurrentAndVerify([
+      { label: 'b1-add', run: () => performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'conc-b1') },
+      { label: 'c1-add', run: () => performSparkContribution(dbC, 'tree-1', 'member-c', 'golden-bell', 'conc-c1') },
+    ]);
+    await assertExactTreeConsistency(2, 2, { 'member-b': 1, 'member-c': 1 });
+
+    // Same participant adds multiple decorations concurrently
+    await runConcurrentAndVerify([
+      { label: 'b2-add', run: () => performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'conc-b2') },
+      { label: 'b3-add', run: () => performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'conc-b3') },
+    ]);
+    await assertExactTreeConsistency(4, 2, { 'member-b': 3, 'member-c': 1 });
+
+    // 18. Repeated mixed add/delete + owner deleting participant decoration while another adds
+    await runConcurrentAndVerify([
+      { label: 'b4-add', run: () => performSparkContribution(dbB, 'tree-1', 'member-b', 'classic-bauble', 'conc-b4') },
+      { label: 'c1-del', run: () => performSparkDelete(dbC, 'tree-1', 'conc-c1') },
+    ]);
+    await assertExactTreeConsistency(4, 1, { 'member-b': 4, 'member-c': 0 });
+
+    await runConcurrentAndVerify([
+      { label: 'c2-add', run: () => performSparkContribution(dbC, 'tree-1', 'member-c', 'golden-bell', 'conc-c2') },
+      { label: 'owner-del-b4', run: () => performSparkDelete(dbOwner, 'tree-1', 'conc-b4') },
+    ]);
+    await assertExactTreeConsistency(4, 2, { 'member-b': 3, 'member-c': 1 });
+
+    // 19-20. Two decorations from same contributor deleted concurrently, then final deletes
+    await runConcurrentAndVerify([
+      { label: 'b1-del', run: () => performSparkDelete(dbB, 'tree-1', 'conc-b1') },
+      { label: 'b2-del', run: () => performSparkDelete(dbB, 'tree-1', 'conc-b2') },
+    ]);
+    await assertExactTreeConsistency(2, 2, { 'member-b': 1, 'member-c': 1 });
+
+    await runConcurrentAndVerify([
+      { label: 'b3-final-del', run: () => performSparkDelete(dbB, 'tree-1', 'conc-b3') },
+      { label: 'c2-final-del', run: () => performSparkDelete(dbC, 'tree-1', 'conc-c2') },
+    ]);
+    await assertExactTreeConsistency(0, 0, { 'member-b': 0, 'member-c': 0 });
+  });
+
+  it('21-22. new trees initialize countersReconciled safely; unreconciled legacy trees are excluded from opt-in/leaderboard yet work normally', async () => {
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbUnauthed = unauthedDb();
+
+    // New shared tree initializes with activeContributorCount: 0, leaderboardOptIn: false, countersReconciled: true
+    await assertSucceeds(
+      setDoc(doc(dbOwner, 'trees', 'new-reconciled-tree'), {
+        ownerId: 'owner-a',
+        isShared: true,
+        visibility: 'public',
+        memberIds: ['owner-a'],
+        contributorIds: [],
+        usedContributionUserIds: [],
+        ornamentCount: 0,
+        activeContributorCount: 0,
+        countersReconciled: true,
+        leaderboardOptIn: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(dbOwner, 'trees', 'new-reconciled-tree'), {
+        leaderboardOptIn: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Legacy unreconciled tree (seedPrivateSharedTree has no countersReconciled)
+    await updateDoc(doc(dbOwner, 'trees', 'tree-1'), {
+      visibility: 'public',
+      updatedAt: serverTimestamp(),
+    });
+
+    // Legacy tree owner CANNOT opt in or forge countersReconciled: true
+    await assertFails(
+      updateDoc(doc(dbOwner, 'trees', 'tree-1'), {
+        leaderboardOptIn: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbOwner, 'trees', 'tree-1'), {
+        countersReconciled: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Legacy tree continues working normally for contributions
+    await assertSucceeds(performSparkContribution(dbOwner, 'tree-1', 'owner-a', 'classic-bauble', 'leg-orn-1'));
+
+    // Raw trees query is blocked for non-members; public discovery uses publicLeaderboard
+    await assertFails(
+      getDocs(
+        query(
+          collection(dbUnauthed, 'trees'),
+          where('isShared', '==', true),
+          where('visibility', '==', 'public'),
+          where('leaderboardOptIn', '==', true),
+          where('countersReconciled', '==', true)
+        )
+      )
+    );
+
+    // Wishes and members on opted-in public tree remain strictly inaccessible to non-members
+    await assertFails(getDocs(collection(dbUnauthed, 'trees', 'new-reconciled-tree', 'wishes')));
+    await assertFails(getDocs(collection(dbUnauthed, 'trees', 'new-reconciled-tree', 'members')));
+  });
+});
+
+describe('Phase 03H.2 Public Leaderboard Projection Security', () => {
+  const validProjection = (treeId, overrides = {}) => ({
+    treeId,
+    shareId: `${treeId}-share`,
+    groupName: 'Evergreen Circle',
+    treeName: 'Evergreen Circle',
+    ownerName: 'Owner A',
+    themeId: 'classic-red',
+    themeLabel: 'Classic Red & Gold',
+    treeType: 'classic',
+    treeConfiguration: { type: 'classic' },
+    lighting: { enabled: false },
+    topper: { type: 'none' },
+    previewVersion: 0,
+    activeContributorCount: 0,
+    ornamentCount: 0,
+    projectionReady: true,
+    updatedAt: serverTimestamp(),
+    ...overrides,
+  });
+
+  const validPublicOrn = (id = 'pub-orn-1') => ({
+    id,
+    catalogId: 'classic-bauble',
+    shape: 'bauble',
+    decorationType: 'bauble',
+    name: 'Red Bauble',
+    color: '#FF0000',
+    position: [0, 1.5, 0.8],
+    rotation: [0, 0, 0],
+    scale: 1,
+    metalness: 0.3,
+    roughness: 0.4,
+    status: 'active',
+  });
+
+  it('1-6. isolates raw trees/ornaments, enforces projection field whitelists, and strips contributor identities', async () => {
+    await seedPrivateSharedTree('proj-tree-1', 'owner-a');
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'trees', 'proj-tree-1'), {
+        countersReconciled: true,
+        activeContributorCount: 0,
+        ornamentCount: 0,
+        ownerEmail: 'owner-secret@example.com',
+        shareToken: 'secret-token-123',
+      });
+    });
+
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbUnauthed = unauthedDb();
+    const dbStranger = authedDb('stranger', 'stranger@example.com');
+
+    // Private tree cannot publish projection
+    const privBatch = writeBatch(dbOwner);
+    privBatch.update(doc(dbOwner, 'trees', 'proj-tree-1'), {
+      leaderboardOptIn: false,
+      updatedAt: serverTimestamp(),
+    });
+    privBatch.set(doc(dbOwner, 'publicLeaderboard', 'proj-tree-1'), validProjection('proj-tree-1'));
+    await assertFails(privBatch.commit());
+
+    // Owner publishes tree and opts in atomically with publicLeaderboard projection
+    const optInBatch = writeBatch(dbOwner);
+    optInBatch.update(doc(dbOwner, 'trees', 'proj-tree-1'), {
+      visibility: 'public',
+      published: true,
+      leaderboardOptIn: true,
+      groupName: 'Evergreen Circle',
+      treeName: 'Evergreen Circle',
+      updatedAt: serverTimestamp(),
+    });
+    optInBatch.set(doc(dbOwner, 'publicLeaderboard', 'proj-tree-1'), validProjection('proj-tree-1'));
+    await assertSucceeds(optInBatch.commit());
+
+    // Non-members CANNOT read raw trees/{treeId} or raw ornaments, even though visibility == 'public'
+    await assertFails(getDoc(doc(dbUnauthed, 'trees', 'proj-tree-1')));
+    await assertFails(getDoc(doc(dbStranger, 'trees', 'proj-tree-1')));
+    await assertFails(getDocs(collection(dbUnauthed, 'trees', 'proj-tree-1', 'ornaments')));
+    await assertFails(getDocs(collection(dbStranger, 'trees', 'proj-tree-1', 'ornaments')));
+
+    // Non-members CAN read approved publicLeaderboard projection
+    const pubSnap = await assertSucceeds(getDoc(doc(dbUnauthed, 'publicLeaderboard', 'proj-tree-1')));
+    assert.equal(pubSnap.data().groupName, 'Evergreen Circle');
+    assert.equal('ownerEmail' in pubSnap.data(), false);
+    assert.equal('memberIds' in pubSnap.data(), false);
+    assert.equal('shareToken' in pubSnap.data(), false);
+
+    // Extra / private fields on publicLeaderboard are rejected
+    await assertFails(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-1'),
+        validProjection('proj-tree-1', { ownerEmail: 'leak@example.com' })
+      )
+    );
+    await assertFails(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-1'),
+        validProjection('proj-tree-1', { memberIds: ['owner-a'] })
+      )
+    );
+    await assertFails(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-1'),
+        validProjection('proj-tree-1', {
+          lighting: { enabled: true, contributorId: 'owner-a' },
+        })
+      )
+    );
+
+    // Independent count spoofing on publicLeaderboard (mismatching trees/{treeId}) is rejected
+    await assertFails(
+      updateDoc(doc(dbOwner, 'publicLeaderboard', 'proj-tree-1'), {
+        activeContributorCount: 99,
+        ornamentCount: 99,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Public ornament projection rejects contributor identity or phantom ornaments
+    await assertFails(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-1', 'ornaments', 'phantom-orn'),
+        validPublicOrn('phantom-orn')
+      )
+    );
+
+    // Legitimate add synced to raw ornaments + publicLeaderboard + public ornament projection
+    await assertSucceeds(
+      runTransaction(dbOwner, async (tx) => {
+        const treeRef = doc(dbOwner, 'trees', 'proj-tree-1');
+        const contribRef = doc(treeRef, 'contributions', 'owner-a');
+        const typeRef = doc(treeRef, 'typeCounts', 'classic-bauble');
+        const rawOrnRef = doc(treeRef, 'ornaments', 'pub-orn-1');
+        const pubRef = doc(dbOwner, 'publicLeaderboard', 'proj-tree-1');
+        const pubOrnRef = doc(pubRef, 'ornaments', 'pub-orn-1');
+        const treeSnap = await tx.get(treeRef);
+        tx.set(contribRef, {
+          contributionId: 'owner-a',
+          treeId: 'proj-tree-1',
+          participantId: 'owner-a',
+          ornamentId: 'pub-orn-1',
+          catalogId: 'classic-bauble',
+          activeDecorationCount: 1,
+          status: 'editing',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(typeRef, { catalogId: 'classic-bauble', count: 1, updatedAt: serverTimestamp() });
+        tx.set(rawOrnRef, {
+          id: 'pub-orn-1',
+          treeId: 'proj-tree-1',
+          contributorId: 'owner-a',
+          contributionId: 'owner-a',
+          contributorName: 'a@example.com',
+          catalogId: 'classic-bauble',
+          shape: 'bauble',
+          decorationType: 'bauble',
+          name: 'Red Bauble',
+          color: '#FF0000',
+          position: [0, 1.5, 0.8],
+          rotation: [0, 0, 0],
+          scale: 1,
+          metalness: 0.3,
+          roughness: 0.4,
+          status: 'active',
+          createdAt: serverTimestamp(),
+        });
+        tx.update(treeRef, {
+          contributorIds: ['owner-a'],
+          ornamentCount: 1,
+          activeContributorCount: 1,
+          lastMutationOp: 'add',
+          lastMutationOrnamentId: 'pub-orn-1',
+          lastMutationUid: 'owner-a',
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(
+          pubRef,
+          validProjection('proj-tree-1', {
+            activeContributorCount: 1,
+            ornamentCount: 1,
+          })
+        );
+        tx.set(pubOrnRef, validPublicOrn('pub-orn-1'));
+      })
+    );
+
+    // Public ornament with contributorId / contributorName is rejected
+    await assertFails(
+      setDoc(doc(dbOwner, 'publicLeaderboard', 'proj-tree-1', 'ornaments', 'pub-orn-1'), {
+        ...validPublicOrn('pub-orn-1'),
+        contributorId: 'owner-a',
+      })
+    );
+    await assertFails(
+      setDoc(doc(dbOwner, 'publicLeaderboard', 'proj-tree-1', 'ornaments', 'pub-orn-1'), {
+        ...validPublicOrn('pub-orn-1'),
+        contributorName: 'a@example.com',
+      })
+    );
+
+    // Non-members CAN read public ornament projection (with zero contributor identity)
+    const pubOrnSnap = await assertSucceeds(
+      getDoc(doc(dbUnauthed, 'publicLeaderboard', 'proj-tree-1', 'ornaments', 'pub-orn-1'))
+    );
+    assert.equal('contributorId' in pubOrnSnap.data(), false);
+    assert.equal('contributorName' in pubOrnSnap.data(), false);
+
+    // Unauthorized stranger cannot create, update, or delete projections
+    await assertFails(
+      setDoc(doc(dbStranger, 'publicLeaderboard', 'proj-tree-1'), validProjection('proj-tree-1'))
+    );
+    await assertFails(deleteDoc(doc(dbStranger, 'publicLeaderboard', 'proj-tree-1')));
+
+    // Opt-out deletes publicLeaderboard/{treeId} and IMMEDIATELY blocks orphaned ornament reads
+    const optOutBatch = writeBatch(dbOwner);
+    optOutBatch.update(doc(dbOwner, 'trees', 'proj-tree-1'), {
+      leaderboardOptIn: false,
+      updatedAt: serverTimestamp(),
+    });
+    optOutBatch.delete(doc(dbOwner, 'publicLeaderboard', 'proj-tree-1'));
+    await assertSucceeds(optOutBatch.commit());
+
+    const afterOptOutSnap = await assertSucceeds(
+      getDoc(doc(dbUnauthed, 'publicLeaderboard', 'proj-tree-1'))
+    );
+    assert.equal(afterOptOutSnap.exists(), false);
+    await assertFails(
+      getDoc(doc(dbUnauthed, 'publicLeaderboard', 'proj-tree-1', 'ornaments', 'pub-orn-1'))
+    );
+
+    // ShareLink public get works without list; wishes remain private
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'shareLinks', 'proj-tree-1-share'), {
+        visibility: 'public',
+      });
+    });
+    await assertSucceeds(getDoc(doc(dbUnauthed, 'shareLinks', 'proj-tree-1-share')));
+    await assertFails(getDocs(collection(dbUnauthed, 'shareLinks')));
+    await assertFails(getDocs(collection(dbUnauthed, 'trees', 'proj-tree-1', 'wishes')));
+  });
+
+  it('7-12. enforces owner-only projection create/metadata, strict nested map whitelists, visual parity, and chunked readiness', async () => {
+    await seedPrivateSharedTree('proj-tree-2', 'owner-a');
+    await addMemberWithRulesDisabled('proj-tree-2', 'member-b', 'Member B');
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'trees', 'proj-tree-2'), {
+        groupName: 'Evergreen Circle',
+        treeName: 'Evergreen Circle',
+        visibility: 'public',
+        published: true,
+        leaderboardOptIn: true,
+        countersReconciled: true,
+        activeContributorCount: 0,
+        ornamentCount: 0,
+      });
+    });
+
+    const dbOwner = authedDb('owner-a', 'a@example.com');
+    const dbMember = authedDb('member-b', 'b@example.com');
+    const dbUnauthed = unauthedDb();
+
+    // 7. Non-owner member CANNOT create publicLeaderboard projection
+    await assertFails(
+      setDoc(doc(dbMember, 'publicLeaderboard', 'proj-tree-2'), validProjection('proj-tree-2'))
+    );
+
+    // Owner creates projection with projectionReady: false (simulating multi-chunk sync)
+    await assertSucceeds(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-2'),
+        validProjection('proj-tree-2', { projectionReady: false })
+      )
+    );
+
+    // Incomplete projection (projectionReady: false) is excluded from ready query
+    const readySnap1 = await getDocs(
+      query(collection(dbUnauthed, 'publicLeaderboard'), where('projectionReady', '==', true))
+    );
+    assert.equal(readySnap1.docs.some((d) => d.id === 'proj-tree-2'), false);
+
+    // Owner finalizes projectionReady: true
+    await assertSucceeds(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-2'),
+        validProjection('proj-tree-2', { projectionReady: true })
+      )
+    );
+    const readySnap2 = await getDocs(
+      query(collection(dbUnauthed, 'publicLeaderboard'), where('projectionReady', '==', true))
+    );
+    assert.equal(readySnap2.docs.some((d) => d.id === 'proj-tree-2'), true);
+
+    // 8. Nested map containing unexpected identity fields is rejected
+    await assertFails(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-2'),
+        validProjection('proj-tree-2', {
+          treeConfiguration: { type: 'classic', ownerEmail: 'leak@example.com' },
+        })
+      )
+    );
+    await assertFails(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-2'),
+        validProjection('proj-tree-2', {
+          lighting: { enabled: true, decorationId: 'orn-1', uid: 'owner-a' },
+        })
+      )
+    );
+    await assertFails(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-2'),
+        validProjection('proj-tree-2', {
+          topper: { type: 'golden-star', decorationId: 'top-1' },
+        })
+      )
+    );
+
+    // 9. Non-owner member CANNOT modify projection metadata (e.g. groupName)
+    await assertFails(
+      updateDoc(doc(dbMember, 'publicLeaderboard', 'proj-tree-2'), {
+        groupName: 'Hijacked Group',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 10. Member CAN add ornament atomically with raw + projection updates,
+    //     but visual-field tampering in projection ornament is REJECTED
+    await assertFails(
+      runTransaction(dbMember, async (tx) => {
+        const treeRef = doc(dbMember, 'trees', 'proj-tree-2');
+        const contribRef = doc(treeRef, 'contributions', 'member-b');
+        const typeRef = doc(treeRef, 'typeCounts', 'classic-bauble');
+        const rawOrnRef = doc(treeRef, 'ornaments', 'tamper-orn');
+        const pubRef = doc(dbMember, 'publicLeaderboard', 'proj-tree-2');
+        const pubOrnRef = doc(pubRef, 'ornaments', 'tamper-orn');
+        tx.set(contribRef, {
+          contributionId: 'member-b',
+          treeId: 'proj-tree-2',
+          participantId: 'member-b',
+          ornamentId: 'tamper-orn',
+          catalogId: 'classic-bauble',
+          activeDecorationCount: 1,
+          status: 'editing',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(typeRef, { catalogId: 'classic-bauble', count: 1, updatedAt: serverTimestamp() });
+        tx.set(rawOrnRef, {
+          id: 'tamper-orn',
+          treeId: 'proj-tree-2',
+          contributorId: 'member-b',
+          contributionId: 'member-b',
+          catalogId: 'classic-bauble',
+          shape: 'bauble',
+          decorationType: 'bauble',
+          name: 'Red Bauble',
+          color: '#FF0000',
+          position: [0, 1.5, 0.8],
+          rotation: [0, 0, 0],
+          scale: 1,
+          metalness: 0.3,
+          roughness: 0.4,
+          status: 'active',
+          createdAt: serverTimestamp(),
+        });
+        tx.update(treeRef, {
+          contributorIds: ['member-b'],
+          ornamentCount: 1,
+          activeContributorCount: 1,
+          lastMutationOp: 'add',
+          lastMutationOrnamentId: 'tamper-orn',
+          lastMutationUid: 'member-b',
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(pubRef, validProjection('proj-tree-2', { activeContributorCount: 1, ornamentCount: 1 }));
+        tx.set(pubOrnRef, {
+          ...validPublicOrn('tamper-orn'),
+          color: '#000000', // visual tampering mismatching raw ornament
+        });
+      })
+    );
+
+    // 11. Projection creation for a deleted ornament is rejected
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'trees', 'proj-tree-2', 'ornaments', 'deleted-orn'), {
+        id: 'deleted-orn',
+        treeId: 'proj-tree-2',
+        contributorId: 'member-b',
+        catalogId: 'classic-bauble',
+        status: 'deleted',
+      });
+    });
+    await assertFails(
+      setDoc(
+        doc(dbOwner, 'publicLeaderboard', 'proj-tree-2', 'ornaments', 'deleted-orn'),
+        validPublicOrn('deleted-orn')
+      )
+    );
+
+    // 12. Owner opts out -> non-owner member CANNOT recreate projection
+    const optOutBatch = writeBatch(dbOwner);
+    optOutBatch.update(doc(dbOwner, 'trees', 'proj-tree-2'), {
+      leaderboardOptIn: false,
+      updatedAt: serverTimestamp(),
+    });
+    optOutBatch.delete(doc(dbOwner, 'publicLeaderboard', 'proj-tree-2'));
+    await assertSucceeds(optOutBatch.commit());
+
+    await assertFails(
+      setDoc(doc(dbMember, 'publicLeaderboard', 'proj-tree-2'), validProjection('proj-tree-2'))
+    );
   });
 });

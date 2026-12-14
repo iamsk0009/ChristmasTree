@@ -46,6 +46,7 @@ import FestiveToast from '../components/ui/FestiveToast';
 import LandingFooter from '../components/landing/LandingFooter';
 import ShareTreePanel from '../components/shared/ShareTreePanel';
 import TreePreviewImage from '../components/shared/TreePreviewImage';
+import LeaderboardOptInToggle from '../components/shared/LeaderboardOptInToggle';
 import PersonalCloudTreesSection from '../components/personal/PersonalCloudTreesSection';
 import {
   deleteShareTreePreview,
@@ -670,6 +671,15 @@ export default function MySharedTreesPage() {
                         {decorCount}{' '}
                         {decorCount === 1 ? 'Decoration' : 'Decorations'}
                       </span>
+                    </div>
+
+                    <div className="mt-3">
+                      <LeaderboardOptInToggle
+                        tree={tree}
+                        currentUserId={currentUserId}
+                        useCloudShared={useCloudShared}
+                        compact
+                      />
                     </div>
 
                     <div className="mt-3 flex items-center gap-2">

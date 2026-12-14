@@ -7,6 +7,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb, isFirebaseConfigured } from './firebase';
+import { buildPublicLeaderboardPayload } from '../../utils/leaderboardHelpers';
 
 export const TREE_PREVIEWS_COLLECTION = 'treePreviews';
 export const MAX_CLOUD_PREVIEW_BYTES = 153600; // 150 KB
@@ -57,6 +58,26 @@ export async function saveCloudTreePreview({
     previewUpdatedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+
+  if (isShared) {
+    const treeSnap = await getDoc(treeRef).catch(() => null);
+    const treeData = treeSnap?.exists() ? treeSnap.data() : null;
+    if (
+      treeData &&
+      treeData.visibility === 'public' &&
+      treeData.leaderboardOptIn === true &&
+      treeData.countersReconciled === true
+    ) {
+      batch.set(
+        doc(firestoreDb, 'publicLeaderboard', treeId),
+        buildPublicLeaderboardPayload(
+          treeId,
+          { ...treeData, previewVersion: resolvedVersion },
+          serverTimestamp()
+        )
+      );
+    }
+  }
 
   batch.set(previewRef, {
     treeId,
