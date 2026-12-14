@@ -44,12 +44,44 @@ export function computePinchSizePercent(startPercent, startDist, currentDist) {
 }
 
 /**
- * Manages camera-relative AR tree preview transform (position, rotationY, sizePercent/heightMeters),
- * sliders, reset/remove/restore actions, and touch gestures (drag move, pinch size, two-finger twist).
+ * Projects screen-space drag (dx, dy) onto the camera-relative horizontal XZ plane,
+ * keeping Y locked to the detected surface.
+ */
+export function computeHorizontalDragPosition({
+  startPosition,
+  dx,
+  dy,
+  cameraForwardXZ = [0, -1],
+  sensitivity = 0.004,
+}) {
+  const rawFx = Number(cameraForwardXZ?.[0]) || 0;
+  const rawFz = Number(cameraForwardXZ?.[1]) || 0;
+  const len = Math.hypot(rawFx, rawFz);
+  const fx = len > 1e-4 ? rawFx / len : 0;
+  const fz = len > 1e-4 ? rawFz / len : -1;
+
+  // Right vector on XZ plane = forward x up(0,1,0) = (-fz, fx)
+  const rx = -fz;
+  const rz = fx;
+
+  const rightDelta = (Number(dx) || 0) * sensitivity;
+  const forwardDelta = -(Number(dy) || 0) * sensitivity;
+
+  return [
+    startPosition[0] + rx * rightDelta + fx * forwardDelta,
+    startPosition[1],
+    startPosition[2] + rz * rightDelta + fz * forwardDelta,
+  ];
+}
+
+/**
+ * Manages surface-anchored AR tree transform (position, rotationY, sizePercent/heightMeters),
+ * sliders, reset/remove/restore actions, and touch gestures (horizontal drag move, pinch size, two-finger twist).
  */
 export function useARPlacement({
   defaultHeightMeters = AR_DEFAULT_HEIGHT_METERS,
   initialRotationY = 0,
+  getCameraForwardXZ = null,
 } = {}) {
   const baseHeight = clampARHeightMeters(defaultHeightMeters);
   const [placedTree, setPlacedTree] = useState(null); // { position, rotationY, sizePercent, heightMeters }
@@ -99,8 +131,23 @@ export function useARPlacement({
       liveTransformRef.current = next;
       setPlacedTree(next);
     },
-    [buildTransform]
+    [buildTransform, getCameraForwardXZ]
   );
+
+  const applyAnchorDelta = useCallback((dx, dy, dz) => {
+    previewPosRef.current = [
+      previewPosRef.current[0] + dx,
+      previewPosRef.current[1] + dy,
+      previewPosRef.current[2] + dz,
+    ];
+    if (liveTransformRef.current) {
+      const p = liveTransformRef.current.position;
+      liveTransformRef.current = {
+        ...liveTransformRef.current,
+        position: [p[0] + dx, p[1] + dy, p[2] + dz],
+      };
+    }
+  }, []);
 
   const setRotationDegrees = useCallback(
     (deg) => {
@@ -247,13 +294,18 @@ export function useARPlacement({
         g.moved = true;
 
         if (g.type === 'move') {
+          const forwardXZ =
+            typeof getCameraForwardXZ === 'function'
+              ? getCameraForwardXZ()
+              : [0, -1];
           liveTransformRef.current = {
             ...curr,
-            position: [
-              g.startPosition[0] + dx * 0.004,
-              g.startPosition[1] - dy * 0.004,
-              g.startPosition[2],
-            ],
+            position: computeHorizontalDragPosition({
+              startPosition: g.startPosition,
+              dx,
+              dy,
+              cameraForwardXZ: forwardXZ,
+            }),
           };
         } else if (g.type === 'rotate') {
           liveTransformRef.current = {
@@ -270,7 +322,7 @@ export function useARPlacement({
         }
       }
     },
-    [buildTransform]
+    [buildTransform, getCameraForwardXZ]
   );
 
   const handleTouchEnd = useCallback(() => {
@@ -304,5 +356,6 @@ export function useARPlacement({
     handleTouchStart,
     handleTouchMove,
     handleTouchEnd,
+    applyAnchorDelta,
   };
 }

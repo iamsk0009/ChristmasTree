@@ -61,8 +61,23 @@ test('buildExportableFairyLights preserves distinct hues in SDR range for all pa
     assert.equal(bulbs.length, 97, `${tc.name} default-density bulb count`);
 
     for (const bulb of bulbs) {
-      assert.equal(bulb.children.length, 1, 'Each bulb should have one socket cap');
-      assert.match(bulb.children[0].name, /^FairySocket_/);
+      assert.equal(bulb.rotation.order, 'YXZ');
+      assert.equal(bulb.children.length, 2, 'Each bulb should have a socket cap and subtle glow');
+      const socket = bulb.children.find((c) => c.name.startsWith('FairySocket_'));
+      const glow = bulb.children.find((c) => c.name.startsWith('FairyGlow_'));
+      assert.ok(socket, 'Socket mesh present');
+      assert.ok(glow, 'Glow mesh present');
+      assert.equal(socket.material.color.getHexString(), '16402b');
+      assert.equal(glow.material.transparent, true);
+      assert.equal(glow.material.depthWrite, false);
+      assert.equal(glow.material.toneMapped, false);
+      assert.ok(glow.material.opacity >= 0.14 && glow.material.opacity <= 0.26);
+      assert.equal(glow.material.color.getHex(), 0x000000);
+      assert.ok(
+        glow.material.emissive.r <= 1.0 &&
+          glow.material.emissive.g <= 1.0 &&
+          glow.material.emissive.b <= 1.0
+      );
     }
 
     const mats = getUniqueBulbMaterials(group);

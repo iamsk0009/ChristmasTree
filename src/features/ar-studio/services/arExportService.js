@@ -291,30 +291,44 @@ export function buildExportableFairyLights(
   );
 
   const bulbScale = THREE.MathUtils.clamp(heightMeters / 1.8, 0.45, 1.35);
-  const bulbPts = [
-    new THREE.Vector2(0.0, -0.018 * bulbScale),
-    new THREE.Vector2(0.012 * bulbScale, -0.016 * bulbScale),
-    new THREE.Vector2(0.017 * bulbScale, -0.002 * bulbScale),
-    new THREE.Vector2(0.014 * bulbScale, 0.014 * bulbScale),
-    new THREE.Vector2(0.006 * bulbScale, 0.025 * bulbScale),
-    new THREE.Vector2(0.0, 0.029 * bulbScale),
-  ];
-  const bulbGeo = new THREE.LatheGeometry(bulbPts, 10);
+
+  // Smooth, rounded miniature Christmas LED bulb profile (smaller & naturally proportional)
+  const bulbCurve = new THREE.SplineCurve([
+    new THREE.Vector2(0.0, -0.010 * bulbScale),
+    new THREE.Vector2(0.0085 * bulbScale, -0.009 * bulbScale),
+    new THREE.Vector2(0.011 * bulbScale, -0.001 * bulbScale),
+    new THREE.Vector2(0.0102 * bulbScale, 0.008 * bulbScale),
+    new THREE.Vector2(0.0068 * bulbScale, 0.0155 * bulbScale),
+    new THREE.Vector2(0.0028 * bulbScale, 0.0192 * bulbScale),
+    new THREE.Vector2(0.0, 0.0202 * bulbScale),
+  ]);
+  const bulbPts = bulbCurve.getPoints(10);
+  const bulbGeo = new THREE.LatheGeometry(bulbPts, 14);
   bulbGeo.computeVertexNormals();
 
+  // Clearly visible dark-green socket collar seated behind the LED dome
   const socketGeo = new THREE.CylinderGeometry(
-    0.009 * bulbScale,
-    0.011 * bulbScale,
-    0.014 * bulbScale,
-    6
+    0.0092 * bulbScale,
+    0.0112 * bulbScale,
+    0.016 * bulbScale,
+    10
   );
-  socketGeo.translate(0, -0.024 * bulbScale, 0);
+  socketGeo.translate(0, -0.017 * bulbScale, 0);
 
   const socketMat = new THREE.MeshStandardMaterial({
-    color: '#133524',
-    roughness: 0.65,
-    metalness: 0.15,
+    color: '#16402B',
+    roughness: 0.58,
+    metalness: 0.12,
   });
+
+  // Lightweight cross-platform translucent glow shell (compatible with WebXR & USDZ)
+  const glowGeo = new THREE.SphereGeometry(0.019 * bulbScale, 8, 6);
+  glowGeo.translate(0, 0.0045 * bulbScale, 0);
+  const glowOpacity = THREE.MathUtils.clamp(
+    0.14 + (lightsConfig.glowIntensity ?? 1.35) * 0.04,
+    0.14,
+    0.26
+  );
 
   const palette =
     Array.isArray(lightsConfig.colors) && lightsConfig.colors.length > 0
@@ -322,6 +336,7 @@ export function buildExportableFairyLights(
       : ['#FFF3D6'];
 
   const matByColor = new Map();
+  const glowMatByColor = new Map();
   const minY = heightMeters * 0.17;
   const maxY = heightMeters * 0.90;
   const fallbackMaxR = heightMeters * 0.34 * widthScale;
@@ -351,6 +366,7 @@ export function buildExportableFairyLights(
       const baseColor = new THREE.Color(hex);
       const diffuseColor = baseColor.clone().multiplyScalar(0.05);
       const emissiveColor = baseColor.clone().multiplyScalar(brightnessFactor);
+      const glowEmissiveColor = baseColor.clone().multiplyScalar(brightnessFactor * 0.72);
 
       matByColor.set(
         hex,
@@ -363,16 +379,37 @@ export function buildExportableFairyLights(
           toneMapped: false,
         })
       );
+
+      glowMatByColor.set(
+        hex,
+        new THREE.MeshStandardMaterial({
+          color: '#000000',
+          emissive: glowEmissiveColor,
+          emissiveIntensity: 1.0,
+          roughness: 1.0,
+          metalness: 0.0,
+          transparent: true,
+          opacity: glowOpacity,
+          depthWrite: false,
+          toneMapped: false,
+        })
+      );
     }
 
     const bulb = new THREE.Mesh(bulbGeo, matByColor.get(hex));
     bulb.name = `FairyBulb_${i}`;
     bulb.position.set(pos.x, pos.y, pos.z);
-    bulb.rotation.set(0.45, Math.atan2(pos.x, pos.z), pos.tiltZ);
+    // Apply yaw around Y before outward radial tilt so sockets tuck into foliage all 360 deg
+    bulb.rotation.order = 'YXZ';
+    bulb.rotation.set(0.55, Math.atan2(pos.x, pos.z), pos.tiltZ);
 
     const socket = new THREE.Mesh(socketGeo, socketMat);
     socket.name = `FairySocket_${i}`;
     bulb.add(socket);
+
+    const glow = new THREE.Mesh(glowGeo, glowMatByColor.get(hex));
+    glow.name = `FairyGlow_${i}`;
+    bulb.add(glow);
 
     group.add(bulb);
   }

@@ -443,7 +443,7 @@ export default function ARStudioPage() {
 
     try {
       const sessionInit = {
-        optionalFeatures: ['hit-test', 'dom-overlay', 'local-floor'],
+        optionalFeatures: ['hit-test', 'dom-overlay', 'local-floor', 'anchors'],
       };
       if (xrOverlayRef.current) {
         sessionInit.domOverlay = { root: xrOverlayRef.current };

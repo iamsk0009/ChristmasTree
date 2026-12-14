@@ -19,6 +19,7 @@ import ARPlacementReticle from './ARPlacementReticle.jsx';
 
 const _camForward = new THREE.Vector3();
 const _xrQuat = new THREE.Quaternion();
+const _anchorPos = [0, 0, 0];
 
 function XRSceneContent({
   xrSession,
@@ -31,8 +32,13 @@ function XRSceneContent({
   initHitTest,
   updateHitTest,
   cancelHitTest,
+  getAnchorPosition,
+  anchorOriginRef,
+  latestXRFrameRef,
+  cameraForwardXZRef,
+  onSurfaceReady,
+  onAnchorDrift,
   liveTransformRef,
-  onInitCameraPreview,
   onSessionError,
   onExposeRenderer,
   onDiagnosticsUpdate,
@@ -40,7 +46,7 @@ function XRSceneContent({
 }) {
   const { gl, scene, camera } = useThree();
   const placedGroupRef = useRef(null);
-  const previewInitRef = useRef(false);
+  const surfaceNotifiedRef = useRef(false);
   const diagRef = useRef({
     frames: 0,
     lastReportTs: performance.now(),
@@ -58,8 +64,13 @@ function XRSceneContent({
     const setupSession = async () => {
       try {
         gl.xr.enabled = true;
-        gl.xr.setReferenceSpaceType?.('local');
-        await gl.xr.setSession(xrSession);
+        try {
+          gl.xr.setReferenceSpaceType?.('local-floor');
+          await gl.xr.setSession(xrSession);
+        } catch {
+          gl.xr.setReferenceSpaceType?.('local');
+          await gl.xr.setSession(xrSession);
+        }
         if (cancelled) return;
         await initHitTest(xrSession).catch(() => {});
       } catch (err) {
@@ -79,34 +90,42 @@ function XRSceneContent({
 
   useFrame((_, __, xrFrame) => {
     const frameStart = performance.now();
-    if (gl.xr.isPresenting && xrFrame) {
-      updateHitTest(xrFrame);
-    }
+    latestXRFrameRef.current = xrFrame || null;
 
-    // Initialize camera-relative virtual preview once from the authoritative WebXR viewer pose
-    if (customTreeGroup && !previewInitRef.current && !isRemoved && gl.xr.isPresenting && xrFrame) {
+    if (gl.xr.isPresenting && xrFrame) {
+      if (!hasConfirmedPlacement) {
+        const pose = updateHitTest(xrFrame);
+        if (pose?.valid && !surfaceNotifiedRef.current) {
+          surfaceNotifiedRef.current = true;
+          onSurfaceReady?.();
+        }
+      } else {
+        const liveAnchor = getAnchorPosition?.(xrFrame, _anchorPos);
+        const origin = anchorOriginRef?.current;
+        if (liveAnchor && origin) {
+          const dx = liveAnchor[0] - origin[0];
+          const dy = liveAnchor[1] - origin[1];
+          const dz = liveAnchor[2] - origin[2];
+          if (Math.abs(dx) > 1e-5 || Math.abs(dy) > 1e-5 || Math.abs(dz) > 1e-5) {
+            origin[0] = liveAnchor[0];
+            origin[1] = liveAnchor[1];
+            origin[2] = liveAnchor[2];
+            onAnchorDrift?.(dx, dy, dz);
+          }
+        }
+      }
+
       const refSpace = gl.xr.getReferenceSpace?.();
       const viewerPose = refSpace ? xrFrame.getViewerPose(refSpace) : null;
-      const transform = viewerPose?.transform;
-
-      if (transform?.position && transform?.orientation) {
-        const { position, orientation } = transform;
+      const orientation = viewerPose?.transform?.orientation;
+      if (orientation) {
         _xrQuat.set(orientation.x, orientation.y, orientation.z, orientation.w);
         _camForward.set(0, 0, -1).applyQuaternion(_xrQuat);
         _camForward.y = 0;
-        if (_camForward.lengthSq() < 1e-4) {
-          _camForward.set(0, 0, -1);
-        } else {
+        if (_camForward.lengthSq() >= 1e-4) {
           _camForward.normalize();
-        }
-
-        const initialized = onInitCameraPreview?.([
-          position.x + _camForward.x * 2.5,
-          position.y - 0.95,
-          position.z + _camForward.z * 2.5,
-        ]);
-        if (initialized) {
-          previewInitRef.current = true;
+          cameraForwardXZRef.current[0] = _camForward.x;
+          cameraForwardXZRef.current[1] = _camForward.z;
         }
       }
     }
@@ -204,7 +223,19 @@ export default function AndroidWebXR({
   const [errorMessage, setErrorMessage] = useState(null);
   const [notification, setNotification] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
-  const { hitPoseRef, initHitTest, updateHitTest, cancelHitTest } = useARHitTest();
+  const latestXRFrameRef = useRef(null);
+  const anchorOriginRef = useRef(null);
+  const cameraForwardXZRef = useRef([0, -1]);
+  const isPlacingRef = useRef(false);
+  const {
+    hitPoseRef,
+    initHitTest,
+    updateHitTest,
+    cancelHitTest,
+    createAnchorAtCurrentHit,
+    getAnchorPosition,
+    clearAnchor,
+  } = useARHitTest();
 
   const notify = useCallback((key, message, options = {}) => {
     if (!options.force && lastNotifiedKeyRef.current === key) return;
@@ -224,6 +255,8 @@ export default function AndroidWebXR({
     setNotification((prev) => (prev?.id === id ? null : prev));
   }, []);
 
+  const getCameraForwardXZ = useCallback(() => cameraForwardXZRef.current, []);
+
   const {
     placedTree,
     isRemoved,
@@ -242,9 +275,11 @@ export default function AndroidWebXR({
     handleTouchStart,
     handleTouchMove,
     handleTouchEnd,
+    applyAnchorDelta,
   } = useARPlacement({
     defaultHeightMeters: serializedConfig?.targetHeightMeters || 1.8,
     initialRotationY: serializedConfig?.tree?.rotationY || 0,
+    getCameraForwardXZ,
   });
 
   const endSessionSafely = useCallback(async () => {
@@ -282,9 +317,9 @@ export default function AndroidWebXR({
             1.8
         );
         setCustomTreeGroup(builtGroup);
-        notify('session_ready', 'Your Christmas tree is ready! 🎄', {
-          variant: 'ready',
-          durationMs: 3200,
+        notify('session_ready', 'Move phone slowly to scan a flat floor or table.', {
+          variant: 'info',
+          durationMs: 4200,
         });
       } catch (err) {
         if (!cancelled) {
@@ -436,12 +471,15 @@ export default function AndroidWebXR({
   }, [resetAll, notify]);
 
   const handleRemoveTree = useCallback(() => {
+    clearAnchor();
+    anchorOriginRef.current = null;
+    setHasConfirmedPlacement(false);
     removeTree();
-    notify('tree_removed', 'Tree removed.', {
+    notify('tree_removed', 'Tree removed. Scan a flat surface to place again.', {
       variant: 'info',
       force: true,
     });
-  }, [removeTree, notify]);
+  }, [clearAnchor, removeTree, notify]);
 
   const handleRestoreTree = useCallback(() => {
     restoreTree();
@@ -487,33 +525,65 @@ export default function AndroidWebXR({
     placedTree?.rotationY ?? serializedConfig?.tree?.rotationY ?? 0
   );
 
+  const handleSurfaceReady = useCallback(() => {
+    notify('surface_ready', 'Flat surface detected. Tap to place your tree.', {
+      variant: 'ready',
+      durationMs: 3500,
+    });
+  }, [notify]);
+
   const handleOverlayTouchStart = useCallback(
-    (e) => {
-      if (!hasConfirmedPlacement && hitPoseRef.current?.valid && hitPoseRef.current?.position) {
-        initCameraPreview([...hitPoseRef.current.position]);
+    async (e) => {
+      if (!hasConfirmedPlacement) {
+        if (!hitPoseRef.current?.valid || !hitPoseRef.current?.position) {
+          notify('scan_surface', 'Point at a flat floor or table to place your tree.', {
+            variant: 'info',
+            force: true,
+          });
+          return;
+        }
+        if (isPlacingRef.current) return;
+        isPlacingRef.current = true;
+        const placedPos = [...hitPoseRef.current.position];
+        initCameraPreview(placedPos);
         setHasConfirmedPlacement(true);
-        notify('floor_placed', 'Tree placed on detected floor.', {
+        notify('floor_placed', 'Tree placed on flat surface.', {
           variant: 'success',
           force: true,
         });
+
+        try {
+          const anchor = await createAnchorAtCurrentHit(latestXRFrameRef.current);
+          anchorOriginRef.current = anchor ? [...placedPos] : null;
+        } finally {
+          isPlacingRef.current = false;
+        }
         return;
       }
       handleTouchStart(e);
     },
-    [hasConfirmedPlacement, hitPoseRef, initCameraPreview, notify, handleTouchStart]
+    [
+      hasConfirmedPlacement,
+      hitPoseRef,
+      initCameraPreview,
+      createAnchorAtCurrentHit,
+      notify,
+      handleTouchStart,
+    ]
   );
 
   const overlayUI = (
     <>
-      {!isRemoved && Boolean(placedTree) && (
-        <div
-          className="pointer-events-auto fixed inset-0 z-10 touch-none"
-          onTouchStart={handleOverlayTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={onGestureTouchEnd}
-          onTouchCancel={onGestureTouchEnd}
-        />
-      )}
+      {Boolean(customTreeGroup) &&
+        (!hasConfirmedPlacement || (!isRemoved && Boolean(placedTree))) && (
+          <div
+            className="pointer-events-auto fixed inset-0 z-10 touch-none"
+            onTouchStart={handleOverlayTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={onGestureTouchEnd}
+            onTouchCancel={onGestureTouchEnd}
+          />
+        )}
       <ARControls
         isTreeVisible={!isRemoved && Boolean(placedTree)}
         isRemoved={isRemoved}
@@ -577,8 +647,13 @@ export default function AndroidWebXR({
           initHitTest={initHitTest}
           updateHitTest={updateHitTest}
           cancelHitTest={cancelHitTest}
+          getAnchorPosition={getAnchorPosition}
+          anchorOriginRef={anchorOriginRef}
+          latestXRFrameRef={latestXRFrameRef}
+          cameraForwardXZRef={cameraForwardXZRef}
+          onSurfaceReady={handleSurfaceReady}
+          onAnchorDrift={applyAnchorDelta}
           liveTransformRef={liveTransformRef}
-          onInitCameraPreview={initCameraPreview}
           onSessionError={handleSessionError}
           onDiagnosticsUpdate={setDiagnostics}
           modelLoadMs={modelLoadMs}
