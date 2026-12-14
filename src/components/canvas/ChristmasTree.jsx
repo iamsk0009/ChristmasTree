@@ -397,7 +397,7 @@ function ChristmasTree({
         color: '#E7C35B',
         metalness: 0.72,
         roughness: 0.22,
-        scale: 0.135,
+        scale: 0.14,
         isWishKeepsake: true,
         contributorLabel,
       };

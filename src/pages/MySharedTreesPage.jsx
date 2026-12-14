@@ -40,7 +40,7 @@ import { isFirebaseConfigured } from '../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import { setEnvironmentPreset } from '../features/environment/environmentSlice';
 import { setTreeColor } from '../features/tree/treeSlice';
-import villageBg from '../assets/backgrounds/christmas-village 2.png';
+import villageBg from '../assets/backgrounds/christmas-village-2.webp';
 import TopNav from '../components/ui/TopNav';
 import FestiveToast from '../components/ui/FestiveToast';
 import LandingFooter from '../components/landing/LandingFooter';

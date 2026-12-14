@@ -7,7 +7,7 @@ import {
   subscribeToSharePreview,
 } from '../../services/sharePreviewService';
 import { getCloudTreePreview } from '../../services/firebase/treePreviewService';
-import cleanVillageBg from '../../assets/backgrounds/christmas-village 2.png';
+import cleanVillageBg from '../../assets/backgrounds/christmas-village-card.webp';
 
 /**
  * Lightweight, WebGL-free tree preview card image backed by IndexedDB L1 cache

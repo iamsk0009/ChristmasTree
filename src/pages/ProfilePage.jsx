@@ -6,7 +6,7 @@ import { selectCurrentUser, updateProfile } from '../features/auth/authSlice';
 import { selectSavedTrees } from '../features/savedTrees/savedTreesSlice';
 import TopNav from '../components/ui/TopNav';
 import LandingFooter from '../components/landing/LandingFooter';
-import villageBg from '../assets/backgrounds/christmas-village 2.png';
+import villageBg from '../assets/backgrounds/christmas-village-2.webp';
 
 const AVATAR_COLORS = ['#D6AD43', '#15803D', '#B91C1C', '#2563EB', '#7C3AED'];
 

@@ -12,19 +12,13 @@ import { ORNAMENT_ITEMS } from '../../data/decorationCatalog';
 import { getWishById } from '../../services/firebase/wishService';
 import OrnamentVisual from './OrnamentVisual';
 
-function formatShortRevealDate(revealAt = DEFAULT_CHRISTMAS_REVEAL_AT) {
+function formatMonthDayRevealDate(revealAt = DEFAULT_CHRISTMAS_REVEAL_AT) {
   const ts = getRevealTimestamp(revealAt);
   return new Date(ts).toLocaleDateString('en-US', {
-    month: 'short',
+    month: 'long',
     day: 'numeric',
     timeZone: CHRISTMAS_REVEAL_TIME_ZONE,
   });
-}
-
-function formatRemainingTime(revealAt, now) {
-  const { days, hours, minutes, seconds } = getRemainingTimeParts(revealAt, now);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${days}d ${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s`;
 }
 
 function getRemainingTimeParts(revealAt, now) {
@@ -42,7 +36,6 @@ export default function WishDetailModal({
   wish,
   onClose,
   onBack,
-  presentation = 'default',
 }) {
   const [now, setNow] = useState(() => new Date());
   const [loadedMessage, setLoadedMessage] = useState(null);
@@ -81,11 +74,14 @@ export default function WishDetailModal({
   useEffect(() => {
     if (!wish) return undefined;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      if (onBack) onBack();
+      else onClose?.();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [wish, onClose]);
+  }, [wish, onBack, onClose]);
 
   if (!wish) return null;
 
@@ -93,224 +89,145 @@ export default function WishDetailModal({
     ? ORNAMENT_ITEMS.find((o) => o.id === wish.ornamentId) || null
     : null;
   const senderLabel = wish.isAnonymous ? 'Anonymous' : wish.publicSenderName || 'Anonymous';
-  const shortDate = formatShortRevealDate(wish.revealAt);
+  const openMonthDay = formatMonthDayRevealDate(wish.revealAt);
   const openDateFull = formatRevealDateLabel(wish.revealAt);
 
-  if (presentation === 'creator') {
-    const countdownParts = getRemainingTimeParts(wish.revealAt, now);
-    const countdownUnits = [
-      ['Days', countdownParts.days],
-      ['Hours', countdownParts.hours],
-      ['Minutes', countdownParts.minutes],
-      ['Seconds', countdownParts.seconds],
-    ];
-
-    return createPortal(
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Wish details from ${senderLabel}`}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) onClose?.();
-        }}
-        className="fixed inset-0 z-[120] flex items-center justify-center bg-[#020D0A]/35 p-3 backdrop-blur-md sm:p-6"
-      >
-        <section className="ct-wishes-glass relative flex max-h-[calc(100dvh-24px)] w-full max-w-[440px] flex-col overflow-hidden rounded-[28px] text-[#F7F3E9] sm:max-h-[calc(100dvh-48px)]">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close wish details and return to Creator"
-            className="ct-wishes-glass-control absolute right-3 top-3 z-10 flex h-10 w-10 items-center justify-center rounded-full text-[#D9E5DF] transition hover:border-[#D6AD43]/40 hover:text-[#F5D78E]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-
-          <div className="ct-scroll min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-6 text-center sm:px-7 sm:pt-7">
-            <div className="mb-2 flex justify-center">
-              <span className="ct-wishes-glass-control flex h-[76px] w-[76px] items-center justify-center rounded-full border-[#D6AD43]/25">
-                <OrnamentVisual
-                  ornamentId={ornament?.id || 'classic-bauble'}
-                  size={58}
-                  className="drop-shadow-[0_8px_16px_rgba(0,0,0,0.35)]"
-                />
-              </span>
-            </div>
-            <p className="text-sm font-medium tracking-wide text-[#E5EFEA]">From {senderLabel}</p>
-
-            {revealed ? (
-              <div className="mt-5">
-                <div className="mb-3 flex items-center justify-center gap-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#E7C35B]">
-                  <Sparkles className="h-3.5 w-3.5" />Unlocked for Christmas
-                </div>
-                <div className="ct-wishes-glass-card rounded-2xl border-[#D6AD43]/25 px-4 py-4 text-left sm:px-5">
-                  <p className="whitespace-pre-wrap break-words font-editorial text-base leading-7 text-[#F7F3E9]">{displayMessage}</p>
-                  <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/10 pt-3 text-[11px] text-[#B8C9C1]">
-                    <span className="truncate font-semibold text-[#F5D78E]">{senderLabel}</span>
-                    <span className="inline-flex shrink-0 items-center gap-1.5"><Calendar className="h-3 w-3 text-[#D6AD43]" />{openDateFull}</span>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="mt-4">
-                <span className="ct-wishes-glass-control mx-auto flex h-9 w-9 items-center justify-center rounded-full border-[#D6AD43]/25 text-[#F5D78E]">
-                  <Lock className="h-4 w-4" />
-                </span>
-                <h2 className="mt-2.5 font-editorial text-xl font-semibold tracking-tight text-[#F7F3E9] sm:text-2xl">
-                  Opens {shortDate}
-                </h2>
-                <p className="mx-auto mt-1.5 max-w-[290px] text-xs leading-relaxed text-[#BDCEC6]">
-                  A little note from a friend, saved for opening day.
-                </p>
-                <p className="mt-4 text-[9px] font-semibold uppercase tracking-[0.18em] text-[#AFC2B9]">Christmas Countdown</p>
-                <div className="mt-2 grid grid-cols-4 gap-2">
-                  {countdownUnits.map(([label, value]) => (
-                    <div key={label} className="ct-wishes-glass-card rounded-xl border-[#D6AD43]/20 px-1.5 py-2">
-                      <div className="font-editorial text-lg font-semibold leading-none text-[#F5D78E]">{String(value).padStart(2, '0')}</div>
-                      <div className="mt-1 text-[8px] font-medium uppercase tracking-[0.1em] text-[#AFC2B9]">{label}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <footer className="ct-wishes-glass-control flex shrink-0 gap-2 border-x-0 border-b-0 border-t-[#D6AD43]/15 px-4 py-3 sm:px-5">
-            {onBack && (
-              <button
-                type="button"
-                onClick={onBack}
-                className="ct-wishes-glass-control inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border-[#D6AD43]/25 px-3 text-xs font-semibold text-[#E5EFEA] transition hover:border-[#D6AD43]/45 hover:bg-white/[0.08]"
-              >
-                <ArrowLeft className="h-3.5 w-3.5 text-[#D6AD43]" />Back to Wishes
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl bg-gradient-to-r from-[#E7C35B] to-[#C9A64B] px-4 text-xs font-semibold text-[#061812] shadow-[0_6px_18px_rgba(214,173,67,0.18)] transition hover:brightness-110"
-            >
-              Close
-            </button>
-          </footer>
-        </section>
-      </div>,
-      document.body
-    );
-  }
+  const countdownParts = getRemainingTimeParts(wish.revealAt, now);
+  const countdownUnits = [
+    ['Days', countdownParts.days],
+    ['Hours', countdownParts.hours],
+    ['Minutes', countdownParts.minutes],
+    ['Seconds', countdownParts.seconds],
+  ];
 
   return createPortal(
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Christmas Wish Details"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
+      aria-label={`Wish details from ${senderLabel}`}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose?.();
       }}
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-[#020B0D]/65 p-4 backdrop-blur-md sm:p-6"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-[#020B09]/18 p-3 sm:p-6"
     >
-      <div className="wish-popup-enter relative w-full max-w-[380px] overflow-hidden rounded-[28px] border border-[#5EEAD4]/28 bg-gradient-to-b from-[#177872]/85 via-[#115F5B]/88 to-[#0B4744]/92 px-6 pb-6 pt-8 text-center text-[#F7F3E9] shadow-[0_28px_72px_rgba(0,0,0,0.6),0_0_40px_rgba(45,212,191,0.12),inset_0_1px_0_rgba(204,251,241,0.3)] backdrop-blur-xl sm:px-7 sm:pb-7 sm:pt-9">
-        {/* Subtle cyan/teal top edge highlight & soft ambient glow */}
+      <section
+        className="wish-popup-enter relative flex max-h-[calc(100dvh-24px)] w-full max-w-[420px] flex-col overflow-hidden rounded-[28px] border border-[#E5C158]/50 bg-gradient-to-br from-[#0F634C]/28 via-[#073D31]/24 to-[#042820]/34 text-[#F7F3E9] shadow-[0_28px_72px_rgba(0,0,0,0.48),0_0_32px_rgba(214,173,67,0.14),inset_0_1px_0_rgba(255,250,235,0.34),inset_0_-1px_0_rgba(229,193,88,0.18)] backdrop-blur-2xl sm:max-h-[calc(100dvh-48px)]"
+      >
+        {/* Top champagne-gold glass edge reflection & subtle corner sheen */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-[#99F6E4]/65 to-transparent"
+          className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-[#F7DF94]/90 to-transparent"
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-4 h-32 w-32 -translate-x-1/2 rounded-full bg-[#2DD4BF]/16 blur-2xl"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_18%_8%,rgba(255,255,255,0.14),transparent_42%),radial-gradient(circle_at_84%_92%,rgba(214,173,67,0.12),transparent_44%)]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 top-3 h-28 w-28 -translate-x-1/2 rounded-full bg-[#D6AD43]/14 blur-2xl"
         />
 
-        {/* 1. Close icon in top-right corner */}
         <button
           type="button"
           onClick={onClose}
           aria-label="Close wish details"
-          className="absolute right-4 top-4 z-10 flex h-8 w-8 items-center justify-center rounded-full text-[#CCFBF1]/75 transition-colors hover:bg-white/10 hover:text-white"
+          className="absolute right-3.5 top-3.5 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-[#E5C158]/30 bg-[#062920]/45 text-[#E5EFEA] shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-md transition hover:border-[#E5C158]/65 hover:text-[#F5D78E]"
         >
-          <X className="h-4.5 w-4.5" />
+          <X className="h-4 w-4" />
         </button>
 
-        {/* 2. Large bare selected ornament centered near the top */}
-        <div className="wish-ornament-float relative mx-auto mb-2.5 flex items-center justify-center">
-          <OrnamentVisual
-            ornamentId={ornament?.id || 'classic-bauble'}
-            size={88}
-            className="drop-shadow-[0_12px_20px_rgba(0,0,0,0.38)]"
-          />
-        </div>
+        <div className="ct-scroll relative min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-6 text-center sm:px-7 sm:pt-7">
+          {/* Glass Christmas ornament at top */}
+          <div className="mb-2.5 flex justify-center">
+            <span className="relative flex h-[78px] w-[78px] items-center justify-center rounded-full border border-[#E5C158]/45 bg-[#08382C]/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_10px_24px_rgba(0,0,0,0.25)] backdrop-blur-md">
+              <OrnamentVisual
+                ornamentId={ornament?.id || 'red-ball'}
+                size={56}
+                className="drop-shadow-[0_8px_16px_rgba(0,0,0,0.4)]"
+              />
+            </span>
+          </div>
 
-        {/* 3. Sender name below the ornament */}
-        <p className="text-sm font-medium tracking-wide text-[#F0FDFA]/90">
-          From {senderLabel}
-        </p>
+          <p className="mx-auto max-w-[280px] truncate text-sm font-medium tracking-wide text-[#F7F3E9] drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]">
+            From {senderLabel}
+          </p>
 
-        {revealed ? (
-          <div className="mt-5 space-y-3.5 text-left">
-            <div className="flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#99F6E4]">
-              <Sparkles className="h-3.5 w-3.5 text-[#F5D78E]" />
-              <span>Unlocked for Christmas</span>
-            </div>
-
-            <div
-              style={{
-                backgroundImage:
-                  'repeating-linear-gradient(to bottom, transparent 0px, transparent 31px, rgba(180, 155, 108, 0.2) 31px, rgba(180, 155, 108, 0.2) 32px)',
-                backgroundPosition: '0 16px',
-              }}
-              className="rounded-2xl border border-[#D6AD43]/40 bg-[#FBF6EC] px-5 py-4 text-[#1A2421] shadow-lg"
-            >
-              <p className="whitespace-pre-wrap break-words font-editorial text-base leading-[32px]">
-                “{displayMessage}”
-              </p>
-              <div className="mt-3 flex items-center justify-between border-t border-[#1A2421]/10 pt-2.5 text-[11px] text-[#5B5347]">
-                <span className="font-semibold text-[#14532D]">
-                  — {senderLabel}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Calendar className="h-3 w-3 text-[#8B1E24]" />
-                  {openDateFull}
-                </span>
+          {revealed ? (
+            <div className="mt-5">
+              <div className="mb-3 flex items-center justify-center gap-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#E7C35B]">
+                <Sparkles className="h-3.5 w-3.5" />
+                Unlocked for Christmas
+              </div>
+              <div className="rounded-2xl border border-[#E5C158]/35 bg-[#062B21]/40 px-4 py-4 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-md sm:px-5">
+                <p className="whitespace-pre-wrap break-words font-editorial text-base leading-7 text-[#F7F3E9]">
+                  {displayMessage}
+                </p>
+                <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/10 pt-3 text-[11px] text-[#D1E0D9]">
+                  <span className="truncate font-semibold text-[#F5D78E]">{senderLabel}</span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5">
+                    <Calendar className="h-3 w-3 text-[#D6AD43]" />
+                    {openDateFull}
+                  </span>
+                </div>
               </div>
             </div>
-          </div>
-        ) : (
-          <div className="mt-6 flex flex-col items-center">
-            {/* 4. Gold lock icon */}
-            <Lock
-              aria-hidden="true"
-              className="h-5 w-5 text-[#F2C94C] drop-shadow-[0_2px_8px_rgba(242,201,76,0.35)]"
-            />
-
-            {/* 5. Heading: "Opens Dec 25" */}
-            <h3 className="mt-2.5 text-2xl font-bold tracking-tight text-white sm:text-[26px]">
-              Opens {shortDate}
-            </h3>
-
-            {/* 6. Description */}
-            <p className="mt-2 max-w-[270px] text-[13px] leading-relaxed text-[#D5F5F0]/85">
-              A little note from a friend, saved for opening day.
-            </p>
-
-            {/* 6. "Christmas countdown" label & 7. Live countdown timer directly underneath */}
-            <div className="mt-4 flex flex-col items-center gap-1">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#99F6E4]/85">
-                Christmas countdown
+          ) : (
+            <div className="mt-4">
+              <span className="mx-auto flex h-9 w-9 items-center justify-center rounded-full border border-[#E5C158]/40 bg-[#07362A]/40 text-[#F5D78E] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] backdrop-blur-md">
+                <Lock className="h-4 w-4" aria-hidden="true" />
               </span>
-              <p className="font-mono text-sm font-semibold tracking-wider text-white">
-                {formatRemainingTime(wish.revealAt, now)}
-              </p>
-            </div>
-          </div>
-        )}
 
-        {/* 8. Large coral-red Back button at the bottom */}
-        <button
-          type="button"
-          onClick={onClose}
-          className="mt-6 inline-flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-gradient-to-r from-[#FF4F64] to-[#F43F5E] px-6 py-3 text-sm font-semibold text-white shadow-[0_10px_24px_rgba(244,63,94,0.35)] transition-all hover:brightness-105 active:scale-[0.99]"
-        >
-          Back
-        </button>
-      </div>
+              <h2 className="mt-2.5 font-editorial text-xl font-semibold tracking-tight text-[#F7F3E9] drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] sm:text-2xl">
+                Opens {openMonthDay}
+              </h2>
+
+              <p className="mx-auto mt-1.5 max-w-[280px] text-xs leading-relaxed text-[#E0ECE6] drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]">
+                A little note from a friend, saved for opening day.
+              </p>
+
+              <p className="mt-4 text-[9px] font-semibold uppercase tracking-[0.18em] text-[#D0E0D8]">
+                Christmas Countdown
+              </p>
+
+              <div className="mt-2 grid grid-cols-4 gap-2">
+                {countdownUnits.map(([label, value]) => (
+                  <div
+                    key={label}
+                    className="rounded-xl border border-[#E5C158]/32 bg-[#07362A]/35 px-1.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_6px_16px_rgba(0,0,0,0.18)] backdrop-blur-md"
+                  >
+                    <div className="font-editorial text-lg font-semibold leading-none text-[#F5D78E] sm:text-xl">
+                      {String(value).padStart(2, '0')}
+                    </div>
+                    <div className="mt-1 text-[8px] font-medium uppercase tracking-[0.1em] text-[#D0E0D8]">
+                      {label}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <footer className="relative flex shrink-0 gap-2 border-t border-[#E5C158]/25 bg-[#052920]/30 px-4 py-3 backdrop-blur-md sm:px-5">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-[#E5C158]/35 bg-[#07362A]/40 px-3 text-xs font-semibold text-[#F0F7F4] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-md transition hover:border-[#E5C158]/60 hover:bg-white/[0.08]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5 text-[#D6AD43]" />
+              Back to Wishes
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl bg-gradient-to-r from-[#F3D77D] via-[#E2BA4E] to-[#C89B32] px-4 text-xs font-semibold text-[#061812] shadow-[0_8px_20px_rgba(214,173,67,0.24)] transition hover:brightness-105 active:scale-[0.99]"
+          >
+            Close
+          </button>
+        </footer>
+      </section>
     </div>,
     document.body
   );

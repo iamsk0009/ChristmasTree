@@ -177,48 +177,99 @@ const OrnamentMesh = memo(function OrnamentMesh({
 
       {showActiveContributorLabel && (
         <Html
-          position={[0, shape === 'gift' ? -0.26 : -0.78, 0]}
+          position={[
+            0,
+            shape === 'gift' ? -0.26 : isWishOrnament ? -0.96 : -0.78,
+            0,
+          ]}
           center
           distanceFactor={4.6}
           zIndexRange={[15, 0]}
         >
           <div
             ref={labelRef}
-            className="pointer-events-none max-w-[68px] select-none truncate rounded-full border border-[#FAF7F0]/14 bg-[#061E18]/86 px-[7px] py-[2.5px] text-[8.5px] font-normal leading-none tracking-wide text-[#FAF7F0]/95 shadow-sm transition-opacity duration-150 sm:max-w-[76px] sm:text-[9.5px]"
+            className={
+              isWishOrnament
+                ? 'pointer-events-none inline-flex max-w-[88px] select-none items-center gap-1 rounded-full border border-[#E5C158]/55 bg-[#041A14]/65 px-2 py-[3px] text-[8.5px] font-medium leading-none tracking-wide text-[#FAF7F0] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_12px_rgba(0,0,0,0.38)] backdrop-blur-md transition-opacity duration-150 sm:max-w-[100px] sm:text-[9.5px]'
+                : 'pointer-events-none max-w-[68px] select-none truncate rounded-full border border-[#FAF7F0]/14 bg-[#061E18]/86 px-[7px] py-[2.5px] text-[8.5px] font-normal leading-none tracking-wide text-[#FAF7F0]/95 shadow-sm transition-opacity duration-150 sm:max-w-[76px] sm:text-[9.5px]'
+            }
           >
-            {contributorLabel}
+            {isWishOrnament && (
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="h-2.5 w-2.5 shrink-0 text-[#F5D78E]"
+              >
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            )}
+            <span className="truncate">{contributorLabel}</span>
           </div>
         </Html>
       )}
 
       {shape === 'bauble' && (
         <group>
-          <mesh
-            geometry={assets.baubleSphereGeo}
-            material={assets.getMaterial({
-              color,
-              metalness,
-              roughness,
-              envMapIntensity: 1.25,
-            })}
-          />
-          <mesh
-            geometry={assets.baubleCapGeo}
-            material={assets.goldCapMat}
-            position={[0, 0.49, 0]}
-          />
-          <mesh
-            geometry={assets.baubleRingGeo}
-            material={assets.goldRingMat}
-            position={[0, 0.6, 0]}
-          />
-          {item.isWishKeepsake && (
-            <mesh
-              geometry={assets.selectTorusGeo}
-              material={assets.goldRingMat}
-              rotation={[Math.PI / 2, 0, 0]}
-              scale={[0.88, 0.88, 0.88]}
-            />
+          {item.isWishKeepsake ? (
+            <>
+              {/* Reliable rich ruby-red glossy glass-like bauble with strong white highlights */}
+              <mesh
+                geometry={assets.baubleSphereGeo}
+                material={assets.wishGlassMat}
+              />
+              {/* Subtle golden filigree equator & upper collar */}
+              <mesh
+                geometry={assets.wishGoldBandGeo}
+                material={assets.wishGoldDetailMat}
+                rotation={[Math.PI / 2, 0, 0]}
+              />
+              <mesh
+                geometry={assets.wishUpperCollarGeo}
+                material={assets.wishGoldDetailMat}
+                position={[0, 0.43, 0]}
+                rotation={[Math.PI / 2, 0, 0]}
+              />
+              <mesh
+                geometry={assets.baubleCapGeo}
+                material={assets.wishGoldDetailMat}
+                position={[0, 0.5, 0]}
+                scale={[1.24, 1.24, 1.24]}
+              />
+              <mesh
+                geometry={assets.baubleRingGeo}
+                material={assets.wishGoldDetailMat}
+                position={[0, 0.64, 0]}
+                scale={[1.28, 1.28, 1.28]}
+              />
+            </>
+          ) : (
+            <>
+              <mesh
+                geometry={assets.baubleSphereGeo}
+                material={assets.getMaterial({
+                  color,
+                  metalness,
+                  roughness,
+                  envMapIntensity: 1.25,
+                })}
+              />
+              <mesh
+                geometry={assets.baubleCapGeo}
+                material={assets.goldCapMat}
+                position={[0, 0.49, 0]}
+              />
+              <mesh
+                geometry={assets.baubleRingGeo}
+                material={assets.goldRingMat}
+                position={[0, 0.6, 0]}
+              />
+            </>
           )}
         </group>
       )}
@@ -445,6 +496,56 @@ function TreeOrnaments({
 
   const assets = useMemo(() => {
     const caneStripeMap = createCandyCaneStripeTexture();
+    // Procedural studio reflection map so ruby-red glass & gold cap show crisp highlights
+    // from every angle even without a scene-wide <Environment> cubemap.
+    const envW = 64;
+    const envH = 32;
+    const envData = new Uint8Array(envW * envH * 4);
+    for (let y = 0; y < envH; y += 1) {
+      const v = y / (envH - 1);
+      for (let x = 0; x < envW; x += 1) {
+        const u = x / (envW - 1);
+        const idx = (y * envW + x) * 4;
+        // Deep emerald-night ambient base
+        let r = 14;
+        let g = 34;
+        let b = 28;
+        // Primary upper-left warm-white softbox highlight
+        const d1 = Math.hypot((u - 0.25) * 1.4, (v - 0.72) * 1.8);
+        if (d1 < 0.24) {
+          const k = Math.pow(1 - d1 / 0.24, 1.6);
+          r += 240 * k;
+          g += 235 * k;
+          b += 225 * k;
+        }
+        // Secondary right-side champagne-gold rim reflection
+        const d2 = Math.hypot((u - 0.78) * 1.5, (v - 0.62) * 1.7);
+        if (d2 < 0.22) {
+          const k = Math.pow(1 - d2 / 0.22, 1.7);
+          r += 235 * k;
+          g += 205 * k;
+          b += 145 * k;
+        }
+        // Subtle lower snow bounce
+        if (v < 0.22) {
+          const k = (0.22 - v) / 0.22;
+          r += 55 * k;
+          g += 75 * k;
+          b += 85 * k;
+        }
+        envData[idx] = Math.min(255, Math.round(r));
+        envData[idx + 1] = Math.min(255, Math.round(g));
+        envData[idx + 2] = Math.min(255, Math.round(b));
+        envData[idx + 3] = 255;
+      }
+    }
+    const wishGlassEnvMap = new THREE.DataTexture(envData, envW, envH, THREE.RGBAFormat);
+    wishGlassEnvMap.mapping = THREE.EquirectangularReflectionMapping;
+    wishGlassEnvMap.colorSpace = THREE.SRGBColorSpace;
+    wishGlassEnvMap.magFilter = THREE.LinearFilter;
+    wishGlassEnvMap.minFilter = THREE.LinearFilter;
+    wishGlassEnvMap.needsUpdate = true;
+
     const materialCache = new Map();
     const getMaterial = ({
       color,
@@ -474,6 +575,7 @@ function TreeOrnaments({
     return {
       materialCache,
       getMaterial,
+      wishGlassEnvMap,
       // Custom procedural geometries
       starGeo: createStarGeometry(5, 0.52, 0.23, 0.18),
       bellGeo: createBellGeometry(),
@@ -485,6 +587,8 @@ function TreeOrnaments({
       baubleSphereGeo: new THREE.SphereGeometry(0.48, 28, 28),
       baubleCapGeo: new THREE.CylinderGeometry(0.11, 0.135, 0.12, 16),
       baubleRingGeo: new THREE.TorusGeometry(0.075, 0.02, 8, 18),
+      wishGoldBandGeo: new THREE.TorusGeometry(0.484, 0.02, 8, 28),
+      wishUpperCollarGeo: new THREE.TorusGeometry(0.22, 0.015, 8, 24),
       bellRingGeo: new THREE.TorusGeometry(0.08, 0.022, 8, 18),
       bellClapperGeo: new THREE.SphereGeometry(0.115, 14, 14),
       starRingGeo: new THREE.TorusGeometry(0.065, 0.018, 8, 16),
@@ -524,6 +628,33 @@ function TreeOrnaments({
       caneRedMat: new THREE.MeshStandardMaterial({ color: '#DC2626', metalness: 0.12, roughness: 0.28 }),
       giftRibbonMat: new THREE.MeshStandardMaterial({ color: '#D6AD43', metalness: 0.6, roughness: 0.3 }),
       giftBowMat: new THREE.MeshStandardMaterial({ color: '#D6AD43', metalness: 0.7, roughness: 0.25 }),
+      wishGlassMat: new THREE.MeshPhysicalMaterial({
+        color: '#C81E2B',
+        emissive: '#88131B',
+        emissiveIntensity: 0.36,
+        metalness: 0.14,
+        roughness: 0.06,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        specularIntensity: 1.0,
+        specularColor: new THREE.Color('#FFFFFF'),
+        sheen: 0.35,
+        sheenRoughness: 0.22,
+        sheenColor: new THREE.Color('#FDBA74'),
+        ior: 1.6,
+        reflectivity: 1.0,
+        envMap: wishGlassEnvMap,
+        envMapIntensity: 2.2,
+      }),
+      wishGoldDetailMat: new THREE.MeshStandardMaterial({
+        color: '#F5D76E',
+        emissive: '#8A6314',
+        emissiveIntensity: 0.22,
+        metalness: 0.9,
+        roughness: 0.15,
+        envMap: wishGlassEnvMap,
+        envMapIntensity: 1.6,
+      }),
     };
   }, []);
 

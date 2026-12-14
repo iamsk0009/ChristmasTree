@@ -18,7 +18,7 @@ import LandingFooter from '../components/landing/LandingFooter';
 import ChristmasScene from '../components/canvas/ChristmasScene';
 import TreePreviewImage from '../components/shared/TreePreviewImage';
 import { getSharedPreviewKey } from '../services/sharePreviewService';
-import villageBg from '../assets/backgrounds/christmas-village 2.png';
+import villageBg from '../assets/backgrounds/christmas-village-2.webp';
 
 export default function ExplorePage() {
   const publicTrees = useAppSelector(selectPublicSharedTrees);

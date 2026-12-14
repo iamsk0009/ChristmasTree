@@ -1,6 +1,6 @@
 import { ArrowRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import villageBg from '../../assets/backgrounds/christmas-village.png';
+import villageBg from '../../assets/backgrounds/christmas-village.webp';
 
 export default function FinalCTA() {
   const navigate = useNavigate();

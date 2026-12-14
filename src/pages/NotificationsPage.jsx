@@ -8,7 +8,7 @@ import {
 } from '../features/auth/authSlice';
 import TopNav from '../components/ui/TopNav';
 import LandingFooter from '../components/landing/LandingFooter';
-import villageBg from '../assets/backgrounds/christmas-village 2.png';
+import villageBg from '../assets/backgrounds/christmas-village-2.webp';
 
 const CATEGORIES = [
   { id: 'all', label: 'All' },

@@ -13,7 +13,7 @@ import {
 } from '../utils/christmasReveal';
 import TopNav from '../components/ui/TopNav';
 import LandingFooter from '../components/landing/LandingFooter';
-import villageBg from '../assets/backgrounds/christmas-village 2.png';
+import villageBg from '../assets/backgrounds/christmas-village-2.webp';
 
 export default function MemoriesPage() {
   const user = useAppSelector(selectCurrentUser);

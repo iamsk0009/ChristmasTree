@@ -42,7 +42,8 @@ export function placeWishOrnamentOnTree({
     const angle = ((seed % 360) * (Math.PI / 180)) + attempt * GOLDEN_ANGLE;
 
     const t = Math.min(1, Math.max(0, (y - 0.6) / (treeHeight - 0.6)));
-    const r = Math.max(0.24, Math.pow(1 - t, 0.82) * maxRadius * 0.94);
+    // Place slightly forward of the outer foliage tips so the entire bauble remains visible
+    const r = Math.max(0.3, Math.pow(1 - t, 0.82) * 1.48 * 1.02 + 0.06);
 
     const candidatePos = [
       Number((Math.cos(angle) * r).toFixed(3)),

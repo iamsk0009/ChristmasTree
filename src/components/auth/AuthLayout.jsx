@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
-import cleanVillageBg from '../../assets/backgrounds/christmas-village 2.png';
+import cleanVillageBg from '../../assets/backgrounds/christmas-village-2.webp';
 
 const SNOW_FLAKES = [
   { left: '8%', size: 3, duration: '11s', delay: '0s', opacity: 0.45 },

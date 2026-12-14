@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { ArrowRight, Trophy } from 'lucide-react';
-import villageBg from '../../../assets/backgrounds/christmas-village.png';
+import villageBg from '../../../assets/backgrounds/christmas-village.webp';
 import { DEFAULT_SHARED_TREES } from '../../../data/mockSharedTreesData';
 import LeaderboardHeader from './LeaderboardHeader';
 import LeaderboardRank from './LeaderboardRank';

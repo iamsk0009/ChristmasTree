@@ -12,7 +12,7 @@ import { resetPersonalTreesSession } from '../features/personalTrees/personalTre
 import { logoutUser } from '../services/firebase/authService';
 import TopNav from '../components/ui/TopNav';
 import LandingFooter from '../components/landing/LandingFooter';
-import villageBg from '../assets/backgrounds/christmas-village 2.png';
+import villageBg from '../assets/backgrounds/christmas-village-2.webp';
 
 function ToggleRow({ label, description, checked, onChange }) {
   return (

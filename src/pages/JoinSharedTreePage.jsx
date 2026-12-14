@@ -36,7 +36,7 @@ import {
 } from '../services/firebase/invitationService';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
 import TopNav from '../components/ui/TopNav';
-import villageBg from '../assets/backgrounds/christmas-village 2.png';
+import villageBg from '../assets/backgrounds/christmas-village-2.webp';
 
 const SharedTreeCardPreview = lazy(() =>
   import('../components/shared/SharedTreeCardPreview')

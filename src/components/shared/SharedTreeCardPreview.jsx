@@ -10,7 +10,7 @@ import {
 } from '../canvas/ornamentGeometries';
 import TreeTopper from '../canvas/TreeTopper';
 import { getAdaptiveGraphicsProfile } from '../../utils/mobileGraphicsSettings';
-import cleanVillageBg from '../../assets/backgrounds/christmas-village 2.png';
+import cleanVillageBg from '../../assets/backgrounds/christmas-village-card.webp';
 
 // Optimized 2-mesh GLB (2.01 MiB, 146k tris) preserving normals, foliage & trunk customization
 const MODEL_PATH = '/models/christmas-tree/christmas-tree-ar.glb';

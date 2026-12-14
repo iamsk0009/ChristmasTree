@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useProgress } from '@react-three/drei';
 import { AlertTriangle, RotateCw, TreePine } from 'lucide-react';
-import christmasVillageBg from '../../assets/backgrounds/christmas-village 2.png';
+import christmasVillageBg from '../../assets/backgrounds/christmas-village-2.webp';
 
 const SPARKLES = [
   { top: '12%', left: '48%', size: 4, delay: '0s', duration: '2.2s' },

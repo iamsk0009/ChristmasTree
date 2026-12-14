@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, Sparkles } from '@react-three/drei';
 import ChristmasTree from './ChristmasTree';
 import SnowContactGround from './SnowContactGround';
-import christmasVillageBg from '../../assets/backgrounds/christmas-village 2.png';
+import christmasVillageBg from '../../assets/backgrounds/christmas-village-2.webp';
 import { getAdaptiveGraphicsProfile } from '../../utils/mobileGraphicsSettings';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { selectEnvironmentPreset } from '../../features/environment/environmentSlice';
