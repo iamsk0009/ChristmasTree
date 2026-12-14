@@ -141,7 +141,7 @@ function buildOrnamentSubMesh(item, shared, metersPerUnit, widthScale) {
   return group;
 }
 
-function buildExportableFairyLights(lightsConfig, heightMeters, widthScale) {
+export function buildExportableFairyLights(lightsConfig, heightMeters, widthScale) {
   const group = new THREE.Group();
   group.name = 'FairyLights_AR';
   if (!lightsConfig?.enabled) return group;
@@ -161,6 +161,14 @@ function buildExportableFairyLights(lightsConfig, heightMeters, widthScale) {
   const maxY = heightMeters * 0.92;
   const maxR = heightMeters * 0.355 * widthScale;
 
+  // Keep bulb luminance in SDR (<= 1.0) with minimal diffuse reflection so
+  // Android ACESFilmicToneMapping and iOS USDZ RealityKit preserve bulb hues.
+  const brightnessFactor = THREE.MathUtils.clamp(
+    0.45 + ((lightsConfig.brightness ?? 1) - 0.3) * (0.55 / 1.7),
+    0.4,
+    1.0
+  );
+
   for (let i = 0; i < bulbCount; i += 1) {
     const t = i / Math.max(1, bulbCount - 1);
     const y = THREE.MathUtils.lerp(maxY, minY, Math.sqrt(t));
@@ -169,14 +177,19 @@ function buildExportableFairyLights(lightsConfig, heightMeters, widthScale) {
     const hex = palette[i % palette.length];
 
     if (!matByColor.has(hex)) {
+      const baseColor = new THREE.Color(hex);
+      const diffuseColor = baseColor.clone().multiplyScalar(0.05);
+      const emissiveColor = baseColor.clone().multiplyScalar(brightnessFactor);
+
       matByColor.set(
         hex,
         new THREE.MeshStandardMaterial({
-          color: hex,
-          emissive: hex,
-          emissiveIntensity: Math.min(2.0, 0.8 * (lightsConfig.brightness ?? 1)),
-          roughness: 0.25,
-          metalness: 0.1,
+          color: diffuseColor,
+          emissive: emissiveColor,
+          emissiveIntensity: 1.0,
+          roughness: 0.85,
+          metalness: 0.0,
+          toneMapped: false,
         })
       );
     }
