@@ -1,4 +1,5 @@
-import { handleUpload } from '@vercel/blob/client';
+import { issueSignedToken } from '@vercel/blob';
+import { handleUploadPresigned } from '@vercel/blob/client';
 import { AR_EXPORT_MAX_BYTES } from '../src/features/ar-studio/constants/arConstants.js';
 import {
   isValidHostedUsdzPathname,
@@ -10,10 +11,13 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed.' });
   }
 
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+  const hasBlobStoreConfig = Boolean(
+    process.env.BLOB_STORE_ID || process.env.BLOB_READ_WRITE_TOKEN
+  );
+  if (!hasBlobStoreConfig || !process.env.BLOB_WEBHOOK_PUBLIC_KEY) {
     return res.status(503).json({
       error:
-        'Hosted USDZ storage is not configured (missing BLOB_READ_WRITE_TOKEN).',
+        'Hosted USDZ storage is not configured (requires BLOB_STORE_ID + BLOB_WEBHOOK_PUBLIC_KEY or BLOB_READ_WRITE_TOKEN).',
     });
   }
 
@@ -21,18 +25,28 @@ export default async function handler(req, res) {
     const body =
       typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
 
-    const jsonResponse = await handleUpload({
+    const jsonResponse = await handleUploadPresigned({
       body,
       request: req,
-      onBeforeGenerateToken: async (pathname) => {
+      getSignedToken: async (pathname) => {
         if (!isValidHostedUsdzPathname(pathname)) {
           throw new Error('Invalid temporary USDZ pathname.');
         }
 
-        return {
+        const token = await issueSignedToken({
+          pathname,
+          operations: ['put'],
           allowedContentTypes: [USDZ_MIME_TYPE],
           maximumSizeInBytes: AR_EXPORT_MAX_BYTES,
-          addRandomSuffix: true,
+        });
+
+        return {
+          token,
+          urlOptions: {
+            allowedContentTypes: [USDZ_MIME_TYPE],
+            maximumSizeInBytes: AR_EXPORT_MAX_BYTES,
+            addRandomSuffix: true,
+          },
         };
       },
       onUploadCompleted: async () => {

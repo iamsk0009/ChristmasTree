@@ -1,4 +1,4 @@
-import { upload } from '@vercel/blob/client';
+import { uploadPresigned } from '@vercel/blob/client';
 import { AR_ERROR_CODES } from '../constants/arConstants.js';
 import { createARError, normalizeARError } from '../utils/arErrors.js';
 import {
@@ -16,7 +16,7 @@ export const DEFAULT_HOSTED_USDZ_UPLOAD_URL = '/api/ar-usdz-upload';
 export async function uploadHostedUsdzBlob(
   blob,
   {
-    uploadFn = upload,
+    uploadFn = uploadPresigned,
     handleUploadUrl = DEFAULT_HOSTED_USDZ_UPLOAD_URL,
   } = {}
 ) {

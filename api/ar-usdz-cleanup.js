@@ -17,10 +17,10 @@ export default async function handler(req, res) {
     }
   }
 
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+  if (!process.env.BLOB_STORE_ID && !process.env.BLOB_READ_WRITE_TOKEN) {
     return res.status(503).json({
       error:
-        'Hosted USDZ storage is not configured (missing BLOB_READ_WRITE_TOKEN).',
+        'Hosted USDZ storage is not configured (missing BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN).',
     });
   }
 

@@ -274,3 +274,71 @@ test('selectExpiredHostedUsdzUrls only selects expired blobs under ar-usdz-tmp/'
   ]);
   assert.deepEqual(selectExpiredHostedUsdzUrls(null, nowMs), []);
 });
+
+function createMockRes() {
+  return {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+  };
+}
+
+test('API handlers accept OIDC (BLOB_STORE_ID + BLOB_WEBHOOK_PUBLIC_KEY) without BLOB_READ_WRITE_TOKEN and reject invalid pathnames', async () => {
+  const { default: uploadHandler } = await import('../api/ar-usdz-upload.js');
+  const { default: cleanupHandler } = await import('../api/ar-usdz-cleanup.js');
+
+  const prevStoreId = process.env.BLOB_STORE_ID;
+  const prevWebhookKey = process.env.BLOB_WEBHOOK_PUBLIC_KEY;
+  const prevToken = process.env.BLOB_READ_WRITE_TOKEN;
+
+  try {
+    delete process.env.BLOB_STORE_ID;
+    delete process.env.BLOB_WEBHOOK_PUBLIC_KEY;
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+
+    const missingUploadRes = createMockRes();
+    await uploadHandler({ method: 'POST', body: {} }, missingUploadRes);
+    assert.equal(missingUploadRes.statusCode, 503);
+
+    const missingCleanupRes = createMockRes();
+    await cleanupHandler({ method: 'GET', headers: {} }, missingCleanupRes);
+    assert.equal(missingCleanupRes.statusCode, 503);
+
+    // Simulate OIDC environment (BLOB_STORE_ID + BLOB_WEBHOOK_PUBLIC_KEY, no BLOB_READ_WRITE_TOKEN)
+    process.env.BLOB_STORE_ID = 'store_test123';
+    process.env.BLOB_WEBHOOK_PUBLIC_KEY = 'vercel_blob_wk_test';
+
+    const badPathRes = createMockRes();
+    await uploadHandler(
+      {
+        method: 'POST',
+        headers: { host: 'localhost:3000' },
+        body: {
+          type: 'blob.generate-presigned-url',
+          payload: {
+            pathname: 'unauthorized/evil.usdz',
+            clientPayload: null,
+            multipart: false,
+          },
+        },
+      },
+      badPathRes
+    );
+    assert.equal(badPathRes.statusCode, 400);
+    assert.match(badPathRes.body?.error || '', /pathname/i);
+  } finally {
+    if (prevStoreId === undefined) delete process.env.BLOB_STORE_ID;
+    else process.env.BLOB_STORE_ID = prevStoreId;
+    if (prevWebhookKey === undefined) delete process.env.BLOB_WEBHOOK_PUBLIC_KEY;
+    else process.env.BLOB_WEBHOOK_PUBLIC_KEY = prevWebhookKey;
+    if (prevToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+    else process.env.BLOB_READ_WRITE_TOKEN = prevToken;
+  }
+});
