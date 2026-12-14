@@ -141,25 +141,199 @@ function buildOrnamentSubMesh(item, shared, metersPerUnit, widthScale) {
   return group;
 }
 
-export function buildExportableFairyLights(lightsConfig, heightMeters, widthScale) {
+function seededFairyRand(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s += 0x6d2b79f5;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function sampleARFoliageEnvelope(treeGroup, minY, maxY, fallbackMaxR, binCount = 24) {
+  const bins = new Float32Array(binCount);
+  for (let b = 0; b < binCount; b += 1) {
+    const t = b / Math.max(1, binCount - 1);
+    bins[b] = Math.max(0.05, Math.pow(1 - t * 0.92, 0.88) * fallbackMaxR);
+  }
+
+  if (!treeGroup) return bins;
+
+  const sampledBins = new Float32Array(binCount);
+  const vTmp = new THREE.Vector3();
+  const spanY = Math.max(0.1, maxY - minY);
+  let hasSamples = false;
+
+  treeGroup.updateMatrixWorld(true);
+  treeGroup.traverse((obj) => {
+    if (!obj.isMesh || !obj.visible) return;
+    const isTrunk = obj.name === 'Trunk' || obj.material?.name === 'Trunk_AR';
+    if (isTrunk) return;
+
+    const posAttr = obj.geometry?.attributes?.position;
+    if (!posAttr) return;
+    const step = Math.max(1, Math.floor(posAttr.count / 320));
+    for (let i = 0; i < posAttr.count; i += step) {
+      vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(obj.matrixWorld);
+      if (vTmp.y < minY || vTmp.y > maxY) continue;
+      const r = Math.hypot(vTmp.x, vTmp.z);
+      if (r <= 0.04) continue;
+      hasSamples = true;
+      const bin = Math.min(
+        binCount - 1,
+        Math.max(0, Math.floor(((vTmp.y - minY) / spanY) * binCount))
+      );
+      if (r > sampledBins[bin]) sampledBins[bin] = r;
+    }
+  });
+
+  if (!hasSamples) return bins;
+
+  // Fill any empty bins by interpolating neighbors, then apply gentle smoothing
+  for (let b = 0; b < binCount; b += 1) {
+    if (sampledBins[b] <= 0) sampledBins[b] = bins[b];
+  }
+  const smoothed = new Float32Array(binCount);
+  for (let b = 0; b < binCount; b += 1) {
+    const prev = sampledBins[Math.max(0, b - 1)];
+    const curr = sampledBins[b];
+    const next = sampledBins[Math.min(binCount - 1, b + 1)];
+    smoothed[b] = Math.max(0.04, prev * 0.2 + curr * 0.6 + next * 0.2);
+  }
+  return smoothed;
+}
+
+function interpolateEnvelopeRadius(bins, y, minY, maxY) {
+  const span = Math.max(0.05, maxY - minY);
+  const norm = THREE.MathUtils.clamp((y - minY) / span, 0, 1);
+  const fIdx = norm * (bins.length - 1);
+  const lo = Math.floor(fIdx);
+  const hi = Math.min(bins.length - 1, lo + 1);
+  return THREE.MathUtils.lerp(bins[lo], bins[hi], fIdx - lo);
+}
+
+function generateFairyLightSpiralPositions({
+  bulbCount,
+  minY,
+  maxY,
+  envelope,
+  turns = 7.0,
+}) {
+  const fineSteps = 240;
+  const fine = [];
+  const cumLen = new Float32Array(fineSteps);
+
+  for (let k = 0; k < fineSteps; k += 1) {
+    const u = k / (fineSteps - 1);
+    const y = THREE.MathUtils.lerp(minY, maxY, u);
+    const theta = u * Math.PI * 2 * turns;
+    const r = Math.max(0.045, interpolateEnvelopeRadius(envelope, y, minY, maxY) * 0.87);
+    const x = Math.cos(theta) * r;
+    const z = Math.sin(theta) * r;
+    fine.push({ x, y, z, r, theta });
+    if (k > 0) {
+      const prev = fine[k - 1];
+      cumLen[k] = cumLen[k - 1] + Math.hypot(x - prev.x, y - prev.y, z - prev.z);
+    }
+  }
+
+  const totalLen = cumLen[fineSteps - 1] || 1;
+  const avgStep = totalLen / Math.max(1, bulbCount - 1);
+  const rand = seededFairyRand(12252026);
+  const positions = [];
+  let cursor = 0;
+
+  for (let i = 0; i < bulbCount; i += 1) {
+    const baseS = (i / Math.max(1, bulbCount - 1)) * totalLen;
+    const jitterS = i === 0 || i === bulbCount - 1 ? 0 : (rand() - 0.5) * avgStep * 0.1;
+    const targetS = THREE.MathUtils.clamp(baseS + jitterS, 0, totalLen);
+
+    while (cursor < fineSteps - 2 && cumLen[cursor + 1] < targetS) {
+      cursor += 1;
+    }
+    const segLen = Math.max(1e-6, cumLen[cursor + 1] - cumLen[cursor]);
+    const alpha = THREE.MathUtils.clamp((targetS - cumLen[cursor]) / segLen, 0, 1);
+
+    const a = fine[cursor];
+    const b = fine[cursor + 1];
+    const y = THREE.MathUtils.lerp(a.y, b.y, alpha);
+    const theta = THREE.MathUtils.lerp(a.theta, b.theta, alpha);
+    const baseR = THREE.MathUtils.lerp(a.r, b.r, alpha);
+    const depthFactor = 1 + (rand() - 0.5) * 0.06;
+    const r = Math.max(0.04, baseR * depthFactor);
+
+    positions.push({
+      x: Math.cos(theta) * r,
+      y,
+      z: Math.sin(theta) * r,
+      tiltZ: (rand() - 0.5) * 0.22,
+    });
+  }
+
+  return positions;
+}
+
+export function buildExportableFairyLights(
+  lightsConfig,
+  heightMeters,
+  widthScale,
+  treeGroup = null
+) {
   const group = new THREE.Group();
   group.name = 'FairyLights_AR';
   if (!lightsConfig?.enabled) return group;
 
+  const density = THREE.MathUtils.clamp(lightsConfig.density ?? 0.75, 0.1, 1.0);
   const bulbCount = Math.max(
-    12,
-    Math.min(72, Math.round(72 * (lightsConfig.density ?? 0.75)))
+    18,
+    Math.min(120, Math.round(THREE.MathUtils.lerp(28, 120, density)))
   );
-  const bulbGeo = new THREE.SphereGeometry(0.02, 8, 8);
+
+  const bulbScale = THREE.MathUtils.clamp(heightMeters / 1.8, 0.45, 1.35);
+  const bulbPts = [
+    new THREE.Vector2(0.0, -0.018 * bulbScale),
+    new THREE.Vector2(0.012 * bulbScale, -0.016 * bulbScale),
+    new THREE.Vector2(0.017 * bulbScale, -0.002 * bulbScale),
+    new THREE.Vector2(0.014 * bulbScale, 0.014 * bulbScale),
+    new THREE.Vector2(0.006 * bulbScale, 0.025 * bulbScale),
+    new THREE.Vector2(0.0, 0.029 * bulbScale),
+  ];
+  const bulbGeo = new THREE.LatheGeometry(bulbPts, 10);
+  bulbGeo.computeVertexNormals();
+
+  const socketGeo = new THREE.CylinderGeometry(
+    0.009 * bulbScale,
+    0.011 * bulbScale,
+    0.014 * bulbScale,
+    6
+  );
+  socketGeo.translate(0, -0.024 * bulbScale, 0);
+
+  const socketMat = new THREE.MeshStandardMaterial({
+    color: '#133524',
+    roughness: 0.65,
+    metalness: 0.15,
+  });
+
   const palette =
     Array.isArray(lightsConfig.colors) && lightsConfig.colors.length > 0
       ? lightsConfig.colors
       : ['#FFF3D6'];
 
   const matByColor = new Map();
-  const minY = heightMeters * 0.18;
-  const maxY = heightMeters * 0.92;
-  const maxR = heightMeters * 0.355 * widthScale;
+  const minY = heightMeters * 0.17;
+  const maxY = heightMeters * 0.90;
+  const fallbackMaxR = heightMeters * 0.34 * widthScale;
+
+  const envelope = sampleARFoliageEnvelope(treeGroup, minY, maxY, fallbackMaxR);
+  const spiralPositions = generateFairyLightSpiralPositions({
+    bulbCount,
+    minY,
+    maxY,
+    envelope,
+    turns: 7.0,
+  });
 
   // Keep bulb luminance in SDR (<= 1.0) with minimal diffuse reflection so
   // Android ACESFilmicToneMapping and iOS USDZ RealityKit preserve bulb hues.
@@ -169,11 +343,8 @@ export function buildExportableFairyLights(lightsConfig, heightMeters, widthScal
     1.0
   );
 
-  for (let i = 0; i < bulbCount; i += 1) {
-    const t = i / Math.max(1, bulbCount - 1);
-    const y = THREE.MathUtils.lerp(maxY, minY, Math.sqrt(t));
-    const angle = t * Math.PI * 2 * 7.5;
-    const r = Math.max(0.06, Math.pow(1 - (y - minY) / (maxY - minY), 0.9) * maxR);
+  for (let i = 0; i < spiralPositions.length; i += 1) {
+    const pos = spiralPositions[i];
     const hex = palette[i % palette.length];
 
     if (!matByColor.has(hex)) {
@@ -195,7 +366,14 @@ export function buildExportableFairyLights(lightsConfig, heightMeters, widthScal
     }
 
     const bulb = new THREE.Mesh(bulbGeo, matByColor.get(hex));
-    bulb.position.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
+    bulb.name = `FairyBulb_${i}`;
+    bulb.position.set(pos.x, pos.y, pos.z);
+    bulb.rotation.set(0.45, Math.atan2(pos.x, pos.z), pos.tiltZ);
+
+    const socket = new THREE.Mesh(socketGeo, socketMat);
+    socket.name = `FairySocket_${i}`;
+    bulb.add(socket);
+
     group.add(bulb);
   }
 
@@ -344,7 +522,14 @@ export function buildExportableARTreeGroup(baseGroup, serializedConfig) {
   }
 
   if (lights?.enabled) {
-    root.add(buildExportableFairyLights(lights, effectiveHeight, tree.widthScale || 1));
+    root.add(
+      buildExportableFairyLights(
+        lights,
+        effectiveHeight,
+        tree.widthScale || 1,
+        treeClone
+      )
+    );
   }
 
   const topperGroup = buildExportableTopper(topper, effectiveHeight * 0.96);
