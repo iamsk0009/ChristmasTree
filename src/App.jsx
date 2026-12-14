@@ -39,6 +39,9 @@ const ExplorePage = lazy(() => import('./pages/ExplorePage'));
 const ARStudioPage = lazy(() =>
   import('./features/ar-studio/components/ARStudioPage')
 );
+const ARHostedUsdzTestPage = lazy(() =>
+  import('./features/ar-studio/components/ARHostedUsdzTestPage')
+);
 const LoginPage = lazy(() => import('./pages/LoginPage'));
 const SignupPage = lazy(() => import('./pages/SignupPage'));
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
@@ -198,6 +201,7 @@ export default function App() {
             <Route path="/contact" element={<ContactPage />} />
             <Route path="/ar" element={<ARStudioPage />} />
             <Route path="/ar/:shareId" element={<ARStudioPage />} />
+            <Route path="/ar-test" element={<ARHostedUsdzTestPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/signup" element={<SignupPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
