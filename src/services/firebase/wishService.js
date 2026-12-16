@@ -26,8 +26,29 @@ import {
 import { WISH_MAX_LENGTH, WISH_MIN_LENGTH } from '../../utils/wishHelpers';
 
 export const WISHES_SUBCOLLECTION = 'wishes';
+export const PERSONAL_WISHES_SUBCOLLECTION = 'personalWishes';
+export const PERSONAL_WISH_TREE_PREFIX = 'personal_';
 export const WISH_DECORATIONS_SUBCOLLECTION = 'wishDecorations';
 export const WISH_KEEPSAKE_STYLE = 'wish-keepsake';
+
+export function getPersonalWishTreeId(uid) {
+  return uid ? `${PERSONAL_WISH_TREE_PREFIX}${uid}` : null;
+}
+
+export function isPersonalWishTreeId(treeId) {
+  return typeof treeId === 'string' && treeId.startsWith(PERSONAL_WISH_TREE_PREFIX);
+}
+
+function resolveWishCollectionRef(treeId, uid = null) {
+  if (isPersonalWishTreeId(treeId)) {
+    const callerUid = uid || firebaseAuth?.currentUser?.uid;
+    if (!callerUid || treeId !== getPersonalWishTreeId(callerUid)) {
+      throw new Error('You can only access your own personal wishes.');
+    }
+    return collection(firestoreDb, 'users', callerUid, PERSONAL_WISHES_SUBCOLLECTION);
+  }
+  return collection(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION);
+}
 
 function assertDbReady() {
   if (!isFirebaseConfigured || !firestoreDb) {
@@ -140,14 +161,19 @@ export async function createWish({
     throw new Error(`Your wish must be ${WISH_MAX_LENGTH} characters or fewer.`);
   }
 
-  await assertTreeMembership(treeId, authUser.uid);
+  const isPersonal = isPersonalWishTreeId(treeId);
+  if (!isPersonal) {
+    await assertTreeMembership(treeId, authUser.uid);
+  }
 
-  const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION);
+  const colRef = resolveWishCollectionRef(treeId, authUser.uid);
   const docRef = wishId ? doc(colRef, wishId) : doc(colRef);
-  const decRef = doc(
-    collection(firestoreDb, TREES_COLLECTION, treeId, WISH_DECORATIONS_SUBCOLLECTION),
-    docRef.id
-  );
+  const decRef = isPersonal
+    ? null
+    : doc(
+        collection(firestoreDb, TREES_COLLECTION, treeId, WISH_DECORATIONS_SUBCOLLECTION),
+        docRef.id
+      );
 
   // Prevent duplicate submissions on retries if the same wishId already exists.
   // Firestore rules evaluate resource.data.senderId == uid() on read, which returns
@@ -180,8 +206,8 @@ export async function createWish({
     senderPhotoURL: anon ? null : senderPhotoURL || authUser.photoURL || null,
     isAnonymous: anon,
     message: trimmedMsg,
-    ornamentId: ornamentId ?? null,
-    visibility: 'friends',
+    ornamentId: isPersonal ? null : ornamentId ?? null,
+    visibility: isPersonal ? 'private' : 'friends',
     revealAt,
     unlockAt: revealAt,
     status: 'locked',
@@ -189,21 +215,26 @@ export async function createWish({
     updatedAt: serverTimestamp(),
   };
 
-  const decPayload = {
-    wishId: docRef.id,
-    treeId,
-    senderId: authUser.uid,
-    senderLabel: resolvedName,
-    isAnonymous: anon,
-    ornamentStyle: WISH_KEEPSAKE_STYLE,
-    createdAt: serverTimestamp(),
-  };
+  if (isPersonal) {
+    await setDoc(docRef, payload);
+    trackEvent('wish_created', { tree_type: 'personal' });
+  } else {
+    const decPayload = {
+      wishId: docRef.id,
+      treeId,
+      senderId: authUser.uid,
+      senderLabel: resolvedName,
+      isAnonymous: anon,
+      ornamentStyle: WISH_KEEPSAKE_STYLE,
+      createdAt: serverTimestamp(),
+    };
 
-  const batch = writeBatch(firestoreDb);
-  batch.set(docRef, payload);
-  batch.set(decRef, decPayload);
-  await batch.commit();
-  trackEvent('wish_created', { tree_type: 'shared' });
+    const batch = writeBatch(firestoreDb);
+    batch.set(docRef, payload);
+    batch.set(decRef, decPayload);
+    await batch.commit();
+    trackEvent('wish_created', { tree_type: 'shared' });
+  }
   return serializeWishDoc(
     docRef.id,
     {
@@ -226,7 +257,7 @@ export async function getTreeWishes(treeId, { uid = null, limitCount = 100, star
     throw new Error('Tree ID is required.');
   }
 
-  const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION);
+  const colRef = resolveWishCollectionRef(treeId, uid);
   try {
     const q = query(
       colRef,
@@ -252,9 +283,8 @@ export async function getTreeWishes(treeId, { uid = null, limitCount = 100, star
 export async function getWishById(treeId, wishId) {
   assertDbReady();
   if (!treeId || !wishId) return null;
-  const snap = await getDoc(
-    doc(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION, wishId)
-  );
+  const colRef = resolveWishCollectionRef(treeId);
+  const snap = await getDoc(doc(colRef, wishId));
   if (!snap.exists()) return null;
   return serializeWishDoc(snap.id, snap.data(), treeId);
 }
@@ -270,7 +300,8 @@ export async function updateWish(
     throw new Error('Tree ID and Wish ID are required.');
   }
 
-  const ref = doc(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION, wishId);
+  const isPersonal = isPersonalWishTreeId(treeId);
+  const ref = doc(resolveWishCollectionRef(treeId, authUser.uid), wishId);
   const snap = await getDoc(ref);
   if (!snap.exists()) {
     throw new Error('Wish not found.');
@@ -311,22 +342,26 @@ export async function updateWish(
     updates.ornamentId = ornamentId;
   }
 
-  const decRef = doc(firestoreDb, TREES_COLLECTION, treeId, WISH_DECORATIONS_SUBCOLLECTION, wishId);
-  const decSnap = await getDoc(decRef).catch(() => null);
-  const batch = writeBatch(firestoreDb);
-  batch.update(ref, updates);
-  if (decSnap?.exists() && (updates.isAnonymous !== undefined || updates.senderName !== undefined)) {
-    const nextAnon =
-      updates.isAnonymous !== undefined ? updates.isAnonymous : Boolean(existing.isAnonymous);
-    const nextLabel = nextAnon
-      ? 'Anonymous'
-      : updates.senderName || existing.senderName || 'Friend';
-    batch.update(decRef, {
-      isAnonymous: nextAnon,
-      senderLabel: nextLabel,
-    });
+  if (isPersonal) {
+    await updateDoc(ref, updates);
+  } else {
+    const decRef = doc(firestoreDb, TREES_COLLECTION, treeId, WISH_DECORATIONS_SUBCOLLECTION, wishId);
+    const decSnap = await getDoc(decRef).catch(() => null);
+    const batch = writeBatch(firestoreDb);
+    batch.update(ref, updates);
+    if (decSnap?.exists() && (updates.isAnonymous !== undefined || updates.senderName !== undefined)) {
+      const nextAnon =
+        updates.isAnonymous !== undefined ? updates.isAnonymous : Boolean(existing.isAnonymous);
+      const nextLabel = nextAnon
+        ? 'Anonymous'
+        : updates.senderName || existing.senderName || 'Friend';
+      batch.update(decRef, {
+        isAnonymous: nextAnon,
+        senderLabel: nextLabel,
+      });
+    }
+    await batch.commit();
   }
-  await batch.commit();
   return serializeWishDoc(
     wishId,
     {
@@ -344,13 +379,18 @@ export async function deleteWish(treeId, wishId) {
   if (!treeId || !wishId) {
     throw new Error('Tree ID and Wish ID are required.');
   }
-  const ref = doc(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION, wishId);
-  const decRef = doc(firestoreDb, TREES_COLLECTION, treeId, WISH_DECORATIONS_SUBCOLLECTION, wishId);
+  const isPersonal = isPersonalWishTreeId(treeId);
+  const ref = doc(resolveWishCollectionRef(treeId, authUser.uid), wishId);
   const snap = await getDoc(ref);
   if (!snap.exists()) return true;
   if (snap.data()?.senderId !== authUser.uid) {
     throw new Error('You can only delete your own wish.');
   }
+  if (isPersonal) {
+    await deleteDoc(ref);
+    return true;
+  }
+  const decRef = doc(firestoreDb, TREES_COLLECTION, treeId, WISH_DECORATIONS_SUBCOLLECTION, wishId);
   const batch = writeBatch(firestoreDb);
   batch.delete(ref);
   batch.delete(decRef);
@@ -390,7 +430,13 @@ export function subscribeToTreeWishes(treeId, onData, onError, { uid = null, lim
     onData?.([]);
     return () => {};
   }
-  const colRef = collection(firestoreDb, TREES_COLLECTION, treeId, WISHES_SUBCOLLECTION);
+  let colRef;
+  try {
+    colRef = resolveWishCollectionRef(treeId, uid);
+  } catch (err) {
+    onError?.(err);
+    return () => {};
+  }
   let active = true;
   let fallbackUnsub = null;
 

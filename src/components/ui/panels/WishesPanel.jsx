@@ -18,6 +18,8 @@ import {
 import { useAppDispatch, useAppSelector } from '../../../app/hooks';
 import { selectSavedTrees } from '../../../features/savedTrees/savedTreesSlice';
 import {
+  deleteCloudWish,
+  deleteWish,
   makeSelectAuthorizedTreeWishes,
   selectWishCloudErrorForTree,
   setCloudTreeWishes,
@@ -28,12 +30,16 @@ import {
   selectIsAuthenticated,
 } from '../../../features/auth/authSlice';
 import { isFirebaseConfigured } from '../../../services/firebase/firebase';
-import { subscribeToTreeWishes } from '../../../services/firebase/wishService';
+import {
+  getPersonalWishTreeId,
+  isPersonalWishTreeId,
+  subscribeToTreeWishes,
+} from '../../../services/firebase/wishService';
 import { useWishRevealClock } from '../../../hooks/useWishRevealClock';
 import { ORNAMENT_ITEMS } from '../../../data/decorationCatalog';
 import { SIMULATED_CURRENT_USER } from '../../../data/mockSharedTreesData';
 import { formatRevealDateLabel } from '../../../utils/christmasReveal';
-import { canViewTreeWishes } from '../../../utils/wishHelpers';
+import { canManageWish, canViewTreeWishes } from '../../../utils/wishHelpers';
 import OrnamentVisual from '../../wishes/OrnamentVisual';
 import WishDetailModal from '../../wishes/WishDetailModal';
 import WishEditor from '../../wishes/WishEditor';
@@ -68,10 +74,37 @@ export default function WishesPanel({
       !authUser?.isPreviewSession
   );
 
-  const ownedTrees = useMemo(
-    () => savedTrees.filter((t) => t.ownerId === currentUser.id),
+  const ownedSharedTrees = useMemo(
+    () =>
+      savedTrees.filter(
+        (t) =>
+          t.ownerId === currentUser.id &&
+          (t.isShared === true || Boolean(t.sharedTreeId))
+      ),
     [savedTrees, currentUser.id]
   );
+
+  const personalTreeId = getPersonalWishTreeId(currentUser.id);
+  const personalWishesTarget = useMemo(
+    () =>
+      personalTreeId
+        ? {
+            id: personalTreeId,
+            ownerId: currentUser.id,
+            groupName: 'Personal Wishes',
+            isPersonalWishes: true,
+            visibility: 'private',
+          }
+        : null,
+    [personalTreeId, currentUser.id]
+  );
+
+  const availableTargets = useMemo(() => {
+    const list = [];
+    if (personalWishesTarget) list.push(personalWishesTarget);
+    ownedSharedTrees.forEach((t) => list.push(t));
+    return list;
+  }, [personalWishesTarget, ownedSharedTrees]);
 
   const [selectedOwnedTreeId, setSelectedOwnedTreeId] = useState(null);
   const [expandedWish, setExpandedWish] = useState(null);
@@ -93,39 +126,61 @@ export default function WishesPanel({
 
   const targetTree = useMemo(() => {
     if (sharedTree) return sharedTree;
-    if (ownedTrees.length === 0) return null;
+    if (availableTargets.length === 0) return null;
     if (selectedOwnedTreeId) {
-      const match = ownedTrees.find((t) => t.id === selectedOwnedTreeId);
+      const match = availableTargets.find((t) => t.id === selectedOwnedTreeId);
       if (match) return match;
     }
-    return ownedTrees[0];
-  }, [sharedTree, ownedTrees, selectedOwnedTreeId]);
+    return availableTargets[0];
+  }, [sharedTree, availableTargets, selectedOwnedTreeId]);
 
   const isMember = useMemo(
     () => canViewTreeWishes(targetTree, currentUser.id),
     [targetTree, currentUser.id]
   );
+  const isPersonalWishesTree = Boolean(
+    targetTree &&
+      (targetTree.isPersonalWishes || isPersonalWishTreeId(targetTree.id))
+  );
   const isSharedWishesTree = Boolean(
     targetTree && (targetTree.isShared === true || targetTree.sharedTreeId)
   );
   const canWriteWish = Boolean(
-    isSharedWishesTree &&
+    (isSharedWishesTree || isPersonalWishesTree) &&
       isMember &&
       (useCloudWishes || (isAuthenticated && authUser?.isPreviewSession))
   );
   const wishWriteUnavailableMessage = !targetTree
-    ? 'Select a shared tree to write a wish.'
-    : !isSharedWishesTree
-      ? 'Wishes can only be written for a shared tree.'
+    ? 'Sign in to write a wish.'
+    : !isSharedWishesTree && !isPersonalWishesTree
+      ? 'Wishes can only be written for your personal wishes or a shared tree.'
       : !isMember
         ? 'Only accepted members of this tree can write a wish.'
         : !isAuthenticated
           ? authUser?.id
             ? 'Verify your email address before writing a wish.'
             : 'Sign in with your verified account to write a wish.'
-          : 'Wish writing is unavailable for this tree right now.';
+          : 'Wish writing is unavailable right now.';
 
   const targetTreeId = targetTree ? (targetTree.sharedTreeId || targetTree.id) : null;
+
+  const handleDeleteExpandedWish = async (wish) => {
+    if (!wish || !canManageWish(wish, currentUser.id)) return;
+    const wishTreeId = wish.treeId || targetTreeId;
+    if (useCloudWishes && wishTreeId) {
+      try {
+        await dispatch(
+          deleteCloudWish({ treeId: wishTreeId, wishId: wish.id })
+        ).unwrap();
+        setExpandedWish(null);
+      } catch {
+        // Error surfaced in wish slice / modal remains open
+      }
+      return;
+    }
+    dispatch(deleteWish({ id: wish.id, actorId: currentUser.id }));
+    setExpandedWish(null);
+  };
 
   useEffect(() => {
     if (!useCloudWishes || !targetTreeId || !isMember) return undefined;
@@ -199,7 +254,11 @@ export default function WishesPanel({
             </span>
             <div className="min-w-0">
               <h3 className="font-editorial text-lg font-semibold leading-tight text-[#F7F3E9] sm:text-xl">Holiday Wishes</h3>
-              <p className="mt-1 text-[11px] text-[#AFC2B9] sm:text-xs">Share your warm wishes with your friends.</p>
+              <p className="mt-1 text-[11px] text-[#AFC2B9] sm:text-xs">
+                {isPersonalWishesTree
+                  ? 'Keep your personal Christmas wishes private to you.'
+                  : 'Share your warm wishes with your friends.'}
+              </p>
             </div>
           </div>
           <div className="grid w-full shrink-0 grid-cols-2 gap-2 sm:w-[250px]">
@@ -210,18 +269,20 @@ export default function WishesPanel({
 
         <div className="flex flex-col gap-1.5 border-t border-[#D6AD43]/20 pt-1 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
-            <label htmlFor="creator-wishes-tree-select" className="shrink-0 text-[9px] font-semibold uppercase tracking-[0.16em] text-[#D6AD43]">Your Shared Tree</label>
-            {!sharedTree && ownedTrees.length > 1 && targetTree ? (
+            <label htmlFor="creator-wishes-tree-select" className="shrink-0 text-[9px] font-semibold uppercase tracking-[0.16em] text-[#D6AD43]">
+              {sharedTree ? 'Your Shared Tree' : 'Wishes Space'}
+            </label>
+            {!sharedTree && availableTargets.length > 1 && targetTree ? (
               <select
                 id="creator-wishes-tree-select"
                 value={targetTree.id}
                 onChange={(e) => setSelectedOwnedTreeId(e.target.value)}
                 className="min-w-0 rounded-lg border border-[#D6AD43]/25 bg-[#051816]/90 px-3 py-1.5 text-base text-[#F7F3E9] outline-none focus:border-[#D6AD43] sm:w-64 sm:text-xs"
               >
-                {ownedTrees.map((t) => <option key={t.id} value={t.id}>{t.groupName}</option>)}
+                {availableTargets.map((t) => <option key={t.id} value={t.id}>{t.groupName}</option>)}
               </select>
             ) : (
-              <span className="truncate text-xs text-[#E7EDE9]">{targetTree?.groupName || 'No shared tree selected'}</span>
+              <span className="truncate text-xs text-[#E7EDE9]">{targetTree?.groupName || 'Personal Wishes'}</span>
             )}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -347,6 +408,11 @@ export default function WishesPanel({
             setExpandedWish(null);
             setIsWishesModalOpen(false);
           }}
+          onDelete={
+            expandedWish && canManageWish(expandedWish, currentUser.id)
+              ? handleDeleteExpandedWish
+              : null
+          }
         />
         <WishEditor
           isOpen={isWishEditorOpen && canWriteWish}
@@ -370,7 +436,7 @@ export default function WishesPanel({
           </h2>
           <p className="mt-0.5 text-[10.5px] text-[#8BA399]">
             {targetTree
-              ? `${targetTree.groupName} · Friends-only wishes`
+              ? `${targetTree.groupName} · ${isPersonalWishesTree ? 'Private to you' : 'Friends-only wishes'}`
               : 'Receive sealed Christmas wishes from friends.'}
           </p>
         </div>
@@ -386,18 +452,18 @@ export default function WishesPanel({
         )}
       </div>
 
-      {/* Owned Tree Selector when owner has multiple shared trees */}
-      {!sharedTree && ownedTrees.length > 1 && targetTree && (
+      {/* Owned Tree Selector when owner has multiple wish spaces */}
+      {!sharedTree && availableTargets.length > 1 && targetTree && (
         <div className="mb-3">
           <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.14em] text-[#D6AD43]">
-            Your Shared Tree
+            Wishes Space
           </label>
           <select
             value={targetTree.id}
             onChange={(e) => setSelectedOwnedTreeId(e.target.value)}
             className="w-full rounded-xl border border-[#F7F3E9]/15 bg-[#051816] px-3 py-1.5 text-base text-[#F7F3E9] focus:border-[#D6AD43] focus:outline-none sm:text-xs"
           >
-            {ownedTrees.map((t) => (
+            {availableTargets.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.groupName}
               </option>
@@ -467,6 +533,11 @@ export default function WishesPanel({
       <WishDetailModal
         wish={expandedWish}
         onClose={() => setExpandedWish(null)}
+        onDelete={
+          expandedWish && canManageWish(expandedWish, currentUser.id)
+            ? handleDeleteExpandedWish
+            : null
+        }
       />
     </div>
   );

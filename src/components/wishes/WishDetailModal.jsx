@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Calendar, Lock, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, Calendar, Lock, Sparkles, Trash2, X } from 'lucide-react';
 import {
   DEFAULT_CHRISTMAS_REVEAL_AT,
   CHRISTMAS_REVEAL_TIME_ZONE,
@@ -36,6 +36,7 @@ export default function WishDetailModal({
   wish,
   onClose,
   onBack,
+  onDelete = null,
 }) {
   const [now, setNow] = useState(() => new Date());
   const [loadedMessage, setLoadedMessage] = useState(null);
@@ -209,6 +210,17 @@ export default function WishDetailModal({
         </div>
 
         <footer className="relative flex shrink-0 gap-2 border-t border-[#E5C158]/25 bg-[#052920]/30 px-4 py-3 backdrop-blur-md sm:px-5">
+          {onDelete && (
+            <button
+              type="button"
+              onClick={() => onDelete(wish)}
+              aria-label="Delete wish"
+              className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 text-xs font-semibold text-rose-200 backdrop-blur-md transition hover:border-rose-400/60 hover:bg-rose-500/25"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete
+            </button>
+          )}
           {onBack && (
             <button
               type="button"

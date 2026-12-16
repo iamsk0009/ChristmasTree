@@ -13,6 +13,7 @@ import {
   selectIsAuthenticated,
 } from '../../features/auth/authSlice';
 import { isFirebaseConfigured } from '../../services/firebase/firebase';
+import { isPersonalWishTreeId } from '../../services/firebase/wishService';
 import { getNextChristmasRevealAt } from '../../utils/christmasReveal';
 import { generateWishId, validateWishInput } from '../../utils/wishHelpers';
 import WishMessageInput from './WishMessageInput';
@@ -91,7 +92,8 @@ export default function WishEditor({
   if (!isOpen || !sharedTree) return null;
 
   const treeId = sharedTree.sharedTreeId || sharedTree.id;
-  const treeTitle = sharedTree.groupName || 'Shared Christmas Tree';
+  const isPersonalWish = Boolean(sharedTree.isPersonalWishes || isPersonalWishTreeId(treeId));
+  const treeTitle = sharedTree.groupName || (isPersonalWish ? 'Personal Wishes' : 'Shared Christmas Tree');
 
   const handleGoToPreview = (e) => {
     e?.preventDefault();
@@ -193,7 +195,7 @@ export default function WishEditor({
         isAnonymous,
         message: result.sanitized.message,
         ornamentId: null,
-        visibility: 'friends',
+        visibility: isPersonalWish ? 'private' : 'friends',
         revealAt: getNextChristmasRevealAt(),
         status: 'locked',
         createdAt: new Date().toISOString(),
@@ -238,7 +240,7 @@ export default function WishEditor({
                 {editingWish ? 'Edit Your Wish' : 'Text Wish Studio'}
               </h2>
               <p className="text-[11px] text-[#B8CEC4]">
-                {treeTitle} · Friends-only Christmas reveal
+                {treeTitle} · {isPersonalWish ? 'Private Christmas wish' : 'Friends-only Christmas reveal'}
               </p>
             </div>
           </div>

@@ -2740,4 +2740,79 @@ describe('Phase 03H.2 Public Leaderboard Projection Security', () => {
       setDoc(doc(dbMember, 'publicLeaderboard', 'proj-tree-2'), validProjection('proj-tree-2'))
     );
   });
+
+  it('62. Standalone personal wishes under users/{uid}/personalWishes are strictly private to the verified owner', async () => {
+    const dbOwner = authedDb('personal-owner', 'owner@example.com');
+    const dbOther = authedDb('personal-other', 'other@example.com');
+    const dbUnverified = authedDb('personal-unverified', 'unverified@example.com', false);
+
+    const validPersonalWish = {
+      wishId: 'pw-1',
+      treeId: 'personal_personal-owner',
+      senderId: 'personal-owner',
+      senderName: 'Owner',
+      isAnonymous: false,
+      message: 'Wishing myself a peaceful Christmas!',
+      ornamentId: null,
+      visibility: 'private',
+      revealAt: TEST_REVEAL_AT,
+      unlockAt: TEST_REVEAL_AT,
+      status: 'locked',
+      createdAt: '2026-12-16T00:00:00.000Z',
+    };
+
+    // Unverified owner cannot create
+    await assertFails(
+      setDoc(doc(dbUnverified, 'users', 'personal-unverified', 'personalWishes', 'pw-u'), {
+        ...validPersonalWish,
+        wishId: 'pw-u',
+        treeId: 'personal_personal-unverified',
+        senderId: 'personal-unverified',
+      })
+    );
+
+    // Other user cannot create in owner's personalWishes
+    await assertFails(
+      setDoc(doc(dbOther, 'users', 'personal-owner', 'personalWishes', 'pw-1'), validPersonalWish)
+    );
+
+    // Non-private visibility is rejected
+    await assertFails(
+      setDoc(doc(dbOwner, 'users', 'personal-owner', 'personalWishes', 'pw-bad-vis'), {
+        ...validPersonalWish,
+        wishId: 'pw-bad-vis',
+        visibility: 'friends',
+      })
+    );
+
+    // Verified owner can create, read, update message, and delete without any tree/group doc
+    await assertSucceeds(
+      setDoc(doc(dbOwner, 'users', 'personal-owner', 'personalWishes', 'pw-1'), validPersonalWish)
+    );
+    await assertSucceeds(getDoc(doc(dbOwner, 'users', 'personal-owner', 'personalWishes', 'pw-1')));
+
+    // Other user cannot read, update, or delete
+    await assertFails(getDoc(doc(dbOther, 'users', 'personal-owner', 'personalWishes', 'pw-1')));
+    await assertFails(
+      updateDoc(doc(dbOther, 'users', 'personal-owner', 'personalWishes', 'pw-1'), {
+        message: 'Tampered wish',
+      })
+    );
+    await assertFails(deleteDoc(doc(dbOther, 'users', 'personal-owner', 'personalWishes', 'pw-1')));
+
+    // Owner cannot mutate immutable fields (revealAt / senderId)
+    await assertFails(
+      updateDoc(doc(dbOwner, 'users', 'personal-owner', 'personalWishes', 'pw-1'), {
+        revealAt: new Date('2020-01-01T00:00:00.000Z'),
+      })
+    );
+
+    // Owner can update message and delete their personal wish
+    await assertSucceeds(
+      updateDoc(doc(dbOwner, 'users', 'personal-owner', 'personalWishes', 'pw-1'), {
+        message: 'Updated personal Christmas wish!',
+      })
+    );
+    await assertSucceeds(deleteDoc(doc(dbOwner, 'users', 'personal-owner', 'personalWishes', 'pw-1')));
+  });
 });
