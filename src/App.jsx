@@ -161,22 +161,8 @@ export default function App() {
         <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/" element={<LandingPage />} />
-            <Route
-              path="/select-tree"
-              element={
-                <ProtectedRoute>
-                  <SelectTreePage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/create"
-              element={
-                <ProtectedRoute>
-                  <CreatorPage />
-                </ProtectedRoute>
-              }
-            />
+            <Route path="/select-tree" element={<SelectTreePage />} />
+            <Route path="/create" element={<CreatorPage />} />
             <Route
               path="/my-trees"
               element={

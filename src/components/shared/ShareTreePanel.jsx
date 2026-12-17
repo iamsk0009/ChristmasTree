@@ -28,6 +28,7 @@ import {
 } from '../../features/auth/authSlice';
 import { isFirebaseConfigured } from '../../services/firebase/firebase';
 import { SIMULATED_CURRENT_USER } from '../../data/mockSharedTreesData';
+import FestiveToast from '../ui/FestiveToast';
 import {
   getPersonalPreviewKey,
   getSharedPreviewKey,
@@ -328,16 +329,21 @@ export default function ShareTreePanel({
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
     >
       {/* Copy Success Toast */}
-      {showToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none fixed bottom-6 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[#D6AD43]/50 bg-[#07261F] px-4 py-2 text-xs font-medium text-[#FAF7F0] shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
-        >
-          <Check className="h-3.5 w-3.5 text-emerald-400" />
-          <span>Invitation link copied to clipboard!</span>
-        </div>
-      )}
+      <FestiveToast
+        toast={
+          showToast
+            ? {
+                message: 'Invitation link copied to clipboard!',
+                variant: 'success',
+              }
+            : null
+        }
+        position="bottom-center"
+        duration={0}
+        compact
+        onDismiss={() => setShowToast(false)}
+        className="z-[60]"
+      />
 
       <div
         onClick={(e) => e.stopPropagation()}

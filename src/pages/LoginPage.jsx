@@ -52,6 +52,7 @@ export default function LoginPage() {
   const redirectTarget =
     pendingRedirectTo || location.state?.from || savedRedirect || '/my-trees';
   const authRequiredNotice = Boolean(location.state?.authRequired);
+  const shareAuthNotice = Boolean(location.state?.shareAuth);
 
   useEffect(() => {
     if (location.state?.from) {
@@ -81,9 +82,11 @@ export default function LoginPage() {
   const [isResending, setIsResending] = useState(false);
   const [authError, setAuthError] = useState('');
   const [uiNotice, setUiNotice] = useState(
-    authRequiredNotice && authStatus !== 'unverified'
-      ? 'Please sign in with a verified account to access creating, joining, and decorating trees.'
-      : ''
+    shareAuthNotice && authStatus !== 'unverified'
+      ? 'Sign in or create a free account to share your Christmas tree. Your decorations are saved!'
+      : authRequiredNotice && authStatus !== 'unverified'
+        ? 'Please sign in with a verified account to access creating, joining, and decorating trees.'
+        : ''
   );
 
   if (!authLoading && isAuthenticated) {

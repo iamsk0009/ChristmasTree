@@ -44,6 +44,7 @@ import OrnamentVisual from '../../wishes/OrnamentVisual';
 import WishDetailModal from '../../wishes/WishDetailModal';
 import WishEditor from '../../wishes/WishEditor';
 import WishRevealStatus from '../../wishes/WishRevealStatus';
+import FestiveToast from '../FestiveToast';
 
 function formatCreatedDate(iso) {
   if (!iso) return null;
@@ -110,6 +111,7 @@ export default function WishesPanel({
   const [expandedWish, setExpandedWish] = useState(null);
   const [isWishesModalOpen, setIsWishesModalOpen] = useState(false);
   const [isWishEditorOpen, setIsWishEditorOpen] = useState(false);
+  const [authToast, setAuthToast] = useState(null);
   const [wishFilter, setWishFilter] = useState('all');
 
   useEffect(() => {
@@ -145,11 +147,28 @@ export default function WishesPanel({
   const isSharedWishesTree = Boolean(
     targetTree && (targetTree.isShared === true || targetTree.sharedTreeId)
   );
+  const isLoggedOutVisitor =
+    !isAuthenticated || !authUser?.id || Boolean(authUser?.isPreviewSession);
   const canWriteWish = Boolean(
     (isSharedWishesTree || isPersonalWishesTree) &&
       isMember &&
       (useCloudWishes || (isAuthenticated && authUser?.isPreviewSession))
   );
+
+  const handleWriteWishClick = () => {
+    if (canWriteWish) {
+      setIsWishEditorOpen(true);
+      return;
+    }
+    if (isLoggedOutVisitor) {
+      setAuthToast({
+        id: Date.now(),
+        title: 'Sign In Required',
+        message: 'Sign in with your verified account to write a Christmas wish.',
+        variant: 'warning',
+      });
+    }
+  };
   const wishWriteUnavailableMessage = !targetTree
     ? 'Sign in to write a wish.'
     : !isSharedWishesTree && !isPersonalWishesTree
@@ -288,8 +307,8 @@ export default function WishesPanel({
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setIsWishEditorOpen(true)}
-              disabled={!canWriteWish}
+              onClick={handleWriteWishClick}
+              disabled={!canWriteWish && !isLoggedOutVisitor}
               title={!canWriteWish ? wishWriteUnavailableMessage : undefined}
               className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-[#D6AD43]/55 bg-gradient-to-r from-[#D6AD43]/20 to-[#4BB39A]/15 px-3 py-2 text-[11px] font-semibold text-[#F5D78E] shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_0_16px_rgba(214,173,67,0.1)] backdrop-blur-xl transition hover:border-[#E7C35B]/75 hover:bg-[#D6AD43]/25 disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -422,6 +441,15 @@ export default function WishesPanel({
           onClose={() => setIsWishEditorOpen(false)}
           closeOnSuccess
         />
+        {authToast &&
+          createPortal(
+            <FestiveToast
+              toast={authToast}
+              onDismiss={() => setAuthToast(null)}
+              className="z-[90]"
+            />,
+            document.body
+          )}
       </div>
     );
   }

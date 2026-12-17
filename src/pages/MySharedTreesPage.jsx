@@ -943,11 +943,20 @@ export default function MySharedTreesPage() {
         </div>
       )}
 
-      {toastMsg && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-full border border-[#D6AD43]/40 bg-[#061812]/95 px-4 py-2 text-xs font-medium text-[#D6AD43] shadow-xl backdrop-blur-md">
-          {toastMsg}
-        </div>
-      )}
+      <FestiveToast
+        toast={
+          toastMsg
+            ? {
+                message: toastMsg,
+                variant: toastMsg.startsWith('Could not') ? 'error' : 'success',
+              }
+            : null
+        }
+        position="bottom-center"
+        duration={0}
+        compact
+        onDismiss={() => setToastMsg('')}
+      />
 
       <FestiveToast
         toast={festiveToast}

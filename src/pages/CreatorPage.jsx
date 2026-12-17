@@ -80,7 +80,8 @@ import {
   upsertCloudSharedTree,
 } from '../features/savedTrees/savedTreesSlice';
 import { SIMULATED_CURRENT_USER } from '../data/mockSharedTreesData';
-import { selectCurrentUser } from '../features/auth/authSlice';
+import { selectCurrentUser, selectIsAuthenticated } from '../features/auth/authSlice';
+import { saveAuthRedirectTarget } from '../services/firebase/authService';
 import {
   getSharedTreeByShareIdOrToken,
   serializeSharedTreeForRedux,
@@ -154,6 +155,7 @@ export default function CreatorPage() {
   const urlSharedTreeId = searchParams.get('sharedTreeId');
   const urlPersonalTreeId = searchParams.get('treeId');
   const authUser = useAppSelector(selectCurrentUser);
+  const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const currentUserId = authUser?.id || SIMULATED_CURRENT_USER.id;
   const currentUserName = authUser?.name || SIMULATED_CURRENT_USER.name;
   const activePersonalTreeId = useAppSelector(selectActivePersonalTreeId);
@@ -740,6 +742,85 @@ export default function CreatorPage() {
   const [isSceneReady, setIsSceneReady] = useState(false);
   const [loadError, setLoadError] = useState(null);
   const [isShareOpen, setIsShareOpen] = useState(false);
+  const canOpenCloudShare = Boolean(
+    !isFirebaseConfigured ||
+      (isAuthenticated && authUser?.id && !authUser?.isPreviewSession)
+  );
+
+  const handleOpenShare = useCallback(() => {
+    if (canOpenCloudShare) {
+      setIsShareOpen(true);
+      return;
+    }
+
+    const guestSnapshot = {
+      tree: {
+        styleId: treeStyleId,
+        color: treeColor,
+        colorModified,
+        trunkColor,
+        trunkColorModified,
+        scale: treeScale,
+        widthScale,
+        frostAmount,
+        showTrunk,
+        rotationY: treeRotation,
+      },
+      ornaments: {
+        items: ornamentItems,
+        lights: lightsConfig,
+      },
+      topper: topperState,
+      environment: {
+        preset: environmentPreset,
+        snowfallEnabled: false,
+      },
+    };
+    savePersonalWorkspaceSnapshot(urlPersonalTreeId || 'local', guestSnapshot);
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('openShare', '1');
+    const returnTo = `${location.pathname}?${nextParams.toString()}`;
+    saveAuthRedirectTarget(returnTo);
+    navigate('/login', {
+      state: {
+        from: returnTo,
+        authRequired: true,
+        shareAuth: true,
+      },
+    });
+  }, [
+    canOpenCloudShare,
+    treeStyleId,
+    treeColor,
+    colorModified,
+    trunkColor,
+    trunkColorModified,
+    treeScale,
+    widthScale,
+    frostAmount,
+    showTrunk,
+    treeRotation,
+    ornamentItems,
+    lightsConfig,
+    topperState,
+    environmentPreset,
+    urlPersonalTreeId,
+    searchParams,
+    location.pathname,
+    navigate,
+  ]);
+
+  useEffect(() => {
+    if (searchParams.get('openShare') !== '1' || !canOpenCloudShare) return;
+    setIsShareOpen(true);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('openShare');
+    const nextSearch = nextParams.toString();
+    navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, {
+      replace: true,
+    });
+  }, [searchParams, canOpenCloudShare, location.pathname, navigate]);
   const [studioInspection, setStudioInspection] = useState(false);
   const [cameraAction, setCameraAction] = useState({ type: 'reset', seq: 0 });
   const saveInFlightRef = useRef(false);
@@ -1365,7 +1446,7 @@ export default function CreatorPage() {
         onFrontCamera={() => triggerCamera('front')}
         isSavingPersonal={saveStatus === 'saving'}
         onSavePersonal={handleSaveChanges}
-        onOpenShare={() => setIsShareOpen(true)}
+        onOpenShare={handleOpenShare}
         memberCount={activeSharedTree?.members?.length || 1}
         isMobileMembersOpen={isMobileMembersOpen}
         onToggleMobileMembers={() => {
@@ -1438,7 +1519,7 @@ export default function CreatorPage() {
               onRedo={handleRedo}
               isSavingPersonal={saveStatus === 'saving'}
               onSavePersonal={handleSaveChanges}
-              onOpenShare={() => setIsShareOpen(true)}
+              onOpenShare={handleOpenShare}
               memberCount={activeSharedTree?.members?.length || 1}
               isMobileMembersOpen={isMobileMembersOpen}
               onToggleMobileMembers={() => {
@@ -1592,29 +1673,23 @@ export default function CreatorPage() {
               }`}
             >
               {placementFeedback && (
-                <div className="pointer-events-auto flex items-center gap-3 rounded-full border border-amber-400/40 bg-[#0A1E1A]/95 px-4 py-2 text-xs text-amber-200 shadow-2xl backdrop-blur-xl">
-                  <span>{placementFeedback}</span>
-                  <button
-                    type="button"
-                    onClick={() => setPlacementFeedback('')}
-                    className="text-[10px] font-semibold text-[#D6AD43] hover:underline"
-                  >
-                    Dismiss
-                  </button>
-                </div>
+                <FestiveToast
+                  toast={{ message: placementFeedback, variant: 'warning' }}
+                  position="inline"
+                  duration={0}
+                  compact
+                  onDismiss={() => setPlacementFeedback('')}
+                />
               )}
 
               {activeSharedTree && ruleMessage && (
-                <div className="pointer-events-auto flex items-center gap-3 rounded-full border border-amber-400/40 bg-[#0A1E1A]/95 px-4 py-2 text-xs text-amber-200 shadow-2xl backdrop-blur-xl">
-                  <span>{ruleMessage}</span>
-                  <button
-                    type="button"
-                    onClick={() => dispatch(clearRuleMessage())}
-                    className="text-[10px] font-semibold text-[#D6AD43] hover:underline"
-                  >
-                    Dismiss
-                  </button>
-                </div>
+                <FestiveToast
+                  toast={{ message: ruleMessage, variant: 'warning' }}
+                  position="inline"
+                  duration={0}
+                  compact
+                  onDismiss={() => dispatch(clearRuleMessage())}
+                />
               )}
             </div>
           )}
@@ -1658,7 +1733,7 @@ export default function CreatorPage() {
             onFinishDecoration={handleFinishDecoration}
             isSavingPersonal={saveStatus === 'saving'}
             onSavePersonal={handleSaveChanges}
-            onOpenShare={() => setIsShareOpen(true)}
+            onOpenShare={handleOpenShare}
             memberCount={activeSharedTree?.members?.length || 1}
           />
         </div>
